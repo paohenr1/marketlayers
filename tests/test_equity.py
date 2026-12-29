@@ -92,3 +92,184 @@ def test_nested_share_counts_must_agree_at_reported_precision():
     assert read_filing(doc).facts["common_shares"] == 102
     with pytest.raises(ValueError, match="Conflicting common_shares"):
         read_filing(doc.replace(b">100<", b">110<"))
+
+
+def test_payout_separates_preferred_payments_from_preferred_earnings():
+    doc = COVER.replace(
+        b"</html>",
+        b"""
+    <ix:nonFraction name="g:PaymentsOfDividends" contextRef="year" unitRef="money">130</ix:nonFraction>
+    <ix:nonFraction name="g:PaymentsOfDividendsPreferredStockAndPreferenceStock" contextRef="year" unitRef="money">10</ix:nonFraction>
+    <ix:nonFraction name="g:NetIncomeLoss" contextRef="year" unitRef="money">105</ix:nonFraction>
+    <ix:nonFraction name="g:PreferredStockDividendsIncomeStatementImpact" contextRef="year" unitRef="money">5</ix:nonFraction>
+    <ix:nonFraction name="g:NetIncomeLossAvailableToCommonStockholdersBasic" contextRef="year" unitRef="money">96</ix:nonFraction>
+    </html>""",
+    )
+    facts = read_filing(doc).facts
+    values = calculate_metrics(facts)
+    assert values["dividend_payout_ratio"] == Decimal("1.25")
+    assert "dividend_payout_ratio" not in values.estimates
+    assert calculate_metrics(dict(facts, common_dividends_paid=48))[
+        "dividend_payout_ratio"
+    ] == Decimal("0.5")
+    del facts["common_income"]
+    assert calculate_metrics(facts)["dividend_payout_ratio"] == Decimal("1.2")
+    del facts["preferred_dividends_paid"]
+    estimate = calculate_metrics(facts)
+    assert estimate["dividend_payout_ratio"] == Decimal("1.25")
+    assert "dividend_payout_ratio" in estimate.estimates
+
+
+def test_payout_fallbacks_and_nonpositive_earnings():
+    facts = {
+        "common_dividends_declared": 2,
+        "parent_net_income": 8,
+        "dividend_per_share": 1,
+        "diluted_eps": 2,
+    }
+    assert calculate_metrics(facts)["dividend_payout_ratio"] == Decimal("0.25")
+    assert (
+        calculate_metrics(dict(facts, common_dividends_paid=0))["dividend_payout_ratio"]
+        == 0
+    )
+    for income in (0, -1):
+        assert "dividend_payout_ratio" not in calculate_metrics(
+            dict(facts, common_income=income)
+        )
+    del facts["common_dividends_declared"]
+    assert calculate_metrics(facts)["dividend_payout_ratio"] == Decimal("0.5")
+    assert "dividend_payout_ratio" not in calculate_metrics({"parent_net_income": 10})
+
+
+def test_zero_payout_needs_both_complete_statements():
+    doc = COVER.replace(
+        b"</html>",
+        b"""
+    <x:context id="opening">
+      <x:entity><x:identifier scheme="http://www.sec.gov/CIK">0000000123</x:identifier></x:entity>
+      <x:period><x:instant>2022-12-31</x:instant></x:period>
+    </x:context>
+    <table>
+    <tr><td>Operating</td><td><ix:nonFraction name="g:NetCashProvidedByUsedInOperatingActivities" contextRef="year" unitRef="money">10</ix:nonFraction></td></tr>
+    <tr><td>Investing</td><td><ix:nonFraction name="g:NetCashProvidedByUsedInInvestingActivities" contextRef="year" unitRef="money" sign="-" scale="3">60</ix:nonFraction></td></tr>
+    <tr><td>Financing</td><td><ix:nonFraction name="g:NetCashProvidedByUsedInFinancingActivities" contextRef="year" unitRef="money">20</ix:nonFraction></td></tr>
+    </table>
+    <table>
+    <tr><td>Retained earnings</td></tr>
+    <tr><td>Balance</td><td><ix:nonFraction name="g:StockholdersEquity" contextRef="opening" unitRef="money">20</ix:nonFraction></td></tr>
+    <tr><td>Net earnings</td><td><ix:nonFraction name="g:NetIncomeLoss" contextRef="year" unitRef="money">10</ix:nonFraction></td></tr>
+    <tr><td>Balance</td><td><ix:nonFraction name="g:StockholdersEquity" contextRef="closing" unitRef="money">30</ix:nonFraction></td></tr>
+    </table></html>""",
+    )
+    values = calculate_metrics(read_filing(doc).facts)
+    assert values["dividend_payout_ratio"] == 0
+    assert "dividend_payout_ratio" in values.estimates
+    for changed in (
+        doc.replace(b"2022-12-31", b"2022-11-30"),
+        doc.replace(b"FinancingActivities", b"Other"),
+        doc.replace(b"Operating</td>", b"Dividends paid</td>"),
+    ):
+        assert "dividend_payout_ratio" not in calculate_metrics(
+            read_filing(changed).facts
+        )
+
+
+def test_per_share_declarations_must_cover_the_period_exactly():
+    periods = [
+        ("01-01", "03-31"),
+        ("04-01", "06-30"),
+        ("07-01", "09-30"),
+        ("10-01", "12-31"),
+    ]
+    rows = b"".join(
+        f"""
+    <x:context id="d{i}">
+      <x:entity><x:identifier scheme="http://www.sec.gov/CIK">0000000123</x:identifier></x:entity>
+      <x:period><x:startDate>2023-{first}</x:startDate><x:endDate>2023-{last}</x:endDate></x:period>
+    </x:context>
+    <ix:nonFraction name="g:CommonStockDividendsPerShareDeclared" contextRef="d{i}" unitRef="per">0.25</ix:nonFraction>
+    """.encode()
+        for i, (first, last) in enumerate(periods)
+    )
+    doc = COVER.replace(
+        b"</html>",
+        SHARE_UNITS
+        + rows
+        + b"""
+    <ix:nonFraction name="g:EarningsPerShareDiluted" contextRef="year" unitRef="per">4</ix:nonFraction>
+    </html>""",
+    )
+    assert calculate_metrics(read_filing(doc).facts)[
+        "dividend_payout_ratio"
+    ] == Decimal("0.25")
+    for date in (b"2023-04-02", b"2023-03-31"):
+        assert "dividend_payout_ratio" not in calculate_metrics(
+            read_filing(doc.replace(b"2023-04-01", date)).facts
+        )
+
+
+def test_valuation_uses_closing_common_shares_and_net_debt_once():
+    facts = {
+        "issued_shares": 110,
+        "treasury_shares": 10,
+        "basic_shares": 120,
+        "debt_current": 10,
+        "debt_noncurrent": 40,
+        "cash_and_equivalents": 80,
+        "preferred_equity": 20,
+        "noncontrolling_equity": 5,
+    }
+    values = calculate_metrics(facts, closing_price=Decimal("2.55"))
+    assert values["market_cap"] == 255
+    assert values["enterprise_value"] == 250
+    assert "enterprise_value" in values.estimates
+    assert "market_cap" not in calculate_metrics(facts)
+    del facts["cash_and_equivalents"]
+    assert "enterprise_value" not in calculate_metrics(facts, closing_price=3)
+    del facts["issued_shares"]
+    assert "market_cap" not in calculate_metrics(facts, closing_price=3)
+    for invalid in (0, -1, Decimal("NaN")):
+        with pytest.raises(ValueError, match="price"):
+            calculate_metrics(facts, closing_price=invalid)
+
+
+def test_converted_common_value_excludes_preferred_and_requires_matched_total():
+    members = {
+        "CommonClassBMember": ("Class B common stock", 20),
+        "CommonClassCMember": ("Class C common stock", 10),
+        "SeriesAPreferredStockMember": ("Series A preferred stock", 4),
+    }
+    rows = "".join(
+        f"""
+    <x:context id="{member}">
+    <x:entity><x:identifier scheme="http://www.sec.gov/CIK">0000000123</x:identifier>
+    <x:segment><d:explicitMember xmlns:d="http://xbrl.org/2006/xbrldi" dimension="g:StatementClassOfStockAxis">g:{member}</d:explicitMember></x:segment></x:entity>
+    <x:period><x:instant>2023-12-31</x:instant></x:period></x:context>
+    <tr><td>{title}</td><td><ix:nonFraction name="e:SharesOutstandingAsConvertedBasis" contextRef="{member}" unitRef="stock">{value}</ix:nonFraction></td></tr>
+    """
+        for member, (title, value) in members.items()
+    ).encode()
+    doc = COVER.replace(
+        b"</html>",
+        SHARE_UNITS
+        + b"""
+    <ix:nonNumeric xmlns:d="http://xbrl.sec.gov/dei/2023" name="d:Security12bTitle" contextRef="year">Class B Common Stock</ix:nonNumeric>
+    <ix:nonFraction name="g:SharePrice" contextRef="closing" unitRef="per">8</ix:nonFraction> Class B common stock closing price
+    <table xmlns:e="https://example.org/stock">
+    <tr><td>As-converted Class B Common Stock</td></tr>"""
+        + rows
+        + b"""
+    <tr><td>Total</td><td><ix:nonFraction name="e:SharesOutstandingAsConvertedBasis" contextRef="closing" unitRef="stock">34</ix:nonFraction></td></tr>
+    </table></html>""",
+    )
+    values = calculate_metrics(read_filing(doc))
+    assert values["market_cap"] == 240
+    assert "market_cap" in values.estimates
+    for changed in (
+        doc.replace(b">34<", b">35<"),
+        doc.replace(b"Class B common stock closing", b"Class A common stock closing"),
+        doc.replace(b"Series A preferred stock", b"Class A common stock"),
+    ):
+        filing = read_filing(changed)
+        assert "market_cap" not in calculate_metrics(filing)
+        assert filing.facts["total_assets"] == 92000

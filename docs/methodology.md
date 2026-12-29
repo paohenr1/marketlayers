@@ -3,7 +3,6 @@
 ## Which inputs does each metric use?
 
 See [reported fields](#available-fields) and [calculated metrics](#calculated-metrics) for current support.
-The table includes preferred inputs for planned calculations.
 The sections below explain when to use an alternative or an estimate.
 
 | Result | Inputs |
@@ -39,6 +38,8 @@ must cover the exact date range. Balance sheet amounts use the closing date only
 | --- | --- |
 | Income | `revenue`, `cost_of_revenue`, `gross_profit`, `operating_income`, `parent_net_income` |
 | Per share | `basic_eps`, `diluted_eps`, `basic_shares`, `diluted_shares` |
+| Dividends | `common_income`, `common_dividends_paid`, `dividends_paid`, `ordinary_dividends_paid`, `preferred_dividends_paid`, `preferred_income_claim`, `preferred_dividends`, `common_dividends_declared`, `common_cash_dividends_declared`, `dividend_per_share`, `declared_dividend_per_share` |
+| Equity | `common_shares`, `issued_shares`, `treasury_shares`, `preferred_equity`, `noncontrolling_equity`, `goodwill`, `other_intangibles`, `finite_intangibles`, `indefinite_intangibles`, `crypto_assets`, `licenses`, `trademarks`, `residual_intangibles` |
 | Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity`, `consolidated_equity` |
 | Earnings | `pretax_income`, `pretax_before_affiliates`, `statutory_tax_rate`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `interest_income`, `investment_income` |
 | D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `intangible_amortization` |
@@ -117,6 +118,11 @@ omit only the affected results.
 | `depreciation_and_amortization` | Combined D&A or the sum of its components |
 | `ebitda` | EBIT plus D&A, with an operating income fallback |
 | `ebitda_margin` | EBITDA divided by revenue |
+| `dividend_payout_ratio` | Common dividends divided by positive earnings available to common shareholders |
+| `tangible_book_value` | Common equity less goodwill and other intangible assets |
+| `tangible_book_value_per_share` | Tangible book value divided by closing common shares |
+| `market_cap` | Closing price times closing common shares |
+| `enterprise_value` | Market capitalization plus net debt, preferred equity and noncontrolling equity |
 
 Use `calculate_metrics(filing.facts, capex=amount)` to supply a same-period
 CapEx amount in the same units. Otherwise the calculation prefers cash
@@ -143,6 +149,13 @@ available. An ordinary dictionary copy drops these labels.
 | `net_debt` | Total debt less cash and cash equivalents |
 | `debt_to_equity` | Total debt divided by equity attributable to the parent |
 | `debt_to_assets` | Total debt divided by total assets |
+| `debt_to_ebitda` | Closing total debt divided by positive full-year EBITDA |
+
+Pass the dated filing to `calculate_metrics(annual)` or use
+`calculate_metrics(trailing_year(prior, annual, current))`. A bare facts
+dictionary supplies no dates, so the reader cannot confirm the 364 to 371 days
+required for this multiple. An estimated debt or EBITDA input makes the
+multiple an estimate.
 
 Prefer a direct cash and equivalents amount. A broader cash tag can supply
 it when the balance sheet labels the row as cash and equivalents alone and
@@ -342,6 +355,24 @@ Use the first available capital measure in this order.
 A loss can produce a negative return. Zero or negative invested capital makes
 the return unavailable.
 
+### Market valuation
+
+Pass the USD closing price for the same company, class and period end to
+`calculate_metrics(filing, closing_price=Decimal("25.50"))`. This overrides
+any closing price in the filing. The library makes no market data requests.
+
+For a single listed class, the reader can use a tagged `closing_price` that
+names that class. If a conversion table reconciles all classes to the
+reported total, `converted_common_shares` sums the common classes on the
+listed basis. This produces an estimated market cap. Preferred shares stay
+outside that count. Without a conversion table, use matching period-end
+common shares. Never substitute weighted-average shares.
+
+Enterprise value requires net debt. It is an estimate because it uses
+carrying amounts for preferred and noncontrolling equity and assumes zero
+for missing claims. Missing cash prevents this calculation but leaves
+market capitalization available.
+
 ### Tangible book value
 
 Prefer reported tangible common book value. Otherwise deduct preferred equity,
@@ -358,14 +389,24 @@ a reported net or indefinite-lived total. Negative book values are valid.
 
 ### Dividend payout ratio
 
-Divide common dividends paid by positive earnings available to common shareholders.
-If needed, use parent income, then consolidated income. Accept combined dividends
-and dividend equivalents, deducting identified preferred dividends once.
+The `dividend_payout_ratio` is common dividends paid divided by positive
+earnings available to common shareholders. It can exceed 100%. A loss or
+zero earnings leaves the ratio undefined.
 
-If payments are unavailable, use dividends declared, then dividends per share
-divided by positive diluted EPS. Estimate zero dividends only when complete cash
-flow and equity statements show no indication of dividends. A payout can exceed
-100%. The ratio is unavailable for zero or negative earnings.
+Prefer cash paid to common shareholders, including dividend equivalents.
+Subtract preferred payments only from combined payments. For earnings, prefer
+reported common income, then parent income less preferred claims, then a
+consolidated estimate. Preferred claims and cash payments can differ.
+Using claims to approximate cash paid or retaining an unsplit amount when
+preferred equity is present makes the payout an estimate.
+
+If payments are unavailable, estimate the ratio from common dividends declared
+or divide dividends per share by positive diluted EPS. The reader can sum
+consecutive quarterly declarations covering the exact period in
+`summed_dividend_per_share`. It sets `estimated_common_dividends_paid` to zero
+only when both the cash flow and equity statements cover the period and
+indicate no common distribution. Both fallbacks appear in the ratio's
+`.estimates` entry.
 
 ## Growth and trailing twelve months
 

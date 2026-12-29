@@ -7,7 +7,7 @@ from lxml import etree
 
 from .debt import DEBT_FIELDS
 from .earnings import EARNINGS_FIELDS, OPERATING_COSTS, OTHER_ITEMS
-from .equity import EQUITY_FIELDS
+from .equity import DIVIDEND_FIELDS, EQUITY_FIELDS
 
 _X = "{http://www.xbrl.org/2003/instance}"
 _IX = "{http://www.xbrl.org/2013/inlineXBRL}"
@@ -47,6 +47,8 @@ _SALES = {
 
 
 _PER_SHARE = {
+    "CommonStockDividendsPerShareCashPaid": "dividend_per_share",
+    "CommonStockDividendsPerShareDeclared": "declared_dividend_per_share",
     "EarningsPerShareBasic": "basic_eps",
     "EarningsPerShareDiluted": "diluted_eps",
     "WeightedAverageNumberOfSharesOutstandingBasic": "basic_shares",
@@ -65,6 +67,7 @@ _DURATION = {
     **_PER_SHARE,
     **_SALES,
     **EARNINGS_FIELDS,
+    **DIVIDEND_FIELDS,
     "EffectiveIncomeTaxRateReconciliationAtFederalStatutoryIncomeTaxRate": "statutory_tax_rate",
     "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments": "pretax_before_affiliates",
     "GrossProfit": "gross_profit",
@@ -124,13 +127,19 @@ def _amount(fact, field):
         if not (
             _GAAP.fullmatch(namespace)
             and (
-                tag in _PER_SHARE
+                (
+                    tag in _PER_SHARE
+                    and field.endswith(("_eps", "_shares", "_per_share"))
+                )
+                or (
+                    field == "common_income"
+                    and tag == "NetIncomeLossAvailableToCommonStockholdersDiluted"
+                )
                 or (
                     tag in ("CommonStockSharesIssued", "CommonStockSharesOutstanding")
                     and field in ("issued_shares", "common_shares")
                 )
             )
-            and field.endswith(("_eps", "_shares"))
             and child.get("unitRef") == fact.get("unitRef")
             and "".join(child.itertext()).strip() == text
         ):
@@ -266,6 +275,22 @@ def _parse(document, annual_report=None):
                         period.findtext(_X + "endDate"),
                         label,
                     )
+                elif (
+                    _GAAP.fullmatch(ns)
+                    and axis == "StatementClassOfStockAxis"
+                    and domain
+                    and len(period) == 1
+                    and re.fullmatch(
+                        r"(CommonClass[A-Z0-9]+|Series[A-Z0-9]+PreferredStock)Member",
+                        label,
+                    )
+                ):
+                    classes[ctx.attrib["id"]] = (
+                        issuer.text,
+                        None,
+                        period.findtext(_X + "instant"),
+                        label,
+                    )
                 if (
                     _GAAP.fullmatch(ns)
                     and domain
@@ -320,6 +345,15 @@ def _parse(document, annual_report=None):
                 period.findtext(_X + "endDate"),
             )
     return root, contexts, locations, classes
+
+
+class Period(NamedTuple):
+    cik: str
+    start: str
+    end: str
+    facts: dict[str, Decimal]
+    calculated: frozenset[str]
+    estimates: dict[str, str]
 
 
 class Filing(NamedTuple):
@@ -859,6 +893,133 @@ def _unit(unit):
     return None
 
 
+def _converted_common_shares(total, classes, listed, cik, end, units):
+    table = next(total.iterancestors("{*}table"), None)
+    if table is None or units.get(total.get("unitRef")) != "shares":
+        return None
+    name = listed.removeprefix("CommonClass").removesuffix("Member")
+    text = " ".join(" ".join(table.itertext()).split()).lower()
+    if f"as-converted class {name.lower()} common stock" not in text:
+        return None
+    parts = {}
+    for fact in table.iter(_IX + "nonFraction"):
+        scope = classes.get(fact.get("contextRef"))
+        if (
+            not scope
+            or scope[:3] != (cik, None, end)
+            or fact.get("name") != total.get("name")
+        ):
+            continue
+        if units.get(fact.get("unitRef")) != "shares" or scope[3] in parts:
+            return None
+        row = next(fact.iterancestors("{*}tr"), None)
+        if row is None:
+            return None
+        label = " ".join(" ".join(row.itertext()).lower().split()).replace("-", "")
+        member = scope[3].removesuffix("Member")
+        if member.startswith("CommonClass"):
+            expected = f"class {member.removeprefix('CommonClass')} common stock"
+        else:
+            expected = f"series {member.removeprefix('Series').removesuffix('PreferredStock')} preferred stock"
+        if not label.startswith(expected.lower()):
+            return None
+        parts[scope[3]] = _amount(fact, "converted_shares")
+    if (
+        listed not in parts
+        or min(parts.values()) < 0
+        or sum(parts.values()) != _amount(total, "converted_shares")
+    ):
+        return None
+    return sum(
+        count for label, count in parts.items() if label.startswith("CommonClass")
+    )
+
+
+def _quarterly_declarations(declarations, periods, units, cik, start, end):
+    quarters = set()
+    for fact in declarations:
+        scope = periods.get(fact.get("contextRef"))
+        if (
+            not scope
+            or scope[0] != cik
+            or not scope[1]
+            or not start <= scope[1] <= scope[2] <= end
+        ):
+            continue
+        ns, tag = _name(fact, fact.get("name"))
+        if (
+            not _GAAP.fullmatch(ns)
+            or tag not in _PER_SHARE
+            or units.get(fact.get("unitRef")) != "eps"
+        ):
+            continue
+        first, last = map(date.fromisoformat, scope[1:])
+        if 84 <= (last - first).days + 1 <= 112:
+            quarters.add((first, last, _amount(fact, "declared_dividend_per_share")))
+    cursor = date.fromisoformat(start)
+    total = Decimal(0)
+    for first, last, amount in sorted(quarters):
+        if first != cursor or amount < 0:
+            return None
+        cursor = last + timedelta(days=1)
+        total += amount
+    if cursor == date.fromisoformat(end) + timedelta(days=1):
+        return total
+    return None
+
+
+def _no_common_distribution(anchors, periods, cik, start, end, usd):
+    opening = (date.fromisoformat(start) - timedelta(days=1)).isoformat()
+    cash = equity = False
+    for table in anchors:
+        text = " ".join(" ".join(table.itertext()).lower().split())
+        flows = set()
+        balances = set()
+        for fact in table.iter(_IX + "nonFraction"):
+            ref = periods.get(fact.get("contextRef"))
+            if (
+                not ref
+                or ref[0] != cik
+                or fact.get("unitRef") not in usd
+                or _NIL in fact.attrib
+            ):
+                continue
+            ns, tag = _name(fact, fact.get("name", ""))
+            if not _GAAP.fullmatch(ns):
+                continue
+            field = _INSTANT.get(tag)
+            if ref[1] is None and field in ("parent_equity", "consolidated_equity"):
+                balances.add((field, ref[2]))
+            if ref[1:] == (start, end):
+                flows.add(_DURATION.get(tag))
+        cf = {
+            "operating_cash_flow",
+            "investing_cash_flow",
+            "financing_cash_flow",
+        } <= flows
+        eq = (
+            "retained earnings" in text
+            and "balance" in text
+            and re.search(r"net (income|earnings|loss)", text)
+            and any(
+                (key, opening) in balances and (key, end) in balances
+                for key in ("parent_equity", "consolidated_equity")
+            )
+        )
+        if not (eq or cf):
+            continue
+        for row in table.iter("{*}tr"):
+            label = " ".join(" ".join(row.itertext()).lower().split())
+            if re.search(r"\b(dividends?|distributions?)\b", label) and not re.match(
+                r"(preferred stock cash dividends declared|dividends paid on preferred stock|distributions (paid )?to noncontrolling interests(?: in subsidiaries)?)\s+[$(0-9-]",
+                label,
+            ):
+                return False
+        cash |= cf
+        equity |= eq
+    return cash and equity
+
+
 def _values(
     root,
     periods,
@@ -887,6 +1048,7 @@ def _values(
                     component_refs[key] = _EQUITY_COMPONENTS[label]
                 else:
                     contexts[key] = {"FinanceLeaseLiability": label}
+    listed = None
     if classes and duration is _DURATION:
         listed = _listed_class(root, periods, classes, cik, cover_end or end)
         contexts.update(
@@ -902,6 +1064,8 @@ def _values(
     tables = set()
     balance_tables = set()
     investing = []
+    equity_tables = set()
+    declarations = []
     pretax = []
     cash = []
     noncurrent_rows = {}
@@ -913,6 +1077,8 @@ def _values(
         ref = fact.get("contextRef")
         concepts = contexts.get(ref)
         if not concepts:
+            if fact.get("name", "").endswith("CommonStockDividendsPerShareDeclared"):
+                declarations.append(fact)
             if ref in component_refs and units.get(fact.get("unitRef")) == "shares":
                 ns, tag = _name(fact, fact.get("name", ""))
                 key = component_refs[ref].get(tag)
@@ -925,6 +1091,25 @@ def _values(
         namespace, concept = _name(fact, fact.get("name", ""))
         if _GAAP.fullmatch(namespace):
             field = concepts.get(concept)
+            if (
+                concepts is _DURATION
+                and concept == "PreferredStockDividendsAndOtherAdjustments"
+            ):
+                row = next(fact.iterancestors("{*}tr"), None)
+                if row is not None and re.match(
+                    r"\s*(less:\s*)?preferred stock dividends declared\s+[0-9\u2014-]",
+                    " ".join(row.itertext()),
+                    re.IGNORECASE,
+                ):
+                    field = "preferred_dividends"
+            if concepts is _INSTANT and concept == "SharePrice" and listed:
+                share_class = listed.removeprefix("CommonClass").removesuffix("Member")
+                if re.search(
+                    rf"\bclass {share_class} common stock closing (?:stock )?price\b",
+                    " ".join((fact.tail or "").split()),
+                    re.IGNORECASE,
+                ):
+                    field = "closing_price"
             if concepts is _INSTANT and concept in _CASH and fact.get("unitRef") in usd:
                 cash.append((fact, _CASH[concept]))
         elif (
@@ -933,7 +1118,29 @@ def _values(
             and re.fullmatch(r"http://xbrl[.]sec[.]gov/dei/[0-9]{4}", namespace)
         ):
             field = "cover_shares"
+        elif (
+            concepts is _DURATION
+            and namespace.startswith(("https://", "http://"))
+            and concept
+            == "PaymentsOfOrdinaryDividendsCommonStockAndDividendEquivalents"
+        ):
+            row = next(fact.iterancestors("{*}tr"), None)
+            if row is None or not re.search(
+                r"cash dividends and dividend equivalents",
+                " ".join(row.itertext()),
+                re.IGNORECASE,
+            ):
+                continue
+            field = "common_dividends_paid"
         elif concepts is _INSTANT and namespace.startswith(("https://", "http://")):
+            if listed and concept == "SharesOutstandingAsConvertedBasis":
+                count = _converted_common_shares(fact, classes, listed, cik, end, units)
+                if (
+                    count
+                    and values.setdefault("converted_common_shares", count) != count
+                ):
+                    raise ValueError("Conflicting converted common shares")
+                continue
             field = _COMBINED.get(concept)
             if concept.startswith("LongTermDebtExcludingCurrentMaturities"):
                 row = next(fact.iterancestors("{*}tr"), None)
@@ -954,6 +1161,8 @@ def _values(
         expected = (
             field.split("_")[-1] if field.endswith(("_shares", "_eps")) else "usd"
         )
+        if field == "closing_price" or field.endswith("_per_share"):
+            expected = "eps"
         if field == "statutory_tax_rate":
             expected = "pure"
         if units.get(fact.get("unitRef")) != expected:
@@ -965,6 +1174,10 @@ def _values(
             noncurrent_rows.setdefault(table, set()).add(field)
         if field in ("pretax_income", "pretax_before_affiliates"):
             pretax.append(fact)
+        if field in ("parent_equity", "consolidated_equity"):
+            table = next(fact.iterancestors("{*}table"), None)
+            if table is not None:
+                equity_tables.add(table)
         if field == "investing_cash_flow":
             investing.append(fact)
         if field in ("total_assets", "total_liabilities", "finance_leases"):
@@ -1089,6 +1302,20 @@ def _values(
                     for key in group.values():
                         if values.setdefault(key, rows[key]) != rows[key]:
                             raise ValueError(f"Conflicting {key} facts")
+    if duration is _DURATION and not any(
+        "dividend" in k and "preferred" not in k for k in values
+    ):
+        if declarations and "diluted_eps" in values:
+            dividends = _quarterly_declarations(
+                declarations, periods, units, cik, start, end
+            )
+            if dividends is not None:
+                values["summed_dividend_per_share"] = dividends
+        if investing and equity_tables and "summed_dividend_per_share" not in values:
+            for anchor in investing:
+                equity_tables.update(anchor.iterancestors("{*}table"))
+            if _no_common_distribution(equity_tables, periods, cik, start, end, usd):
+                values["estimated_common_dividends_paid"] = Decimal(0)
     if "cover_shares" in values:
         values.setdefault("common_shares", values.pop("cover_shares"))
     if (
