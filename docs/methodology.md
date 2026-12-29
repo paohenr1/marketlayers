@@ -199,6 +199,12 @@ leases takes precedence over a separately rounded lease breakdown. Check
 debt against total liabilities and each maturity class against its matching
 liabilities when available. A conflict excludes debt and related ratios.
 
+On a classified balance sheet, a general debt tag can supply noncurrent debt
+when its label identifies debt and its row follows the current-liability
+subtotal and precedes the closing liability total. A split between secured
+and other debt must also reconcile to the borrowing schedule. A note alone
+does not establish where the amount belongs on the balance sheet.
+
 An unclassified balance sheet can support total debt without a maturity split.
 `unclassified_borrowings` is the borrowing total after all liability rows
 reconcile. It includes finance leases once, either within a combined debt
