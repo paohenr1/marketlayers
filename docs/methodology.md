@@ -201,6 +201,22 @@ the noncontrolling share, `calculate_metrics` returns their difference as
 `parent_net_income`. A loss attributable to noncontrolling interests increases
 the parent amount. Net margin uses this result when direct parent income is absent.
 
+### Operating income
+
+Prefer reported operating income. When it is absent, `calculate_metrics`
+can return calculated `operating_income`. Start with gross profit or sales
+less cost of revenue. Deduct selling, general and administrative costs,
+research, restructuring, amortization and asset losses identified in the
+pretax income table. An extension expense needs a matching row caption.
+
+Reconcile the result to pretax income using the signed nonoperating rows.
+When a reported total expense includes the nonoperating amount, require
+sales less that total to equal pretax income. Use the subtotal if rounded
+components differ by at most one displayed unit and the subtotal, pretax
+amount and nonoperating row use the same rounded precision. Do not add
+interest from a note again. Operating margin, growth and return on invested
+capital use this result when available.
+
 ### EBIT and EBITDA
 
 Start with pretax income, or derive it from consolidated net income plus income tax expense.

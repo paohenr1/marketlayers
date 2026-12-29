@@ -56,7 +56,8 @@ def returns(
                 result["return_on_equity"] = 2 * Decimal(earnings) / equity
             break
 
-    if "operating_income" not in facts or "total_debt" not in end:
+    operating = facts.get("operating_income", end.get("operating_income"))
+    if operating is None or "total_debt" not in end:
         return result
     tax = _tax_rate(current, history)
     if tax is None:
@@ -82,9 +83,7 @@ def returns(
         capital = end["total_debt"] + closing
         basis = "closing capital"
     if capital > 0:
-        result["return_on_invested_capital"] = (
-            Decimal(facts["operating_income"]) * (1 - rate) / capital
-        )
+        result["return_on_invested_capital"] = Decimal(operating) * (1 - rate) / capital
         result.estimates["return_on_invested_capital"] = f"{source}, {basis}"
     return result
 

@@ -3,7 +3,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import NamedTuple
 
-from .earnings import Metrics
+from .earnings import OPERATING_COSTS, OTHER_ITEMS, Metrics
 from .facts import (
     _DURATION,
     _INSTANT,
@@ -18,6 +18,9 @@ from .ratios import calculate_metrics
 _ADDITIVE = (
     set(_DURATION.values()) - set(_PER_SHARE.values()) - {"da", "statutory_tax_rate"}
 ) | {
+    *OPERATING_COSTS.values(),
+    *OTHER_ITEMS.values(),
+    "total_expenses",
     *_PLANT.values(),
     *_PROPERTY.values(),
     "cash_flow_da",

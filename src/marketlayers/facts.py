@@ -6,7 +6,7 @@ from typing import NamedTuple
 from lxml import etree
 
 from .debt import DEBT_FIELDS
-from .earnings import EARNINGS_FIELDS
+from .earnings import EARNINGS_FIELDS, OPERATING_COSTS, OTHER_ITEMS
 
 _X = "{http://www.xbrl.org/2003/instance}"
 _IX = "{http://www.xbrl.org/2013/inlineXBRL}"
@@ -448,6 +448,44 @@ def _reported(parsed, selected, quarter, cover_end=None):
     return Filing(*selected, facts)
 
 
+def _operating_rows(anchor, contexts, usd):
+    table = next(anchor.iterancestors("{*}table"), None)
+    if table is None:
+        return {}
+    rows = {}
+    for item in table.iter(_IX + "nonFraction"):
+        if item is anchor:
+            break
+        if (
+            contexts.get(item.get("contextRef")) is not _DURATION
+            or item.get("unitRef") not in usd
+        ):
+            continue
+        ns, tag = _name(item, item.get("name", ""))
+        if _GAAP.fullmatch(ns):
+            key = OPERATING_COSTS.get(tag) or OTHER_ITEMS.get(tag)
+            if tag == "CostsAndExpenses":
+                key = "total_expenses"
+        else:
+            key = next(
+                (v for k, v in OPERATING_COSTS.items() if k.lower() == tag.lower()),
+                None,
+            )
+            if not key or not ns.startswith(("http://", "https://")):
+                continue
+            row = next(item.iterancestors("{*}tr"), None)
+            if (
+                row is None
+                or re.sub("[^a-z]", "", " ".join(row.itertext()).lower()) != tag.lower()
+            ):
+                continue
+        if key:
+            amount = _amount(item, key)
+            if rows.setdefault(key, amount) != amount:
+                return {}
+    return rows if "selling_general_administrative" in rows else {}
+
+
 def _investment_rows(anchor, contexts, usd):
     table = next(anchor.iterancestors("{*}table"), None)
     if table is None:
@@ -832,6 +870,7 @@ def _values(
     tables = set()
     balance_tables = set()
     investing = []
+    pretax = []
     cash = []
     noncurrent_rows = {}
     lease_locations = {}
@@ -868,6 +907,8 @@ def _values(
         if field in ("additional_noncurrent_debt", "debt_noncurrent"):
             table = next(fact.iterancestors("{*}table"), None)
             noncurrent_rows.setdefault(table, set()).add(field)
+        if field in ("pretax_income", "pretax_before_affiliates"):
+            pretax.append(fact)
         if field == "investing_cash_flow":
             investing.append(fact)
         if field in ("total_assets", "total_liabilities", "finance_leases"):
@@ -945,6 +986,14 @@ def _values(
         precision[field] = places, concept
         values[field] = value
 
+    if "operating_income" not in values:
+        statements = [
+            rows
+            for anchor in pretax
+            if (rows := _operating_rows(anchor, contexts, usd))
+        ]
+        if statements and all(rows == statements[0] for rows in statements):
+            values.update(statements[0])
     if "additional_noncurrent_debt" in values and not any(
         len(noncurrent_rows.get(table, ())) == 2 for table in balance_tables
     ):

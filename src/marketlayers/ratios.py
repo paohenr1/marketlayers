@@ -75,8 +75,9 @@ def calculate_metrics(
             result["gross_margin"] = Decimal(facts["gross_profit"]) / revenue
         elif "cost_of_revenue" in facts:
             result["gross_margin"] = gross_margin(revenue, facts["cost_of_revenue"])
-        if "operating_income" in facts:
-            result["operating_margin"] = Decimal(facts["operating_income"]) / revenue
+        operating = facts.get("operating_income", result.get("operating_income"))
+        if operating is not None:
+            result["operating_margin"] = Decimal(operating) / revenue
         parent = facts.get("parent_net_income", result.get("parent_net_income"))
         if parent is not None:
             result["net_margin"] = Decimal(parent) / revenue
