@@ -47,6 +47,11 @@ def test_common_book_uses_closing_shares_and_labels_missing_deductions():
     values = calculate_metrics(read_filing(doc).facts)
     assert values["tangible_book_value_per_share"] == -2
     assert "tangible_book_value_per_share" in values.estimates
+    group = calculate_metrics(
+        read_filing(doc.replace(b"g:MinorityInterest", b"g:Other"))
+    )
+    assert group["tangible_book_value"] == -20
+    assert "noncontrolling equity" in group.estimates["tangible_book_value_per_share"]
     for changed in (
         doc.replace(b'unitRef="stock"', b'unitRef="money"'),
         doc.replace(b">15<", b">0<"),
@@ -262,14 +267,28 @@ def test_converted_common_value_excludes_preferred_and_requires_matched_total():
     <tr><td>Total</td><td><ix:nonFraction name="e:SharesOutstandingAsConvertedBasis" contextRef="closing" unitRef="stock">34</ix:nonFraction></td></tr>
     </table></html>""",
     )
+    doc = doc.replace(
+        b"</html>",
+        b'<ix:nonFraction name="g:StockholdersEquity" contextRef="closing" unitRef="money">90</ix:nonFraction></html>',
+    )
     values = calculate_metrics(read_filing(doc))
+    assert values["tangible_book_value_per_share"] == 3
+    assert "converted" in values.estimates["tangible_book_value_per_share"]
     assert values["market_cap"] == 240
     assert "market_cap" in values.estimates
+    wrong_price = doc.replace(
+        b"Class B common stock closing", b"Class A common stock closing"
+    )
+    unpriced = calculate_metrics(read_filing(wrong_price))
+    assert "market_cap" not in unpriced
+    assert unpriced["tangible_book_value_per_share"] == 3
     for changed in (
         doc.replace(b">34<", b">35<"),
-        doc.replace(b"Class B common stock closing", b"Class A common stock closing"),
         doc.replace(b"Series A preferred stock", b"Class A common stock"),
     ):
         filing = read_filing(changed)
-        assert "market_cap" not in calculate_metrics(filing)
+        partial = calculate_metrics(filing)
+        assert "market_cap" not in partial
+        assert "tangible_book_value_per_share" not in partial
+        assert partial["tangible_book_value"] == 90
         assert filing.facts["total_assets"] == 92000

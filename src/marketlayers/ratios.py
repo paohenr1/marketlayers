@@ -5,7 +5,7 @@ from decimal import Decimal
 from .debt import debt_metrics
 from .earnings import Metrics, earnings_metrics
 from .equity import add_equity_metrics, add_valuation
-from .facts import Filing, Period
+from .facts import Filing, Period, _capital_components
 
 
 def gross_margin(revenue: int | Decimal, cost_of_revenue: int | Decimal) -> Decimal:
@@ -80,18 +80,9 @@ def calculate_metrics(
 
     if capex is None:
         capex = facts.get("productive_asset_purchases", facts.get("ppe_purchases"))
-    if capex is None and {"utility_plant", "nonutility_plant"} <= facts.keys():
-        capex = facts["utility_plant"] + facts["nonutility_plant"]
-    if (
-        capex is None
-        and {"property_purchases", "capital_improvements", "property_deposits"}
-        <= facts.keys()
-    ):
-        capex = (
-            facts["property_purchases"]
-            + facts["capital_improvements"]
-            + facts["property_deposits"]
-        )
+    if capex is None and (components := _capital_components(facts.keys())):
+        first, *rest = components
+        capex = sum((facts[key] for key in rest), facts[first])
     if capex is not None and "operating_cash_flow" in facts:
         result["free_cash_flow"] = Decimal(facts["operating_cash_flow"]) - abs(capex)
 

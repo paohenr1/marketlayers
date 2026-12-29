@@ -42,12 +42,12 @@ must cover the exact date range. Balance sheet amounts use the closing date only
 | Equity | `common_shares`, `issued_shares`, `treasury_shares`, `preferred_equity`, `noncontrolling_equity`, `goodwill`, `other_intangibles`, `finite_intangibles`, `indefinite_intangibles`, `crypto_assets`, `licenses`, `trademarks`, `residual_intangibles` |
 | Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity`, `consolidated_equity` |
 | Earnings | `pretax_income`, `pretax_before_affiliates`, `statutory_tax_rate`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `interest_income`, `investment_income` |
-| D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `intangible_amortization` |
+| D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `finance_lease_depreciation`, `intangible_amortization` |
 | Borrowings | `debt_current`, `short_term_borrowings`, `short_term_bank_loans`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings` |
 | Debt including leases | `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
 | Finance leases | `finance_leases`, `current_finance_leases`, `noncurrent_finance_leases`, `other_current_leases`, `other_noncurrent_leases` |
 | Cash flow | `operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `ppe_purchases`, `productive_asset_purchases` |
-| Capital spending components | `utility_plant`, `nonutility_plant`, `property_purchases`, `capital_improvements`, `property_deposits` |
+| Capital spending components | `utility_plant`, `nonutility_plant`, `property_purchases`, `capital_improvements`, `property_deposits`, `construction_in_progress` |
 
 For EPS and weighted-average shares, the reader prefers facts without a
 share class. A class-specific amount can fill a gap when the cover identifies
@@ -130,6 +130,9 @@ purchases of productive assets, then purchases of property, plant and equipment.
 It never adds those overlapping totals. Without either total, the investing
 statement can supply utility plus nonutility plant expenditures or commercial
 property purchases plus improvements and acquisition deposits.
+For separately presented non-acquisition spending, add cash paid for construction
+in progress and capital improvements. Exclude separately reported acquisition
+payments net of cash acquired and capitalized interest from this subtotal.
 All components must appear together. Exclude business acquisitions, securities
 and noncash additions.
 
@@ -238,6 +241,13 @@ and amortization (D&A). Net interest can be negative. For the nonoperating net
 interest tag, require a row labeled as net interest. Some filings use this tag
 for interest income alone.
 
+A borrowing-specific tag can represent the whole expense when the income
+statement labels it simply "Interest expense" and shows both tax and
+consolidated earnings. Use a loan and fee income tag as the offset only
+when the same statement labels it "Interest income" and gives a matching
+borrowing expense. Keep mixed fee income and instrument-specific amounts
+out of this calculation.
+
 If only gross interest expense is available, use it when there is no evidence
 of material omitted interest income. If interest is unavailable, use operating
 income plus operating D&A as an operating EBITDA estimate. This excludes
@@ -254,9 +264,17 @@ when separable. A combined charge with inseparable impairment cannot serve as D&
 The reader uses the table's operating cash flow or operating income row to
 identify the statement. A tag that can include depletion or accretion needs a D&A caption
 that excludes both.
+
+Add finance lease depreciation to the component sum only when the note lists
+it separately from depreciation and intangible amortization. All five rows,
+including depletion and accretion, must reconcile to the same total. Allow
+one displayed unit of rounding when the rows share a reporting precision
+and the lease amount exceeds that unit. The calculation excludes depletion
+and accretion even if the issuer includes them in its own EBITDA.
+
 A broader investment income total cannot stand in for interest income.
 
-## Planned calculations
+## Calculation choices
 
 Each metric returns one value per fiscal period. Use the latest comparable figures
 available for that period, including revisions. Historical results can therefore
@@ -376,11 +394,14 @@ market capitalization available.
 ### Tangible book value
 
 Prefer reported tangible common book value. Otherwise deduct preferred equity,
-goodwill and other net intangibles from parent equity. Skip deductions already
+goodwill and other net intangibles from parent equity. If only consolidated
+equity is available, first deduct noncontrolling equity. Skip deductions already
 reflected in the starting amount. Treat undisclosed deductions as zero for this
 estimate, which can overstate tangible book value. Divide by period-end common
 shares outstanding for the per-share figure. If the filing omits the total,
-subtract treasury shares from issued shares at the same date. Weighted-average
+subtract treasury shares from issued shares at the same date. When the filing
+reconciles common classes to the listed class, use those converted common
+shares and mark the per-share figure as estimated. Weighted-average
 shares used for EPS do not represent closing shares.
 
 Use net intangibles before adding individual components. For example, deduct

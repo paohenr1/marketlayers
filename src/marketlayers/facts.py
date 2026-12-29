@@ -55,6 +55,7 @@ _PER_SHARE = {
     "WeightedAverageNumberOfDilutedSharesOutstanding": "diluted_shares",
 }
 _PROPERTY = {
+    "PaymentsForConstructionInProcess": "construction_in_progress",
     "PaymentsToAcquireCommercialRealEstate": "property_purchases",
     "PaymentsForCapitalImprovements": "capital_improvements",
     "PaymentsForDepositsOnRealEstateAcquisitions": "property_deposits",
@@ -63,6 +64,8 @@ _PLANT = {
     "PlantAndEquipmentExpendituresUtility": "utility_plant",
     "PlantAndEquipmentExpendituresNonUtility": "nonutility_plant",
 }
+
+
 _DURATION = {
     **_PER_SHARE,
     **_SALES,
@@ -511,6 +514,48 @@ def _reported(parsed, selected, quarter, cover_end=None):
     return Filing(*selected, facts)
 
 
+def _statement_interest(table, contexts, usd):
+    amounts = {}
+    anchors = set()
+    for item in table.iter(_IX + "nonFraction"):
+        if (
+            contexts.get(item.get("contextRef")) is not _DURATION
+            or item.get("unitRef") not in usd
+        ):
+            continue
+        ns, tag = _name(item, item.get("name", ""))
+        if not _GAAP.fullmatch(ns):
+            continue
+        anchors.add(tag)
+        if tag not in (
+            "InterestExpenseDebt",
+            "InterestExpenseBorrowings",
+            "InterestAndFeeIncomeLoansAndLeases",
+        ):
+            continue
+        income = tag == "InterestAndFeeIncomeLoansAndLeases"
+        key = "interest_income" if income else "interest_expense"
+        row = next(item.iterancestors("{*}tr"), None)
+        if row is None or " ".join(
+            re.findall("[a-z]+", " ".join(row.itertext()).lower())
+        ) != key.replace("_", " "):
+            return {}
+        amount = _amount(item, key)
+        if amount < 0 or key in amounts:
+            return {}
+        amounts[key] = amount
+    if (
+        not {"ProfitLoss", "IncomeTaxExpenseBenefit"} <= anchors
+        or "interest_expense" not in amounts
+    ):
+        return {}
+    if "InterestExpenseBorrowings" in anchors and "interest_income" not in amounts:
+        return {}
+    if "InterestExpenseDebt" in anchors and "OperatingIncomeLoss" not in anchors:
+        return {}
+    return amounts
+
+
 def _operating_rows(anchor, contexts, usd):
     table = next(anchor.iterancestors("{*}table"), None)
     if table is None:
@@ -549,6 +594,19 @@ def _operating_rows(anchor, contexts, usd):
     return rows if "selling_general_administrative" in rows else {}
 
 
+def _capital_components(fields):
+    if fields >= set(_PLANT.values()):
+        return tuple(_PLANT.values())
+    property_rows = fields & _PROPERTY.values()
+    for group in (
+        ("property_purchases", "capital_improvements", "property_deposits"),
+        ("construction_in_progress", "capital_improvements"),
+    ):
+        if property_rows == set(group):
+            return group
+    return ()
+
+
 def _investment_rows(anchor, contexts, usd):
     table = next(anchor.iterancestors("{*}table"), None)
     if table is None:
@@ -585,6 +643,59 @@ def _investment_rows(anchor, contexts, usd):
     return rows
 
 
+def _separate_lease_depreciation(fact):
+    table = next(fact.iterancestors("{*}table"), None)
+    if table is None:
+        return False
+    captions = {
+        "Depreciation": ("depreciation",),
+        "Depletion": ("depletion",),
+        "AssetRetirementObligationAccretionExpense": ("accretion", "accretion expense"),
+        "FinanceLeaseRightOfUseAssetAmortization": (
+            "depreciation of finance leases",
+            "finance lease depreciation",
+        ),
+        "AmortizationOfIntangibleAssets": (
+            "amortization of intangibles",
+            "intangible asset amortization",
+        ),
+        "DepreciationDepletionAndAmortization": (
+            "total",
+            "total depreciation depletion accretion and amortization",
+        ),
+    }
+    amounts = {}
+    places = set()
+    for item in table.iter(_IX + "nonFraction"):
+        if any(item.get(key) != fact.get(key) for key in ("contextRef", "unitRef")):
+            continue
+        ns, tag = _name(item, item.get("name", ""))
+        if not _GAAP.fullmatch(ns) or tag not in captions:
+            continue
+        row = next(item.iterancestors("{*}tr"), None)
+        if (
+            row is None
+            or tag in amounts
+            or next(row.iterancestors("{*}table"), None) != table
+        ):
+            return False
+        label = " ".join(re.findall("[a-z]+", " ".join(row.itertext()).lower()))
+        if label not in captions[tag]:
+            return False
+        places.add(item.get("decimals", ""))
+        amounts[tag] = _amount(item, tag)
+    if amounts.keys() != captions.keys() or min(amounts.values()) < 0:
+        return False
+    total = amounts.pop("DepreciationDepletionAndAmortization")
+    difference = abs(sum(amounts.values()) - total)
+    if not difference:
+        return True
+    if len(places) != 1 or not re.fullmatch(r"-[0-9]+", next(iter(places))):
+        return False
+    unit = Decimal(1).scaleb(-int(places.pop()))
+    return difference <= unit < amounts["FinanceLeaseRightOfUseAssetAmortization"]
+
+
 def _da_source(fact, concept, contexts, usd):
     table = next(fact.iterancestors("{*}table"), None)
     if table is None:
@@ -593,11 +704,10 @@ def _da_source(fact, concept, contexts, usd):
     label = " ".join(row.itertext()).lower() if row is not None else ""
     if "impairment" in label or "lease expense" in label or "and other" in label:
         return None
+    if "depletion" in label or "accretion" in label:
+        return None
     if concept != "DepreciationAndAmortization" and not (
-        "depreciation" in label
-        and "amortization" in label
-        and "depletion" not in label
-        and "accretion" not in label
+        "depreciation" in label and "amortization" in label
     ):
         return None
     source = "note_da"
@@ -1065,6 +1175,7 @@ def _values(
     balance_tables = set()
     investing = []
     equity_tables = set()
+    interest_tables = set()
     declarations = []
     pretax = []
     cash = []
@@ -1091,6 +1202,13 @@ def _values(
         namespace, concept = _name(fact, fact.get("name", ""))
         if _GAAP.fullmatch(namespace):
             field = concepts.get(concept)
+            if concepts is _DURATION and concept in (
+                "InterestExpenseDebt",
+                "InterestExpenseBorrowings",
+            ):
+                table = next(fact.iterancestors("{*}table"), None)
+                if table is not None:
+                    interest_tables.add(table)
             if (
                 concepts is _DURATION
                 and concept == "PreferredStockDividendsAndOtherAdjustments"
@@ -1234,6 +1352,10 @@ def _values(
                 re.IGNORECASE,
             ):
                 continue
+        if field == "finance_lease_depreciation" and not _separate_lease_depreciation(
+            fact
+        ):
+            continue
         if field == "da":
             field = _da_source(fact, concept, contexts, usd)
         if not field:
@@ -1262,6 +1384,14 @@ def _values(
         precision[field] = places, concept
         values[field] = value
 
+    if interest_tables and values.keys().isdisjoint(
+        {"interest_expense", "interest_income", "interest_income_expense_net"}
+    ):
+        candidates = [
+            _statement_interest(table, contexts, usd) for table in interest_tables
+        ]
+        if all(candidate == candidates[0] for candidate in candidates):
+            values.update(candidates[0])
     if "operating_income" not in values:
         statements = [
             rows
@@ -1297,11 +1427,9 @@ def _values(
     if values.keys().isdisjoint({"ppe_purchases", "productive_asset_purchases"}):
         for anchor in investing:
             rows = _investment_rows(anchor, contexts, usd)
-            for group in (_PLANT, _PROPERTY):
-                if rows.keys() >= set(group.values()):
-                    for key in group.values():
-                        if values.setdefault(key, rows[key]) != rows[key]:
-                            raise ValueError(f"Conflicting {key} facts")
+            for key in _capital_components(rows.keys()):
+                if values.setdefault(key, rows[key]) != rows[key]:
+                    raise ValueError(f"Conflicting {key} facts")
     if duration is _DURATION and not any(
         "dividend" in k and "preferred" not in k for k in values
     ):
