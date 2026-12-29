@@ -186,27 +186,39 @@ def _amount(fact, field):
 
 
 def read_facts(
-    document: bytes, *, cik: str, start: str, end: str
+    document: bytes,
+    *,
+    cik: str,
+    start: str,
+    end: str,
+    annual_report: bytes | None = None,
 ) -> dict[str, Decimal]:
     """Return available US GAAP amounts for a period and its closing date."""
-    return _read(document, cik, start, end, _DURATION, _INSTANT)
+    return _read(document, annual_report, cik, start, end, _DURATION, _INSTANT)
 
 
-def read_sales(document: bytes, *, cik: str, start: str, end: str) -> Sales:
+def read_sales(
+    document: bytes,
+    *,
+    cik: str,
+    start: str,
+    end: str,
+    annual_report: bytes | None = None,
+) -> Sales:
     """Require both revenue and cost of revenue for the specified period."""
-    values = _read(document, cik, start, end, _SALES, {})
+    values = _read(document, annual_report, cik, start, end, _SALES, {})
     for field in Sales._fields:
         if field not in values:
             raise ValueError(f"No matching USD fact for {field}")
     return Sales(**values)
 
 
-def _read(document, cik, start, end, duration, instant):
+def _read(document, annual_report, cik, start, end, duration, instant):
     if not re.fullmatch("[0-9]{10}", cik) or date.fromisoformat(
         start
     ) > date.fromisoformat(end):
         raise ValueError("Expected a ten-digit CIK and an ordered date range")
-    return _values(*_parse(document), cik, start, end, duration, instant)
+    return _values(*_parse(document, annual_report), cik, start, end, duration, instant)
 
 
 def _xml(document):
@@ -1376,7 +1388,7 @@ def _no_common_distribution(anchors, periods, cik, start, end, usd):
         for row in table.iter("{*}tr"):
             label = " ".join(" ".join(row.itertext()).lower().split())
             if re.search(r"\b(dividends?|distributions?)\b", label) and not re.match(
-                r"(preferred stock cash dividends declared|dividends paid on preferred stock|distributions (paid )?to noncontrolling interests(?: in subsidiaries)?)\s+[$(0-9-]",
+                r"(preferred stock cash dividends declared|dividends paid on preferred stock|distributions (paid )?to noncontrolling interests(?: in subsidiaries)?)\s+[$(0-9\u2013\u2014-]",
                 label,
             ):
                 return False

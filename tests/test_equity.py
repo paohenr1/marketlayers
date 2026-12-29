@@ -171,6 +171,10 @@ def test_zero_payout_needs_both_complete_statements():
         _short_context()
         + b'<ix:nonFraction name="g:NetIncomeLoss" contextRef="short" unitRef="money">4</ix:nonFraction></html>',
     )
+    doc = doc.replace(
+        b"<tr><td>Retained earnings",
+        b"<tr><td>Preferred stock cash dividends declared</td><td>&#8212;</td><td>5</td></tr><tr><td>Retained earnings",
+    )
     quarter = calculate_metrics(read_filing(doc, quarter=True))
     assert quarter["dividend_payout_ratio"] == 0
     assert "dividend_payout_ratio" in quarter.estimates
@@ -181,6 +185,7 @@ def test_zero_payout_needs_both_complete_statements():
         doc.replace(b"2022-12-31", b"2022-11-30"),
         doc.replace(b"FinancingActivities", b"Other"),
         doc.replace(b"Operating</td>", b"Dividends paid</td>"),
+        doc.replace(b"Preferred stock cash", b"Common stock cash"),
         doc.replace(
             b"</html>",
             b'<ix:nonFraction name="g:PaymentsOfDividends" contextRef="year" unitRef="money">7</ix:nonFraction></html>',

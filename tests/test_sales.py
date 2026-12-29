@@ -259,6 +259,9 @@ def test_linked_report_uses_primary_contexts_and_units():
         **read_filing(primary).facts,
         "total_liabilities": 42,
     }
+    assert (
+        read_facts(primary, annual_report=report, **PERIOD)["total_liabilities"] == 42
+    )
     for token in (b"report-2023", b"closing", b"money"):
         with pytest.raises(ValueError, match="Annual report"):
             read_filing(primary, annual_report=report.replace(token, b"wrong"))
