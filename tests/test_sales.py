@@ -478,3 +478,35 @@ def test_continuing_eps_requires_a_total_earnings_presentation():
         doc.replace(b"NetIncomeLoss", b"IncomeLossFromContinuingOperations"),
     ):
         assert {"basic_eps", "diluted_eps"}.isdisjoint(read_filing(changed).facts)
+
+
+def test_scaled_eps_must_reconcile_with_earnings_and_shares():
+    table = b"""
+    <table>
+    <tr><td>Net income</td><td><ix:nonFraction name="g:NetIncomeLoss" contextRef="year" unitRef="money" scale="6">234</ix:nonFraction></td></tr>
+    <tr><td>Diluted net income per share</td><td><ix:nonFraction name="g:IncomeLossFromContinuingOperationsPerDilutedShare" contextRef="year" unitRef="per" scale="6" decimals="2">2.39</ix:nonFraction></td></tr>
+    <tr><td>Diluted shares</td><td><ix:nonFraction name="g:WeightedAverageNumberOfDilutedSharesOutstanding" contextRef="year" unitRef="stock" scale="6">98</ix:nonFraction></td></tr>
+    </table>"""
+    doc = COVER.replace(b"</html>", SHARE_UNITS + table + b"</html>")
+    assert read_filing(doc).facts["diluted_eps"] == Decimal("2.39")
+    for claim in (
+        b'<ix:nonFraction name="g:NetIncomeLossAvailableToCommonStockholdersBasic" contextRef="year" unitRef="money" scale="6">100</ix:nonFraction>',
+        b'<ix:nonFraction name="g:PreferredStockDividendsIncomeStatementImpact" contextRef="year" unitRef="money" scale="6">134</ix:nonFraction>',
+    ):
+        distinct_income = doc.replace(b"</html>", claim + b"</html>")
+        assert "diluted_eps" not in read_filing(distinct_income).facts
+    for changed in (
+        doc.replace(b">98<", b">70<"),
+        doc.replace(b"WeightedAverageNumberOfDilutedSharesOutstanding", b"OtherShares"),
+    ):
+        facts = read_filing(changed).facts
+        assert "diluted_eps" not in facts and facts["parent_net_income"] == 234000000
+    scaled = (
+        doc.replace(
+            b"IncomeLossFromContinuingOperationsPerDilutedShare",
+            b"EarningsPerShareDiluted",
+        )
+        .replace(b'unitRef="stock" scale="6"', b'unitRef="stock" scale="0"')
+        .replace(b">234<", b">234.22<")
+    )
+    assert read_filing(scaled).facts["diluted_eps"] == 2390000
