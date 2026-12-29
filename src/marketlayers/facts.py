@@ -66,7 +66,19 @@ _PLANT = {
 }
 
 
+_ACTIVITIES = ("Operating", "Investing", "Financing")
+_SPLIT_FLOWS = {
+    f"{prefix}CashProvidedByUsedIn{activity}Activities{scope}Operations": f"{scope.lower()}_{activity.lower()}_cash_flow"
+    for activity in _ACTIVITIES
+    for prefix, scope in (("Net", "Continuing"), ("", "Discontinued"))
+}
+_CONTINUING_EPS = {
+    "IncomeLossFromContinuingOperationsPerBasicShare": "basic_eps",
+    "IncomeLossFromContinuingOperationsPerDilutedShare": "diluted_eps",
+}
+
 _DURATION = {
+    **_SPLIT_FLOWS,
     **_PER_SHARE,
     **_SALES,
     **EARNINGS_FIELDS,
@@ -76,6 +88,8 @@ _DURATION = {
     "GrossProfit": "gross_profit",
     "OperatingIncomeLoss": "operating_income",
     "NetIncomeLoss": "parent_net_income",
+    "RevenuesNetOfInterestExpense": "net_revenue",
+    "NoninterestIncome": "noninterest_income",
     "NetCashProvidedByUsedInOperatingActivities": "operating_cash_flow",
     "NetCashProvidedByUsedInInvestingActivities": "investing_cash_flow",
     "NetCashProvidedByUsedInFinancingActivities": "financing_cash_flow",
@@ -575,6 +589,10 @@ _INTEREST_TABLE_TAGS = _INTEREST_OFFSETS | {
 
 
 _INTEREST_ROWS = _INTEREST_TABLE_TAGS | {
+    "InterestIncomeExpenseNet",
+    "NoninterestIncome",
+    "RevenuesNetOfInterestExpense",
+    "NetIncomeLoss",
     "Revenues",
     "CostsAndExpenses",
     "InterestExpense",
@@ -596,6 +614,66 @@ _OTHER_TOTALS = {
     "OtherIncomeAndExpense",
     "OtherExpenseAndIncome",
 }
+
+
+def _financial_revenue(values, income_rows, net_revenue_tables):
+    net = values.pop("net_revenue", None)
+    if net is not None:
+        gross = values.get("revenue", net)
+        if gross != net and gross - net != values.get(
+            "operating_interest_expense", values.get("interest_expense")
+        ):
+            raise ValueError("Conflicting gross and net revenue facts")
+        values["revenue"] = net
+        if "interest_expense" in values and "operating_interest_expense" not in values:
+            values["operating_interest_expense"] = values.pop("interest_expense")
+    if "interest_income_expense_net" not in values:
+        return
+    for table, rows in income_rows.items():
+        if not {"NetIncomeLoss", "IncomeTaxExpenseBenefit"} <= set(rows):
+            continue
+        if net is None and (
+            "InterestIncomeExpenseNet" not in rows
+            or ("NoninterestIncome" not in rows and table not in net_revenue_tables)
+        ):
+            continue
+        interest = values.pop("interest_income_expense_net")
+        values["operating_net_interest_income"] = interest
+        if "NoninterestIncome" in rows:
+            if "RevenuesNetOfInterestExpense" in rows or "Revenues" in rows:
+                if values.get("revenue") != interest + values["noninterest_income"]:
+                    raise ValueError("Conflicting bank revenue facts")
+            else:
+                values.pop("revenue", None)
+                values.pop("contract_revenue", None)
+                values.pop("tax_inclusive_revenue", None)
+        return
+
+
+def _total_eps(fact, field, contexts, usd):
+    table = next(fact.iterancestors("{*}table"), None)
+    basis = field.removesuffix("_eps")
+    if table is None or _row_words(fact) not in (
+        basis,
+        basis + " net income per share",
+        basis + " net loss per share",
+    ):
+        return False
+    words = " ".join(re.findall("[a-z]+", " ".join(table.itertext()).lower()))
+    return (
+        "per share" in words
+        and "continuing operations" not in words
+        and "discontinued" not in words
+        and any(
+            contexts.get(n.get("contextRef")) is _DURATION
+            and n.get("unitRef") in usd
+            and n.get(_NIL) not in ("1", "true")
+            and _GAAP.fullmatch(ns)
+            and name == "NetIncomeLoss"
+            for n in table.iter(_IX + "nonFraction")
+            for ns, name in [_name(n, n.get("name", ""))]
+        )
+    )
 
 
 def _reconciles(amounts, total, places, component):
@@ -1447,6 +1525,7 @@ def _values(
     investing = []
     equity_tables = set()
     income_rows = {}
+    net_revenue_tables = set()
     other_totals = {}
     declarations = []
     pretax = []
@@ -1532,6 +1611,10 @@ def _values(
                 other_totals.setdefault((namespace, concept), []).append((table, fact))
         if _GAAP.fullmatch(namespace):
             field = concepts.get(concept)
+            if concepts is _DURATION and concept in _CONTINUING_EPS:
+                field = _CONTINUING_EPS[concept]
+                if not _total_eps(fact, field, contexts, usd):
+                    continue
             if (
                 concepts is _DURATION
                 and concept == "OtherNonoperatingIncomeExpense"
@@ -1550,6 +1633,11 @@ def _values(
                 table = next(fact.iterancestors("{*}table"), None)
                 if table is not None:
                     income_rows.setdefault(table, []).append(concept)
+                    if (
+                        concept == "InterestIncomeExpenseNet"
+                        and _row_words(fact) == "net interest revenue"
+                    ):
+                        net_revenue_tables.add(table)
             if (
                 concepts is _DURATION
                 and concept == "PreferredStockDividendsAndOtherAdjustments"
@@ -1651,7 +1739,7 @@ def _values(
                 field != "depreciation" or _row_words(fact) == "depreciation"
             ):
                 da_tables.setdefault(table, set()).add(field)
-        if field == "investing_cash_flow":
+        if field in ("investing_cash_flow", "continuing_investing_cash_flow"):
             investing.append(fact)
         if field in ("total_assets", "total_liabilities", "finance_leases"):
             table = next(fact.iterancestors("{*}table"), None)
@@ -1691,6 +1779,19 @@ def _values(
                 or label.startswith("financing lease liabilities")
             ):
                 lease_locations[field] = "other_noncurrent_leases"
+        if field == "cost_of_revenue":
+            label = _row_words(fact)
+            if label == "inventory cost of sales":
+                continue
+            if label == "cost of goods sold":
+                table = next(fact.iterancestors("{*}table"), None)
+                if table is not None and any(
+                    n.get("name", "").endswith(":FinancingInterestExpense")
+                    for n in table.iter(_IX + "nonFraction")
+                ):
+                    continue
+        if concept == "RevenuesNetOfInterestExpense":
+            total_revenue = True
         if concept == "Revenues" and field == "revenue":
             row = next(fact.iterancestors("{*}tr"), None)
             if row is not None and re.match(
@@ -1699,6 +1800,16 @@ def _values(
                 re.IGNORECASE,
             ):
                 total_revenue = True
+        if concept == "InterestIncomeExpenseNet" and not _row_words(fact):
+            paragraph = next(fact.iterancestors("{*}p", "{*}div"), None)
+            if paragraph is not None:
+                note = " ".join(" ".join(paragraph.itertext()).lower().split())
+                if (
+                    note.startswith(("interest income ", "interest income,"))
+                    and "recognized in other non-operating" in note
+                    and "of interest income" in note
+                ):
+                    field = "separate_interest_income"
         if concept == "InterestIncomeExpenseNonoperatingNet":
             row = next(fact.iterancestors("{*}tr"), None)
             if row is None or not re.match(
@@ -1754,6 +1865,16 @@ def _values(
             values[field] = value
         seen[concept, places] = value
 
+    separate = values.pop("separate_interest_income", None)
+    if separate is not None:
+        if (
+            "interest_income_expense_net" in values
+            and values["interest_income_expense_net"] <= 0 <= separate
+        ):
+            values["interest_income_expense_net"] += separate
+        elif values.setdefault("interest_income", separate) != separate:
+            raise ValueError("Conflicting interest income facts")
+    _financial_revenue(values, income_rows, net_revenue_tables)
     if len(amortizations) == 1:
         values.setdefault("intangible_amortization", amortizations.pop())
     amortization = values.pop("combined_amortization", None)
