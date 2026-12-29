@@ -85,3 +85,35 @@ def test_zero_and_conflicting_interest():
     result = calculate_metrics({**facts, "interest_expense": 5, "interest_income": 1})
     assert "ebit" not in result
     assert result["depreciation_and_amortization"] == 0
+
+
+def test_nonoperating_net_interest_and_broad_cash_flow_tag():
+    document = COVER.replace(
+        b"</html>",
+        b"""
+    <table><tr><td>Interest expense, net</td><td>
+    <ix:nonFraction name="g:InterestIncomeExpenseNonoperatingNet" contextRef="year" unitRef="money" sign="-">7</ix:nonFraction></td></tr>
+    <tr><td>Depreciation and amortization</td><td>
+    <ix:nonFraction name="g:DepreciationAmortizationAndAccretionNet" contextRef="year" unitRef="money">4</ix:nonFraction></td></tr>
+    <tr><td><ix:nonFraction name="g:NetCashProvidedByUsedInOperatingActivities" contextRef="year" unitRef="money">60</ix:nonFraction></td></tr></table>
+    </html>""",
+    )
+    facts = read_filing(document).facts
+    assert calculate_metrics(dict(facts, pretax_income=35))["ebitda"] == 46
+    income = read_filing(
+        document.replace(b"Interest expense, net", b"Interest income")
+    ).facts
+    assert "interest_income_expense_net" not in income
+    assert income["cash_flow_da"] == 4
+    mixed = document.replace(b"and amortization", b"amortization and accretion")
+    assert "cash_flow_da" not in read_filing(mixed).facts
+
+
+def test_parent_income_from_signed_noncontrolling_share():
+    facts = {"revenue": 100, "consolidated_net_income": 10, "noncontrolling_income": -2}
+    assert calculate_metrics(facts) == {
+        "parent_net_income": 12,
+        "net_margin": Decimal("0.12"),
+    }
+    del facts["noncontrolling_income"]
+    assert "net_margin" not in calculate_metrics(facts)

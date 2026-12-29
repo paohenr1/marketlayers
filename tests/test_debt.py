@@ -247,3 +247,133 @@ def test_debt_must_fit_the_matching_liability_totals():
             "cash_ratio": Decimal(2) / current
         }
     assert calculate_metrics({**facts, "current_liabilities": 10})["net_debt"] == 71
+
+
+def test_segment_debt_requires_matching_members_and_both_liability_totals():
+    contexts = "".join(
+        f"""<x:context id="{member}"><x:entity>
+    <x:identifier scheme="http://www.sec.gov/CIK">0000000123</x:identifier>
+    <x:segment><d:explicitMember xmlns:d="http://xbrl.org/2006/xbrldi"
+    dimension="g:StatementBusinessSegmentsAxis">g:{member}Member</d:explicitMember></x:segment>
+    </x:entity><x:period><x:instant>2023-12-31</x:instant></x:period></x:context>"""
+        for member in ("Retail", "Wholesale", "Other")
+    )
+
+    def split(tag, first, last):
+        return row("Retail", tag, first).replace("closing", "Retail") + row(
+            "Wholesale", tag, last
+        ).replace("closing", "Wholesale")
+
+    rows = (
+        row("Assets", "Assets", 92000)
+        + row("Other current", "OtherLiabilitiesCurrent", 15)
+        + split("DebtCurrent", 10, 5)
+        + row("Current liabilities", "LiabilitiesCurrent", 30)
+        + split("LongTermDebtAndCapitalLeaseObligations", 21, 14)
+        + row("Other liabilities", "OtherLiabilitiesNoncurrent", 5)
+        + row("Total liabilities", "Liabilities", 70)
+    )
+    doc = FILING.replace(b"</html>", f"{contexts}<table>{rows}</table></html>".encode())
+    result = calculate_metrics(read_facts(doc, **PERIOD))
+    assert (result["current_debt"], result["long_term_debt"], result["total_debt"]) == (
+        15,
+        35,
+        50,
+    )
+    for old, new in [
+        (b">70<", b">71<"),
+        (b">30<", b">29<"),
+        (b'"Wholesale" unitRef="money">14', b'"Other" unitRef="money">14'),
+        (b"WholesaleMember", b"RetailMember"),
+    ]:
+        changed = calculate_metrics(read_facts(doc.replace(old, new), **PERIOD))
+        assert (
+            "total_debt" not in changed
+            and changed["gross_margin"] == result["gross_margin"]
+        )
+
+
+def test_broker_financing_excludes_deposits_and_trading_liabilities():
+    rows = (
+        row("Deposits", "Deposits", 80)
+        + row("Trading liabilities", "TradingLiabilities", 2)
+        + row("Collateralized financings", "CollateralizedFinancings", 10)
+        + row("Senior notes", "SeniorNotes", 5)
+        + row("Other borrowings", "OtherBorrowings", 3)
+        + row("Total liabilities", "Liabilities", 100)
+    )
+    doc = FILING.replace(b"</html>", f"<table>{rows}</table></html>".encode())
+    assert calculate_metrics(read_facts(doc, **PERIOD))["total_debt"] == 18
+    assert "total_debt" not in calculate_metrics(
+        read_facts(doc.replace(b"OtherBorrowings", b"Unknown"), **PERIOD)
+    )
+
+
+def test_broader_cash_tags_require_a_clear_balance_or_restricted_amount():
+    combined = "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"
+
+    def metrics(label, extra="", tag=combined):
+        table = (
+            row(label, tag, 60)
+            + row("Total assets", "Assets", 92000)
+            + row("Current liabilities", "LiabilitiesCurrent", 50)
+            + row("Debt", "DebtCurrent", 10)
+            + row("Borrowings", "LongTermDebtNoncurrent", 70)
+        )
+        doc = FILING.replace(
+            b"</html>", f"<table>{table}</table>{extra}</html>".encode()
+        )
+        return calculate_metrics(read_facts(doc, **PERIOD))
+
+    for tag in (combined, "CashCashEquivalentsAndShortTermInvestments"):
+        plain = metrics("Cash and equivalents", tag=tag)
+        assert plain["net_debt"] == 20 and plain["cash_ratio"] == Decimal("1.2")
+        assert "net_debt" not in metrics(
+            "Cash and equivalents and investments", tag=tag
+        )
+    label = "Cash, cash equivalents and restricted cash"
+    restricted = row("Restricted", "RestrictedCash", 5)
+    result = metrics(label, restricted)
+    assert result["net_debt"] == 25 and result["cash_ratio"] == Decimal("1.1")
+    assert set(result.estimates) == {"cash_ratio", "net_debt"}
+    for other in (
+        "",
+        restricted.replace(">5<", ">65<"),
+        restricted.replace("closing", "year"),
+    ):
+        result = metrics(label, other)
+        assert (
+            result["total_debt"] == 80
+            and "net_debt" not in result
+            and "cash_ratio" not in result
+        )
+    direct = metrics(
+        label, restricted + row("Cash", "CashAndCashEquivalentsAtCarryingValue", 55)
+    )
+    assert direct["net_debt"] == 25 and not direct.estimates
+
+
+def test_separate_noncurrent_row_needs_a_matching_debt_schedule():
+    extra = row(
+        "Secured long-term debt", "LongTermDebtExcludingCurrentMaturitiesSecured", 8
+    ).replace("g:Long", "a:Long")
+    face = (
+        row("Assets", "Assets", 92000)
+        + row("Long-term debt", "LongTermDebtNoncurrent", 62)
+        + extra
+    )
+    note = row("Total long-term debt", "LongTermDebt", 70)
+    doc = FILING.replace(
+        b"</html>",
+        f'<table xmlns:a="https://example.org/issuer">{face}</table>{note}</html>'.encode(),
+    )
+    assert calculate_metrics(read_facts(doc, **PERIOD))["total_debt"] == 70
+    assert "total_debt" not in calculate_metrics(
+        read_facts(doc.replace(b">70<", b">71<"), **PERIOD)
+    )
+    assert (
+        calculate_metrics(balance(LongTermDebtNoncurrent=62, LongTermDebt=70))[
+            "total_debt"
+        ]
+        == 62
+    )

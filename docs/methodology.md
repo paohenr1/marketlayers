@@ -32,19 +32,32 @@ market valuation but does not affect any of those three figures.
 
 ## Available fields
 
-`filing.facts` and the result of `read_facts` are dictionaries of decimal amounts in USD. Income and cash flow
+`filing.facts` and the result of `read_facts` are dictionaries of decimal values. Monetary amounts use USD. EPS uses USD per share and weighted-average counts use shares. Income and cash flow
 must cover the exact date range. Balance sheet amounts use the closing date only.
 
 | Statement | Keys |
 | --- | --- |
 | Income | `revenue`, `cost_of_revenue`, `gross_profit`, `operating_income`, `parent_net_income` |
-| Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `total_liabilities`, `current_liabilities`, `parent_equity` |
-| Earnings | `pretax_income`, `consolidated_net_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `interest_income`, `investment_income` |
+| Per share | `basic_eps`, `diluted_eps`, `basic_shares`, `diluted_shares` |
+| Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity` |
+| Earnings | `pretax_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `interest_income`, `investment_income` |
 | D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `intangible_amortization` |
-| Borrowings | `debt_current`, `short_term_borrowings`, `short_term_bank_loans`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `long_term_borrowings` |
+| Borrowings | `debt_current`, `short_term_borrowings`, `short_term_bank_loans`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings` |
 | Debt including leases | `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
 | Finance leases | `finance_leases`, `current_finance_leases`, `noncurrent_finance_leases`, `other_current_leases`, `other_noncurrent_leases` |
-| Cash flow | `operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `ppe_purchases` |
+| Cash flow | `operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `ppe_purchases`, `productive_asset_purchases` |
+| Capital spending components | `utility_plant`, `nonutility_plant`, `property_purchases`, `capital_improvements`, `property_deposits` |
+
+For EPS and weighted-average shares, the reader prefers facts without a
+share class. A class-specific amount can fill a gap when the cover identifies
+a single matching class of listed common stock. Never sum per-share amounts
+across classes.
+
+`read_filing(document, quarter=True)` selects a single reported period of
+12 to 16 weeks ending on the cover date. The reader requires a quarterly
+earnings, sales or operating cash flow figure. It keeps the closing balances
+and omits amounts reported only for a longer period. The default call reads
+the full cover period.
 
 Missing facts are omitted. Use `filing.facts.get("total_liabilities")` if the filing
 might lack that total. Cash flows retain their XBRL signs. `ppe_purchases` is
@@ -61,7 +74,8 @@ display a zero, a dash or a supported word for zero. For repeated amounts
 with different precision, the more precise figure must round to the other.
 
 In joint filings, the cover identifies the primary registrant. The reader
-excludes other legal entities and segment breakdowns. A row labeled total
+excludes other legal entities. It uses segment debt only when the same
+segments reconcile both current and total liabilities. A row labeled total
 revenue takes precedence over a narrower customer contract amount. Use the
 combined utility and nonutility revenue when reported. Use customer revenue
 tagged as including assessed tax only when no preferred revenue is available.
@@ -102,10 +116,14 @@ omit only the affected results.
 | `ebitda` | EBIT plus D&A, with an operating income fallback |
 | `ebitda_margin` | EBITDA divided by revenue |
 
-By default, capital expenditures cover cash purchases of property, plant and
-equipment only. For a broader amount from the same period and in the same units,
-use `calculate_metrics(filing.facts, capex=amount)`. This replaces the PP&E
-payment in the calculation.
+Use `calculate_metrics(filing.facts, capex=amount)` to supply a same-period
+CapEx amount in the same units. Otherwise the calculation prefers cash
+purchases of productive assets, then purchases of property, plant and equipment.
+It never adds those overlapping totals. Without either total, the investing
+statement can supply utility plus nonutility plant expenditures or commercial
+property purchases plus improvements and acquisition deposits.
+All components must appear together. Exclude business acquisitions, securities
+and noncash additions.
 
 For calculation assumptions, check `metrics.estimates` on the dictionary returned
 by `metrics = calculate_metrics(filing.facts)`. It maps estimated metric names
@@ -124,6 +142,12 @@ available. An ordinary dictionary copy drops these labels.
 | `debt_to_equity` | Total debt divided by equity attributable to the parent |
 | `debt_to_assets` | Total debt divided by total assets |
 
+Prefer a direct cash and equivalents amount. A broader cash tag can supply
+it when the balance sheet labels the row as cash and equivalents alone and
+there is no conflicting restricted amount. When the filing combines cash with
+restricted cash or bank deposits, subtract separately identified restrictions
+once. The resulting cash ratio and net debt are estimates.
+
 Use short-term bank loans and outstanding commercial paper only when the
 short-term subtotal is absent. Exclude borrowing limits. When long-term debt
 includes current maturities, split out the amount due within a year only if
@@ -131,15 +155,20 @@ the maturity schedule reconciles to the same carrying total. A rounded repeat di
 debt amount. Conflicting amounts raise `ValueError`.
 
 Use the reported current debt subtotal when the borrowing note explicitly
-includes current maturities. A reconciled debt schedule that already includes
+includes current maturities. Include a separate noncurrent borrowing line when it is on the same balance
+sheet and the combined amount plus current maturities reconciles to the
+debt schedule. A reconciled debt schedule that already includes
 leases takes precedence over a separately rounded lease breakdown. Check
 debt against total liabilities and each maturity class against its matching
 liabilities when available. A conflict excludes debt and related ratios.
 
 An unclassified balance sheet can support total debt without a maturity split.
 Use `unclassified_borrowings` when the borrowing rows and other liabilities
-sum to total liabilities and a note reconciles finance leases to a separate
-liability line. Add those leases once and omit the current and long-term split.
+sum to total liabilities. If finance leases are reported, reconcile them
+to a separate liability line and add them once. Count collateralized
+financings classified as borrowings once, including secured repos and
+securities lending. Exclude customer deposits, client payables, derivatives
+and trading liabilities. Omit the current and long-term split.
 
 Count finance leases once. Include leases reported in other liabilities when
 both current and noncurrent amounts are identified and agree with the
@@ -163,11 +192,20 @@ For example, [Apple's 2024 Form 10-K](https://www.sec.gov/Archives/edgar/data/32
 reports net sales of $391,035 million and cost of sales of $210,352 million.
 The calculation `(391035 - 210352) / 391035` gives **46.2%** to one decimal place.
 
+### Income attributable to the parent
+
+When the filing omits parent income but reports both consolidated income and
+the noncontrolling share, `calculate_metrics` returns their difference as
+`parent_net_income`. A loss attributable to noncontrolling interests increases
+the parent amount. Net margin uses this result when direct parent income is absent.
+
 ### EBIT and EBITDA
 
 Start with pretax income, or derive it from consolidated net income plus income tax expense.
 Add net interest expense (interest expense less interest income) and depreciation
-and amortization (D&A). Net interest can be negative.
+and amortization (D&A). Net interest can be negative. For the nonoperating net
+interest tag, require a row labeled as net interest. Some filings use this tag
+for interest income alone.
 
 If only gross interest expense is available, use it when there is no evidence
 of material omitted interest income. If interest is unavailable, use operating
@@ -183,7 +221,8 @@ This can understate D&A and EBITDA. Exclude unrelated charges such as impairment
 when separable. A combined charge with inseparable impairment cannot serve as D&A.
 
 The reader uses the table's operating cash flow or operating income row to
-identify the statement. A tag that can include depletion needs a D&A caption.
+identify the statement. A tag that can include depletion or accretion needs a D&A caption
+that excludes both.
 A broader investment income total cannot stand in for interest income.
 
 ## Planned calculations
@@ -216,6 +255,17 @@ income and equity. For per-share calculations, prefer earnings or equity
 attributable to common shareholders.
 
 ### 3. Standalone quarters
+
+Call `standalone_quarter(current, previous, reported=reported)` with cumulative
+`Filing` values for the same issuer and fiscal year. Supply comparable inputs.
+The optional `reported` argument takes the result of `read_filing(document,
+quarter=True)`. The function checks dates and issuer. It cannot detect an
+undisclosed change in classification.
+
+Use `quarter.facts` with `calculate_metrics`. The keys in `quarter.calculated`
+identify derived amounts. Check `quarter.estimates` for cumulative EPS
+differences. The calculation never subtracts average shares or balances.
+Quarterly deposits can decline as earlier deposits settle.
 
 Use a directly reported quarter first. For additive figures such as sales or
 cash flow, subtract the preceding cumulative total in the same fiscal year.

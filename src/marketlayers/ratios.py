@@ -16,8 +16,19 @@ def gross_margin(revenue: int | Decimal, cost_of_revenue: int | Decimal) -> Deci
 def calculate_metrics(
     facts: Mapping[str, int | Decimal], *, capex: int | Decimal | None = None
 ) -> Metrics:
-    """Calculate available metrics for one period. Supply CapEx to override PP&E payments."""
+    """Calculate available metrics for one period. Supply CapEx to override reported purchases."""
     result = earnings_metrics(facts)
+    cash = facts.get("cash_including_restricted")
+    restricted = facts.get("restricted_cash")
+    if (
+        "cash_and_equivalents" not in facts
+        and cash is not None
+        and restricted is not None
+        and 0 <= restricted <= cash
+    ):
+        facts = {**facts, "cash_and_equivalents": cash - restricted}
+    else:
+        restricted = None
     debt = debt_metrics(facts)
     result.update(debt)
     if "long_term_debt" in debt and "current_debt" not in debt:
@@ -33,8 +44,28 @@ def calculate_metrics(
         if liabilities and "cash_and_equivalents" in facts:
             result["cash_ratio"] = Decimal(facts["cash_and_equivalents"]) / liabilities
 
+    if restricted is not None:
+        for key in result.keys() & {"net_debt", "cash_ratio"}:
+            reasons = [
+                result.estimates.get(key),
+                "combined cash less reported restrictions",
+            ]
+            result.estimates[key] = ", ".join(filter(None, reasons))
+
     if capex is None:
-        capex = facts.get("ppe_purchases")
+        capex = facts.get("productive_asset_purchases", facts.get("ppe_purchases"))
+    if capex is None and {"utility_plant", "nonutility_plant"} <= facts.keys():
+        capex = facts["utility_plant"] + facts["nonutility_plant"]
+    if (
+        capex is None
+        and {"property_purchases", "capital_improvements", "property_deposits"}
+        <= facts.keys()
+    ):
+        capex = (
+            facts["property_purchases"]
+            + facts["capital_improvements"]
+            + facts["property_deposits"]
+        )
     if capex is not None and "operating_cash_flow" in facts:
         result["free_cash_flow"] = Decimal(facts["operating_cash_flow"]) - abs(capex)
 
@@ -46,8 +77,9 @@ def calculate_metrics(
             result["gross_margin"] = gross_margin(revenue, facts["cost_of_revenue"])
         if "operating_income" in facts:
             result["operating_margin"] = Decimal(facts["operating_income"]) / revenue
-        if "parent_net_income" in facts:
-            result["net_margin"] = Decimal(facts["parent_net_income"]) / revenue
+        parent = facts.get("parent_net_income", result.get("parent_net_income"))
+        if parent is not None:
+            result["net_margin"] = Decimal(parent) / revenue
         if "free_cash_flow" in result:
             result["free_cash_flow_margin"] = result["free_cash_flow"] / revenue
     return result
