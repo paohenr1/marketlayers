@@ -41,7 +41,7 @@ must cover the exact date range. Balance sheet amounts use the closing date only
 | Dividends | `common_income`, `common_dividends_paid`, `dividends_paid`, `ordinary_dividends_paid`, `preferred_dividends_paid`, `preferred_income_claim`, `preferred_dividends`, `common_dividends_declared`, `common_cash_dividends_declared`, `dividend_per_share`, `declared_dividend_per_share` |
 | Equity | `common_shares`, `issued_shares`, `treasury_shares`, `preferred_equity`, `noncontrolling_equity`, `goodwill`, `other_intangibles`, `finite_intangibles`, `indefinite_intangibles`, `crypto_assets`, `licenses`, `trademarks`, `residual_intangibles` |
 | Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity`, `consolidated_equity` |
-| Earnings | `pretax_income`, `pretax_before_affiliates`, `statutory_tax_rate`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `interest_income`, `investment_income` |
+| Earnings | `pretax_income`, `pretax_before_affiliates`, `statutory_tax_rate`, `continuing_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `operating_interest_expense`, `interest_income`, `investment_income` |
 | D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `finance_lease_depreciation`, `intangible_amortization` |
 | Borrowings | `debt_current`, `short_term_borrowings`, `short_term_bank_loans`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings` |
 | Debt including leases | `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
@@ -202,7 +202,11 @@ produces a negative ratio, which does not imply low leverage.
 
 ### Gross margin from sales and cost
 
-Divide revenue less cost of revenue by revenue. Enter cost as a positive expense.
+Prefer reported gross profit. Otherwise subtract cost of revenue from sales.
+When a filing splits both sales and costs between products and services,
+the reader adds the two costs if the sales reconcile to total revenue in
+the same period. It skips incomplete splits and costs explicitly excluding
+depreciation. Divide gross profit by revenue. Enter cost as a positive expense.
 Use the same period, currency and units for both amounts. The result is a decimal
 fraction. Zero revenue raises `ValueError`.
 
@@ -235,7 +239,10 @@ capital use this result when available.
 
 ### EBIT and EBITDA
 
-Start with pretax income, or derive it from consolidated net income plus income tax expense.
+Start with reported pretax income. If absent, add income tax expense to
+consolidated income from continuing operations. This keeps discontinued
+gains or losses out of EBIT and the effective tax rate. Use consolidated
+net income when the filing supplies no separate continuing amount.
 Add net interest expense (interest expense less interest income) and depreciation
 and amortization (D&A). Net interest can be negative. For the nonoperating net
 interest tag, require a row labeled as net interest. Some filings use this tag
@@ -253,8 +260,22 @@ net income tag on that row if it contradicts the expense label. A broader
 or narrower income tag qualifies as interest income when the table labels
 both interest rows unambiguously and they reconcile operating income to
 pretax income or explain the financing subtotal with other financial items.
+
+A note can supply interest income separately when its other-income or
+expense total matches the statement's concept, period and amount. Require
+an interest income row and reconcile the signed components to the total.
+Allow a difference of one displayed unit when all amounts have the same
+rounded precision and interest income exceeds that unit. Use this offset
+against the statement expense only. Do not add segment financing costs or
+lease receivable income a second time.
+
 Convert separately reported interest income and expense to net interest
 before comparing periods with different presentations.
+
+Keep operating interest expense separate. This includes a general interest
+expense row between revenue and total costs and expenses on a statement
+without an operating profit subtotal. Adding it back alone can leave
+financing income in revenue and overstate EBIT.
 
 If only gross interest expense is available, use it when there is no evidence
 of material omitted interest income. If interest is unavailable, use operating
@@ -443,7 +464,10 @@ or divide dividends per share by positive diluted EPS. The reader can sum
 consecutive quarterly declarations covering the exact period in
 `summed_dividend_per_share`. It sets `estimated_common_dividends_paid` to zero
 only when both the cash flow and equity statements cover the period and
-indicate no common distribution. Both fallbacks appear in the ratio's
+indicate no common distribution. A cumulative statement pair ending on the
+quarter date can support the same zero estimate for the quarter. Evidence
+of a common payment anywhere in that cumulative period rules out this
+shortcut. Both fallbacks appear in the ratio's
 `.estimates` entry.
 
 ## Growth and trailing twelve months

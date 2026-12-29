@@ -3,7 +3,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from statistics import median
 
-from .earnings import Metrics
+from .earnings import Metrics, pretax_income
 from .facts import Filing, Period
 from .ratios import calculate_metrics
 
@@ -12,9 +12,7 @@ def _tax(facts):
     tax = facts.get("income_tax")
     if tax is None:
         return None
-    base = facts.get("pretax_before_affiliates", facts.get("pretax_income"))
-    if base is None and "consolidated_net_income" in facts:
-        base = facts["consolidated_net_income"] + tax
+    base = facts.get("pretax_before_affiliates", pretax_income(facts))
     if base and 0 <= tax <= base:
         return Decimal(tax) / base
     return None
