@@ -5,7 +5,7 @@ import re
 import time
 import urllib.request
 import zlib
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import date
 from functools import cached_property
 from hashlib import sha256
@@ -35,8 +35,7 @@ def _download(url):
         time.sleep(max(0, _last + 0.2 - time.monotonic()))
         _last = time.monotonic()
         with urllib.request.urlopen(request, timeout=30) as response:
-            raw = response.read()
-    return gzip.decompress(raw) if raw.startswith(b"\x1f\x8b") else raw
+            return response.read()
 
 
 @contextmanager
@@ -54,11 +53,15 @@ def _cached(root, url, ttl=_WEEK, *, page=None):
         yield data
         return
     data = _download(url)
-    yield data
+    if data.startswith(b"\x1f\x8b"):
+        yield gzip.decompress(data)
+    else:
+        yield data
+        data = gzip.compress(data, compresslevel=1)
     root.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=root) as folder:
         staged = Path(folder) / "download"
-        staged.write_bytes(gzip.compress(data, compresslevel=1))
+        staged.write_bytes(data)
         staged.replace(path)
 
 
@@ -81,13 +84,16 @@ class Filings:
     def cik(self):
         root = self.root
         expiry = time.time() - _WEEK
-        for path in root.glob("*.gz"):
-            if re.fullmatch(r"[0-9a-f]{32}\.gz", path.name):
-                try:
-                    if path.stat().st_mtime < expiry:
-                        path.unlink()
-                except FileNotFoundError:
-                    pass
+        with suppress(FileNotFoundError), os.scandir(root) as files:
+            for entry in files:
+                if not re.fullmatch(r"[0-9a-f]{32}\.gz", entry.name):
+                    continue
+                with suppress(FileNotFoundError):
+                    if (
+                        entry.is_file(follow_symlinks=False)
+                        and entry.stat().st_mtime < expiry
+                    ):
+                        os.unlink(entry.path)
         with _cached(root, f"{_SEC}/files/company_tickers.json", 86400) as raw:
             matches = {
                 str(entry["cik_str"]).zfill(10)
