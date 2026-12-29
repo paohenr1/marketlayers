@@ -348,7 +348,13 @@ Prefer reported tangible common book value. Otherwise deduct preferred equity,
 goodwill and other net intangibles from parent equity. Skip deductions already
 reflected in the starting amount. Treat undisclosed deductions as zero for this
 estimate, which can overstate tangible book value. Divide by period-end common
-shares outstanding for the per-share figure.
+shares outstanding for the per-share figure. If the filing omits the total,
+subtract treasury shares from issued shares at the same date. Weighted-average
+shares used for EPS do not represent closing shares.
+
+Use net intangibles before adding individual components. For example, deduct
+crypto assets at fair value only when reconstructing intangible assets without
+a reported net or indefinite-lived total. Negative book values are valid.
 
 ### Dividend payout ratio
 

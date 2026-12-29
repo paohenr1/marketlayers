@@ -53,7 +53,7 @@ def test_missing_debt_is_not_zero():
     assert "total_debt" not in calculate_metrics({})
     assert "total_debt" not in calculate_metrics({"debt_current": 4})
     result = calculate_metrics({"debt_noncurrent": 30, "parent_equity": 0})
-    assert result == {"long_term_debt": 30, "total_debt": 30}
+    assert result == {"long_term_debt": 30, "total_debt": 30, "tangible_book_value": 0}
 
 
 def test_rounded_short_term_paper_and_precise_balance():
@@ -240,11 +240,14 @@ def test_debt_must_fit_the_matching_liability_totals():
         "total_assets": 90,
         "parent_equity": 10,
     }
-    assert calculate_metrics({**facts, "total_liabilities": 60}) == {}
+    assert calculate_metrics({**facts, "total_liabilities": 60}) == {
+        "tangible_book_value": 10
+    }
     facts["total_liabilities"] = 80
     for current in (2, 11):
         assert calculate_metrics({**facts, "current_liabilities": current}) == {
-            "cash_ratio": Decimal(2) / current
+            "tangible_book_value": 10,
+            "cash_ratio": Decimal(2) / current,
         }
     assert calculate_metrics({**facts, "current_liabilities": 10})["net_debt"] == 71
 
