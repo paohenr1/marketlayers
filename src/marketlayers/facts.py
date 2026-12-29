@@ -1376,7 +1376,7 @@ def _no_common_distribution(anchors, periods, cik, start, end, usd):
         for row in table.iter("{*}tr"):
             label = " ".join(" ".join(row.itertext()).lower().split())
             if re.search(r"\b(dividends?|distributions?)\b", label) and not re.match(
-                r"(preferred stock cash dividends declared|dividends paid on preferred stock|distributions (paid )?to noncontrolling interests(?: in subsidiaries)?)\s+[$(0-9-]",
+                r"(preferred stock cash dividends declared|dividends paid on preferred stock|distributions (paid )?to noncontrolling interests(?: in subsidiaries)?)\s+[$(0-9\u2013\u2014-]",
                 label,
             ):
                 return False
