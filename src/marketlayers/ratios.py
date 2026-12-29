@@ -16,7 +16,7 @@ def gross_margin(revenue: int | Decimal, cost_of_revenue: int | Decimal) -> Deci
 def calculate_metrics(
     facts: Mapping[str, int | Decimal], *, capex: int | Decimal | None = None
 ) -> Metrics:
-    """Calculate available metrics for one period. Supply CapEx to override PP&E payments."""
+    """Calculate available metrics for one period. Supply CapEx to override reported purchases."""
     result = earnings_metrics(facts)
     debt = debt_metrics(facts)
     result.update(debt)
@@ -34,7 +34,19 @@ def calculate_metrics(
             result["cash_ratio"] = Decimal(facts["cash_and_equivalents"]) / liabilities
 
     if capex is None:
-        capex = facts.get("ppe_purchases")
+        capex = facts.get("productive_asset_purchases", facts.get("ppe_purchases"))
+    if capex is None and {"utility_plant", "nonutility_plant"} <= facts.keys():
+        capex = facts["utility_plant"] + facts["nonutility_plant"]
+    if (
+        capex is None
+        and {"property_purchases", "capital_improvements", "property_deposits"}
+        <= facts.keys()
+    ):
+        capex = (
+            facts["property_purchases"]
+            + facts["capital_improvements"]
+            + facts["property_deposits"]
+        )
     if capex is not None and "operating_cash_flow" in facts:
         result["free_cash_flow"] = Decimal(facts["operating_cash_flow"]) - abs(capex)
 

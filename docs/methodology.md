@@ -45,7 +45,8 @@ must cover the exact date range. Balance sheet amounts use the closing date only
 | Borrowings | `debt_current`, `short_term_borrowings`, `short_term_bank_loans`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `long_term_borrowings` |
 | Debt including leases | `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
 | Finance leases | `finance_leases`, `current_finance_leases`, `noncurrent_finance_leases`, `other_current_leases`, `other_noncurrent_leases` |
-| Cash flow | `operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `ppe_purchases` |
+| Cash flow | `operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `ppe_purchases`, `productive_asset_purchases` |
+| Capital spending components | `utility_plant`, `nonutility_plant`, `property_purchases`, `capital_improvements`, `property_deposits` |
 
 For EPS and weighted-average shares, the reader prefers facts without a
 share class. A class-specific amount can fill a gap when the cover identifies
@@ -114,10 +115,14 @@ omit only the affected results.
 | `ebitda` | EBIT plus D&A, with an operating income fallback |
 | `ebitda_margin` | EBITDA divided by revenue |
 
-By default, capital expenditures cover cash purchases of property, plant and
-equipment only. For a broader amount from the same period and in the same units,
-use `calculate_metrics(filing.facts, capex=amount)`. This replaces the PP&E
-payment in the calculation.
+Use `calculate_metrics(filing.facts, capex=amount)` to supply a same-period
+CapEx amount in the same units. Otherwise the calculation prefers cash
+purchases of productive assets, then purchases of property, plant and equipment.
+It never adds those overlapping totals. Without either total, the investing
+statement can supply utility plus nonutility plant expenditures or commercial
+property purchases plus improvements and acquisition deposits.
+All components must appear together. Exclude business acquisitions, securities
+and noncash additions.
 
 For calculation assumptions, check `metrics.estimates` on the dictionary returned
 by `metrics = calculate_metrics(filing.facts)`. It maps estimated metric names
@@ -228,6 +233,17 @@ income and equity. For per-share calculations, prefer earnings or equity
 attributable to common shareholders.
 
 ### 3. Standalone quarters
+
+Call `standalone_quarter(current, previous, reported=reported)` with cumulative
+`Filing` values for the same issuer and fiscal year. Supply comparable inputs.
+The optional `reported` argument takes the result of `read_filing(document,
+quarter=True)`. The function checks dates and issuer. It cannot detect an
+undisclosed change in classification.
+
+Use `quarter.facts` with `calculate_metrics`. The keys in `quarter.calculated`
+identify derived amounts. Check `quarter.estimates` for cumulative EPS
+differences. The calculation never subtracts average shares or balances.
+Quarterly deposits can decline as earlier deposits settle.
 
 Use a directly reported quarter first. For additive figures such as sales or
 cash flow, subtract the preceding cumulative total in the same fiscal year.

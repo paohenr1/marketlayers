@@ -42,6 +42,15 @@ _PER_SHARE = {
     "WeightedAverageNumberOfSharesOutstandingBasic": "basic_shares",
     "WeightedAverageNumberOfDilutedSharesOutstanding": "diluted_shares",
 }
+_PROPERTY = {
+    "PaymentsToAcquireCommercialRealEstate": "property_purchases",
+    "PaymentsForCapitalImprovements": "capital_improvements",
+    "PaymentsForDepositsOnRealEstateAcquisitions": "property_deposits",
+}
+_PLANT = {
+    "PlantAndEquipmentExpendituresUtility": "utility_plant",
+    "PlantAndEquipmentExpendituresNonUtility": "nonutility_plant",
+}
 _DURATION = {
     **_PER_SHARE,
     **_SALES,
@@ -53,6 +62,7 @@ _DURATION = {
     "NetCashProvidedByUsedInInvestingActivities": "investing_cash_flow",
     "NetCashProvidedByUsedInFinancingActivities": "financing_cash_flow",
     "PaymentsToAcquirePropertyPlantAndEquipment": "ppe_purchases",
+    "PaymentsToAcquireProductiveAssets": "productive_asset_purchases",
 }
 _INSTANT = {
     **DEBT_FIELDS,
@@ -367,6 +377,42 @@ def read_filing(
     return Filing(*selected, facts)
 
 
+def _investment_rows(anchor, contexts, usd):
+    table = next(anchor.iterancestors("{*}table"), None)
+    if table is None:
+        return {}
+    rows = {}
+    for fact in table.iter(_IX + "nonFraction"):
+        if (
+            contexts.get(fact.get("contextRef")) is not _DURATION
+            or fact.get("unitRef") not in usd
+        ):
+            continue
+        ns, tag = _name(fact, fact.get("name", ""))
+        if _GAAP.fullmatch(ns):
+            field = _PROPERTY.get(tag)
+        elif tag in _PLANT and ns.startswith(("http://", "https://")):
+            row = next(fact.iterancestors("{*}tr"), None)
+            label = (
+                " ".join(" ".join(row.itertext()).lower().split())
+                if row is not None
+                else ""
+            )
+            match = re.match(
+                r"plant and equipment expenditures[\W_]+(non[- ]?)?utility\b", label
+            )
+            if not match or bool(match[1]) != tag.endswith("NonUtility"):
+                continue
+            field = _PLANT[tag]
+        else:
+            continue
+        if field:
+            amount = _amount(fact, field)
+            if amount < 0 or rows.setdefault(field, amount) != amount:
+                return {}
+    return rows
+
+
 def _da_source(fact, concept, contexts, usd):
     table = next(fact.iterancestors("{*}table"), None)
     if table is None:
@@ -586,6 +632,7 @@ def _values(root, periods, locations, classes, cik, start, end, duration, instan
     usd = {key for key, kind in units.items() if kind == "usd"}
     total_revenue = False
     tables = set()
+    investing = []
     lease_locations = {}
     precision = {}
     values = {}
@@ -607,6 +654,8 @@ def _values(root, periods, locations, classes, cik, start, end, duration, instan
             continue
         if concepts is _PER_SHARE:
             field = "listed_" + field
+        if field == "investing_cash_flow":
+            investing.append(fact)
         if field in ("total_liabilities", "finance_leases"):
             table = next(fact.iterancestors("{*}table"), None)
             if table is not None:
@@ -677,6 +726,14 @@ def _values(root, periods, locations, classes, cik, start, end, duration, instan
         and "total_liabilities" in values
     ):
         _unclassified_borrowings(tables, values, contexts, usd)
+    if values.keys().isdisjoint({"ppe_purchases", "productive_asset_purchases"}):
+        for anchor in investing:
+            rows = _investment_rows(anchor, contexts, usd)
+            for group in (_PLANT, _PROPERTY):
+                if rows.keys() >= set(group.values()):
+                    for key in group.values():
+                        if values.setdefault(key, rows[key]) != rows[key]:
+                            raise ValueError(f"Conflicting {key} facts")
     for field in _PER_SHARE.values():
         if "listed_" + field in values:
             values.setdefault(field, values.pop("listed_" + field))
