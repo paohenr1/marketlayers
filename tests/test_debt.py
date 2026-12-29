@@ -301,6 +301,38 @@ def test_segment_debt_requires_matching_members_and_both_liability_totals():
         35,
         50,
     )
+    split_due = (
+        doc.replace(
+            b"g:DebtCurrent", b"g:LongTermDebtAndCapitalLeaseObligationsCurrent"
+        )
+        .replace(b"g:StatementBusinessSegmentsAxis", b"s:ProductOrServiceAxis")
+        .replace(b"<x:segment>", b'<x:segment xmlns:s="http://fasb.org/srt/2023">')
+    )
+    short = split("ShortTermBorrowings", 2, 3).encode()
+    split_due = (
+        split_due.replace(b"<table>", b"<table>" + short)
+        .replace(b">30<", b">35<")
+        .replace(b">70<", b">75<")
+    )
+    assert calculate_metrics(read_facts(split_due, **PERIOD))["total_debt"] == 55
+    assert "total_debt" not in calculate_metrics(
+        read_facts(split_due.replace(b">35<", b">30<"), **PERIOD)
+    )
+    one_borrower = (
+        row("Retail", "ShortTermBorrowings", 5).replace("closing", "Retail").encode()
+    )
+    note = row("Long term", "LongTermDebtNoncurrent", 35).encode()
+    with_note = split_due.replace(short, one_borrower).replace(
+        b"</html>", note + b"</html>"
+    )
+    assert calculate_metrics(read_facts(with_note, **PERIOD))["total_debt"] == 55
+    with pytest.raises(ValueError, match="segment debt"):
+        read_facts(with_note.replace(note, note.replace(b">35<", b">36<")), **PERIOD)
+    qualifier = b'<s:explicitMember xmlns:s="http://xbrl.org/2006/xbrldi" xmlns:r="http://fasb.org/srt/2023" dimension="r:ConsolidationItemsAxis">g:OperatingSegmentsMember</s:explicitMember>'
+    consolidated = doc.replace(b"</x:segment>", qualifier + b"</x:segment>")
+    assert calculate_metrics(read_facts(consolidated, **PERIOD))["total_debt"] == 50
+    crossed = consolidated.replace(b"OperatingSegmentsMember", b"EliminationsMember")
+    assert "total_debt" not in calculate_metrics(read_facts(crossed, **PERIOD))
     for old, new in [
         (b">70<", b">71<"),
         (b">30<", b">29<"),
@@ -327,6 +359,34 @@ def test_broker_financing_excludes_deposits_and_trading_liabilities():
     assert calculate_metrics(read_facts(doc, **PERIOD))["total_debt"] == 18
     assert "total_debt" not in calculate_metrics(
         read_facts(doc.replace(b"OtherBorrowings", b"Unknown"), **PERIOD)
+    )
+
+
+def test_financial_funding_uses_the_reconciled_liability_section():
+    rows = (
+        row("Deposits", "Deposits", 70)
+        + row(
+            "Securities sold under repurchase agreements",
+            "SecuritiesSoldUnderAgreementsToRepurchase",
+            14,
+        )
+        + row("Short term borrowings", "ShortTermBorrowings", 2)
+        + row(
+            "Long term debt",
+            "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities",
+            9,
+        )
+        + row("Other liabilities", "OtherLiabilities", 5)
+        + row("Total liabilities", "Liabilities", 100)
+    )
+    note = row("Finance lease liability", "FinanceLeaseLiability", 1)
+    doc = FILING.replace(
+        b"</html>", f"<table>{rows}</table><table>{note}</table></html>".encode()
+    )
+    m = calculate_metrics(read_facts(doc, **PERIOD))
+    assert m["total_debt"] == 25 and "long_term_debt" not in m
+    assert "total_debt" not in calculate_metrics(
+        read_facts(doc.replace(b">14<", b">15<"), **PERIOD)
     )
 
 

@@ -234,6 +234,37 @@ def _xml(document):
     return root
 
 
+def _debt_segment(segment):
+    if not 1 <= len(segment) <= 2:
+        return
+    group = None
+    for member in segment:
+        if member.tag != "{http://xbrl.org/2006/xbrldi}explicitMember":
+            return
+        ns, axis = _name(member, member.get("dimension", ""))
+        domain, label = _name(member, (member.text or "").strip())
+        srt = re.fullmatch(r"http://fasb[.]org/srt/[0-9]{4}", ns)
+        if (
+            srt
+            and axis == "ConsolidationItemsAxis"
+            and _GAAP.fullmatch(domain)
+            and label == "OperatingSegmentsMember"
+        ):
+            continue
+        if (
+            group
+            or not domain
+            or not label.endswith("Member")
+            or not (
+                (_GAAP.fullmatch(ns) and axis == "StatementBusinessSegmentsAxis")
+                or (srt and axis == "ProductOrServiceAxis")
+            )
+        ):
+            return
+        group = (axis, domain, label)
+    return group
+
+
 def _parse(document, annual_report=None):
     root = _xml(document)
     if annual_report is not None:
@@ -275,6 +306,13 @@ def _parse(document, annual_report=None):
             continue
         segment = ctx.find(f"{_X}entity/{_X}segment")
         if segment is not None:
+            if len(period) == 1 and (group := _debt_segment(segment)):
+                locations[ctx.attrib["id"]] = (
+                    issuer.text,
+                    period.findtext(_X + "instant"),
+                    group,
+                )
+                continue
             if (
                 len(segment) == 1
                 and segment[0].tag == "{http://xbrl.org/2006/xbrldi}explicitMember"
@@ -343,18 +381,6 @@ def _parse(document, annual_report=None):
                         label,
                     )
                 if (
-                    _GAAP.fullmatch(ns)
-                    and domain
-                    and axis == "StatementBusinessSegmentsAxis"
-                    and label.endswith("Member")
-                    and len(period) == 1
-                ):
-                    locations[ctx.attrib["id"]] = (
-                        issuer.text,
-                        period.findtext(_X + "instant"),
-                        (domain, label),
-                    )
-                elif (
                     _GAAP.fullmatch(ns)
                     and ns == domain
                     and axis == "StatementEquityComponentsAxis"
@@ -1085,87 +1111,140 @@ def _cash_fallback(candidates, balance_tables):
 
 
 def _segment_debt(table, values, contexts, segments, usd):
-    current = {}
-    long = {}
+    groups = {}
     totals = {}
+    current_other = {
+        "AccountsPayableAndAccruedLiabilitiesCurrent",
+        "AccountsPayableCurrent",
+        "AccruedLiabilitiesCurrent",
+        "EmployeeRelatedLiabilitiesCurrent",
+        "ContractWithCustomerLiabilityCurrent",
+        "DividendsPayableCurrent",
+        "OtherLiabilitiesCurrent",
+    }
+    later_other = {
+        "OtherLiabilitiesNoncurrent",
+        "DeferredIncomeTaxLiabilitiesNet",
+        "DeferredTaxLiabilitiesOther",
+        "PensionAndOtherPostretirementAndPostemploymentBenefitPlansLiabilitiesNoncurrent",
+    }
+    other = current_other | later_other | {"Liabilities", "LiabilitiesCurrent"}
     for fact in table.iter(_IX + "nonFraction"):
         ref = fact.get("contextRef")
         ns, tag = _name(fact, fact.get("name", ""))
         if fact.get("unitRef") not in usd or not _GAAP.fullmatch(ns):
             continue
-        if ref in segments and tag in (
+        if ref in segments and tag in {
             "DebtCurrent",
+            "ShortTermBorrowings",
+            "LongTermDebtAndCapitalLeaseObligationsCurrent",
             "LongTermDebtAndCapitalLeaseObligations",
-        ):
-            group = current if tag == "DebtCurrent" else long
+        }:
+            group = groups.setdefault(tag, {})
             member = segments[ref]
             if member in group:
                 return
             group[member] = _amount(fact, tag)
-        elif contexts.get(ref) is _INSTANT and tag in {
-            "AccountsPayableAndAccruedLiabilitiesCurrent",
-            "OtherLiabilitiesCurrent",
-            "LiabilitiesCurrent",
-            "OtherLiabilitiesNoncurrent",
-            "DeferredIncomeTaxLiabilitiesNet",
-            "Liabilities",
-        }:
+        elif contexts.get(ref) is _INSTANT and tag in other:
             if tag in totals:
                 return
             totals[tag] = _amount(fact, tag)
-    if len(current) < 2 or current.keys() != long.keys():
-        return
-    due = sum(current.values())
-    later = sum(long.values())
-    current_total = (
-        due
-        + totals.get("AccountsPayableAndAccruedLiabilitiesCurrent", 0)
-        + totals.get("OtherLiabilitiesCurrent", 0)
-    )
-    full_total = (
-        current_total
-        + later
-        + totals.get("OtherLiabilitiesNoncurrent", 0)
-        + totals.get("DeferredIncomeTaxLiabilitiesNet", 0)
-    )
-    if current_total != totals.get("LiabilitiesCurrent") or full_total != totals.get(
-        "Liabilities"
+    long = groups.pop("LongTermDebtAndCapitalLeaseObligations", {})
+    short = groups.pop("ShortTermBorrowings", {})
+    if (
+        len(long) < 2
+        or len(groups) != 1
+        or not short.keys() <= long.keys()
+        or ("DebtCurrent" in groups and short)
     ):
         return
+    current = next(iter(groups.values()))
+    if current.keys() != long.keys():
+        return
+    due = sum(current.values()) + sum(short.values())
+    later = sum(long.values())
+    current_total = due + sum(totals[k] for k in current_other & totals.keys())
+    full_total = (
+        current_total + later + sum(totals[k] for k in later_other & totals.keys())
+    )
     if (
-        current_total == values["current_liabilities"]
-        and full_total == values["total_liabilities"]
+        current_total
+        == totals.get("LiabilitiesCurrent")
+        == values["current_liabilities"]
+        and full_total == totals.get("Liabilities") == values["total_liabilities"]
     ):
         return due, later
 
 
 def _unclassified_borrowings(tables, values, contexts, usd):
-    debt = {
-        "CollateralizedFinancings",
-        "OtherBorrowings",
-        "SeniorNotes",
-        "LineOfCredit",
-        "LoansPayable",
-        "NotesPayable",
-        "SecuredDebt",
-        "UnsecuredDebt",
+    custom_debt = {
         "LineOfCreditAndCommercialPaper",
+        "RevolvingCreditFacilityAndCommercialPaper",
         "SecuredDebtExcludingPrivatePlacement",
+        "UnsecuredShortTermBorrowingsIncludingCurrentPortionOfUnsecuredLongTermBorrowings",
     }
-    other = {
+    custom_other = {
+        "CustomerAndOtherPayables",
+        "PayablesToBrokerDealersAndClearingOrganizations",
+        "PensionAndOtherPostretirementDefinedBenefitPlansAndOtherLiabilitiesCurrentAndNoncurrent",
+        "LeaseLiability",
+    }
+    combined = {
+        "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities",
+        "LongTermDebtAndCapitalLeaseObligations",
+        "LongTermDebtAndFinanceLeasesNoncurrent",
+    }
+    debt = (
+        combined
+        | custom_debt
+        | {
+            "LongTermDebt",
+            "DebtCurrent",
+            "ShortTermBorrowings",
+            "OtherShortTermBorrowings",
+            "AdvancesFromFederalHomeLoanBanks",
+            "DebtLongtermAndShorttermCombinedAmount",
+            "FederalFundsPurchasedAndSecuritiesSoldUnderAgreementsToRepurchase",
+            "SecuritiesSoldUnderAgreementsToRepurchase",
+            "SecuritiesLoaned",
+            "OtherSecuredFinancings",
+            "UnsecuredLongTermDebt",
+            "SecuredDebtOther",
+            "BeneficialInterest",
+            "CollateralizedFinancings",
+            "OtherBorrowings",
+            "SeniorNotes",
+            "LineOfCredit",
+            "LoansPayable",
+            "NotesPayable",
+            "SecuredDebt",
+            "UnsecuredDebt",
+        }
+    )
+    other = custom_other | {
+        "UnearnedPremiums",
+        "LiabilityForClaimsAndClaimsAdjustmentExpense",
+        "DeferredIncomeTaxLiabilitiesNet",
+        "LiabilitiesOfDisposalGroupIncludingDiscontinuedOperation",
+        "AccruedLiabilitiesCurrentAndNoncurrent",
         "Deposits",
         "TradingLiabilities",
         "DerivativeLiabilities",
         "PayablesToCustomers",
         "EmployeeRelatedLiabilitiesCurrentAndNoncurrent",
         "OtherLiabilities",
-        "LeaseLiability",
         "DividendsPayableCurrentAndNoncurrent",
         "AccountsPayableAndAccruedLiabilitiesCurrentAndNoncurrent",
         "BelowMarketLeaseNet",
         "AccruedLiabilitiesAndOtherLiabilities",
     }
+    custom = (
+        custom_debt
+        | custom_other
+        | {"LongTermDebtAndFinanceLeasesNoncurrent", "OtherLiabilitiesAcquisitions"}
+    )
     lease_details = {
+        "OtherLiabilitiesAcquisitions",
         "FinanceLeaseLiability",
         "OperatingLeaseLiability",
         "DeferredCreditsAndOtherLiabilities",
@@ -1184,24 +1263,18 @@ def _unclassified_borrowings(tables, values, contexts, usd):
             ):
                 continue
             namespace, tag = _name(fact, fact.get("name", ""))
-            if (
-                not _GAAP.fullmatch(namespace)
-                and not (
-                    tag == "PayablesToCustomers"
-                    and re.fullmatch(r"http://fasb[.]org/srt/[0-9]{4}", namespace)
-                )
-                and not (
-                    namespace.startswith(("http://", "https://"))
-                    and tag
-                    in {
-                        "LineOfCreditAndCommercialPaper",
-                        "SecuredDebtExcludingPrivatePlacement",
-                        "LeaseLiability",
-                    }
-                )
+            if tag not in relevant:
+                continue
+            if tag == "BeneficialInterest" and not _row_words(fact).startswith(
+                "beneficial interests issued by consolidated"
             ):
                 continue
-            if tag not in relevant:
+            if not _GAAP.fullmatch(namespace) and not (
+                namespace.startswith(("http://", "https://"))
+                and tag in custom
+                or tag == "PayablesToCustomers"
+                and re.fullmatch(r"http://fasb[.]org/srt/[0-9]{4}", namespace)
+            ):
                 continue
             if tag in parts:
                 break
@@ -1229,13 +1302,17 @@ def _unclassified_borrowings(tables, values, contexts, usd):
     if len(balances) != 1:
         return
     face = balances[0]
-    if "finance_leases" in values and not locations.intersection(face.items()):
+    total = sum(face[k] for k in debt.intersection(face))
+    includes_lease = bool(combined.intersection(face))
+    if "finance_leases" in values:
+        separate = bool(locations.intersection(face.items()))
+        if separate == includes_lease:
+            return
+        if separate:
+            total += values["finance_leases"]
+    elif {"LeaseLiability", "BelowMarketLeaseNet"}.intersection(face):
         return
-    if "finance_leases" not in values and (
-        "LeaseLiability" in face or "BelowMarketLeaseNet" in face
-    ):
-        return
-    values["unclassified_borrowings"] = sum(face[k] for k in debt.intersection(face))
+    values["unclassified_borrowings"] = total
 
 
 def _listed_class(root, periods, classes, cik, end):
@@ -1977,24 +2054,25 @@ def _values(
         values.pop("additional_noncurrent_debt")
     if cash and "cash_and_equivalents" not in values:
         values.update(_cash_fallback(cash, balance_tables))
-    if "total_liabilities" in values and values.keys().isdisjoint(
-        {
-            "debt_current",
-            "debt_noncurrent",
-            "debt_and_leases",
-            "debt_including_maturities",
-        }
-    ):
-        if "current_liabilities" not in values:
-            _unclassified_borrowings(tables, values, contexts, usd)
-        elif segments:
+    if "total_liabilities" in values:
+        if segments and "current_liabilities" in values:
             splits = {
                 _segment_debt(table, values, contexts, segments, usd)
                 for table in tables
             }
             splits.discard(None)
             if len(splits) == 1:
-                values["debt_current"], values["debt_and_leases"] = splits.pop()
+                due, long = splits.pop()
+                if (
+                    due != values.get("debt_current", due)
+                    or long != values.get("debt_noncurrent", long)
+                    or long != values.get("debt_and_leases", long)
+                ):
+                    raise ValueError("Conflicting segment debt facts")
+                values["debt_current"] = due
+                values["debt_and_leases"] = long
+        elif "current_liabilities" not in values:
+            _unclassified_borrowings(tables, values, contexts, usd)
     if values.keys().isdisjoint({"ppe_purchases", "productive_asset_purchases"}):
         for anchor in investing:
             rows = _investment_rows(anchor, contexts, usd)

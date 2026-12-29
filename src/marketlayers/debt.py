@@ -21,6 +21,8 @@ DEBT_FIELDS = {
 
 
 def debt_metrics(facts: Mapping[str, int | Decimal]) -> dict[str, Decimal]:
+    if "unclassified_borrowings" in facts:
+        return _totals(facts, {}, Decimal(facts["unclassified_borrowings"]))
     short = facts.get("short_term_borrowings")
     if short is None and (
         "short_term_bank_loans" in facts or "commercial_paper" in facts
@@ -102,10 +104,6 @@ def debt_metrics(facts: Mapping[str, int | Decimal]) -> dict[str, Decimal]:
         if inclusive is not None and due is not None and inclusive != combined + due:
             return {}
         long = combined
-    elif "unclassified_borrowings" in facts:
-        return _totals(
-            facts, {}, Decimal(facts["unclassified_borrowings"]) + (leases or 0)
-        )
     elif (lease_due or lease_long or leases) and not (
         "noncurrent_debt_with_leases" in facts
         and "current_maturities_with_leases" in facts
