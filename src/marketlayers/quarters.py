@@ -52,6 +52,19 @@ _BALANCES = set(_INSTANT.values()) | {
 }
 
 
+def _period_inputs(facts):
+    if (
+        "interest_income_expense_net" not in facts
+        and {"interest_income", "interest_expense"} <= facts.keys()
+    ):
+        return {
+            **facts,
+            "interest_income_expense_net": facts["interest_income"]
+            - facts["interest_expense"],
+        }
+    return facts
+
+
 def standalone_quarter(
     current: Filing, previous: Filing, *, reported: Filing | None = None
 ) -> Period:
@@ -77,11 +90,10 @@ def standalone_quarter(
     if reported is not None:
         facts.update(reported.facts)
     calculated = {}
-    for key in sorted(
-        _ADDITIVE.intersection(current.facts, previous.facts).difference(facts)
-    ):
-        amount = current.facts[key]
-        prior = previous.facts[key]
+    now, before = _period_inputs(current.facts), _period_inputs(previous.facts)
+    for key in sorted(_ADDITIVE.intersection(now, before).difference(facts)):
+        amount = now[key]
+        prior = before[key]
         if key in _PURCHASES and (amount * prior < 0 or abs(amount) < abs(prior)):
             continue
         calculated[key] = amount - prior
@@ -191,9 +203,10 @@ def trailing_year(*periods: Filing | Period) -> Period:
         raise ValueError("Expected a full fiscal year")
     if len(periods) == 1:
         return last if isinstance(last, Period) else Period(*last, frozenset(), {})
-    common = _ADDITIVE.intersection(*(p.facts for p in periods))
+    inputs = [_period_inputs(p.facts) for p in periods]
+    common = _ADDITIVE.intersection(*inputs)
     for key in common & _PURCHASES:
-        amounts = [p.facts[key] for p in periods]
+        amounts = [f[key] for f in inputs]
         if min(amounts) < 0 < max(amounts) or (
             len(amounts) == 3 and abs(amounts[1]) < abs(amounts[0])
         ):
@@ -201,7 +214,7 @@ def trailing_year(*periods: Filing | Period) -> Period:
     facts = {k: v for k, v in last.facts.items() if k in _BALANCES}
     for key in sorted(common):
         if len(periods) == 3:
-            facts[key] = annual.facts[key] - prior.facts[key] + current.facts[key]
+            facts[key] = inputs[1][key] - inputs[0][key] + inputs[2][key]
         else:
-            facts[key] = sum(p.facts[key] for p in periods)
+            facts[key] = sum(f[key] for f in inputs)
     return Period(last.cik, start, last.end, facts, frozenset(common), {})

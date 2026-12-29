@@ -250,3 +250,66 @@ def test_statement_interest_requires_complete_labels_and_matching_earnings():
     assert "ebit" not in calculate_metrics(
         read_filing(debt.replace(b"Interest expense", b"Interest expense on mortgages"))
     )
+
+
+def test_interest_income_reconciles_to_earnings_or_financing_note():
+    def line(tag, amount, label=""):
+        return f'<tr><td>{label}</td><td><ix:nonFraction name="g:{tag}" contextRef="year" unitRef="money">{amount}</ix:nonFraction></td></tr>'.encode()
+
+    pretax = line(
+        "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+        90,
+    )
+    expense = line("InterestExpense", 15, "Interest expense")
+    income = line("InterestAndOtherIncome", 5, "Interest income")
+
+    def filing(rows):
+        return read_filing(
+            COVER.replace(b"</html>", b"<table>" + rows + b"</table></html>")
+        )
+
+    face = line("OperatingIncomeLoss", 100) + income + expense + pretax
+    note = (
+        pretax
+        + b"</table><table>"
+        + income.replace(
+            b"InterestAndOtherIncome",
+            b"InterestIncomeDepositsWithFinancialInstitutions",
+        )
+        + expense
+        + line("OtherFinancialIncomeExpenseNet", 3, "Other financial income (expense)")
+        .replace(b"g:OtherFinancial", b"e:OtherFinancial")
+        .replace(b"<tr>", b'<tr xmlns:e="https://example.org/">')
+        + line("OtherNonoperatingIncomeExpense", 7).replace(
+            b'unitRef="money"', b'unitRef="money" sign="-"'
+        )
+    )
+    assert (
+        "interest_income"
+        not in filing(note.replace(b"Other financial", b"Operating")).facts
+    )
+    net = filing(pretax + expense.replace(b"Interest expense", b"Net interest expense"))
+    assert net.facts["interest_income_expense_net"] == -15
+    assert "interest_expense" not in net.facts
+    assert "ebit" not in calculate_metrics(net).estimates
+    reversed_sign = line("InterestIncomeExpenseNet", 15, "Interest expense-net")
+    assert "ebit" not in calculate_metrics(filing(pretax + reversed_sign))
+    assert (
+        calculate_metrics(
+            filing(
+                pretax
+                + reversed_sign
+                + expense.replace(b"Interest expense", b"Interest expense, net")
+            )
+        )["ebit"]
+        == 105
+    )
+    for rows in (face, note):
+        result = calculate_metrics(filing(rows))
+        assert result["ebit"] == 100 and "ebit" not in result.estimates
+        for changed in (
+            rows.replace(b">5<", b">6<"),
+            rows.replace(b"Interest income", b"Interest income and fees"),
+            rows.replace(b"Interest expense", b"Interest expense, net"),
+        ):
+            assert "interest_income" not in filing(changed).facts

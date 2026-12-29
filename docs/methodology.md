@@ -248,6 +248,14 @@ when the same statement labels it "Interest income" and gives a matching
 borrowing expense. Keep mixed fee income and instrument-specific amounts
 out of this calculation.
 
+Treat an explicit net interest expense row as a deduction. Ignore a positive
+net income tag on that row if it contradicts the expense label. A broader
+or narrower income tag qualifies as interest income when the table labels
+both interest rows unambiguously and they reconcile operating income to
+pretax income or explain the financing subtotal with other financial items.
+Convert separately reported interest income and expense to net interest
+before comparing periods with different presentations.
+
 If only gross interest expense is available, use it when there is no evidence
 of material omitted interest income. If interest is unavailable, use operating
 income plus operating D&A as an operating EBITDA estimate. This excludes

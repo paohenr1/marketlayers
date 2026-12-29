@@ -3,7 +3,13 @@ from decimal import Decimal
 import pytest
 from test_sales import COVER
 
-from marketlayers import Filing, calculate_metrics, read_filing, standalone_quarter
+from marketlayers import (
+    Filing,
+    calculate_metrics,
+    read_filing,
+    standalone_quarter,
+    trailing_year,
+)
 
 FIRST = Filing(
     "0000000012",
@@ -136,3 +142,24 @@ def test_investing_cash_components_must_share_a_statement():
         )
         + deposits
     )
+
+
+def test_interest_is_compared_on_the_same_basis():
+    first = FIRST._replace(
+        facts={"pretax_income": 40, "interest_income_expense_net": -6}
+    )
+    half = HALF._replace(
+        facts={"pretax_income": 85, "interest_expense": 16, "interest_income": 5}
+    )
+    q = standalone_quarter(half, first)
+    assert calculate_metrics(q)["ebit"] == 50
+    assert "interest_income_expense_net" in q.calculated
+    incomplete = half._replace(facts={"pretax_income": 85, "interest_expense": 16})
+    assert "ebit" not in calculate_metrics(standalone_quarter(incomplete, first))
+    annual = half._replace(end="2024-12-31")
+    current = first._replace(
+        start="2025-01-01",
+        end="2025-03-31",
+        facts={"pretax_income": 41, "interest_income_expense_net": -8},
+    )
+    assert calculate_metrics(trailing_year(first, annual, current))["ebit"] == 99

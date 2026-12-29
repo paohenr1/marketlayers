@@ -514,7 +514,28 @@ def _reported(parsed, selected, quarter, cover_end=None):
     return Filing(*selected, facts)
 
 
+_INTEREST_OFFSETS = {
+    "InterestAndOtherIncome",
+    "InvestmentIncomeNonoperating",
+    "InterestIncomeDepositsWithFinancialInstitutions",
+}
+
+
+_INTEREST_TABLE_TAGS = _INTEREST_OFFSETS | {
+    "InterestExpenseDebt",
+    "InterestExpenseBorrowings",
+}
+
+
+def _row_words(fact):
+    row = next(fact.iterancestors("{*}tr"), None)
+    if row is None:
+        return ""
+    return " ".join(re.findall("[a-z]+", " ".join(row.itertext()).lower()))
+
+
 def _statement_interest(table, contexts, usd):
+    pair = {}
     amounts = {}
     anchors = set()
     for item in table.iter(_IX + "nonFraction"):
@@ -524,36 +545,69 @@ def _statement_interest(table, contexts, usd):
         ):
             continue
         ns, tag = _name(item, item.get("name", ""))
-        if not _GAAP.fullmatch(ns):
+        if tag == "OtherFinancialIncomeExpenseNet" and ns.startswith(
+            ("https://", "http://")
+        ):
+            if (
+                _row_words(item).removeprefix("total ")
+                != "other financial income expense"
+            ):
+                return {}
+        elif not _GAAP.fullmatch(ns):
             continue
         anchors.add(tag)
-        if tag not in (
-            "InterestExpenseDebt",
-            "InterestExpenseBorrowings",
+        if (
+            tag
+            in (
+                "OtherNonoperatingIncomeExpense",
+                "OtherFinancialIncomeExpenseNet",
+                "OperatingIncomeLoss",
+            )
+            or EARNINGS_FIELDS.get(tag) == "pretax_income"
+        ):
+            key = EARNINGS_FIELDS.get(tag, tag)
+            if key in amounts:
+                return {}
+            amounts[key] = _amount(item, key)
+            continue
+        if tag not in _INTEREST_TABLE_TAGS and tag not in (
+            "InterestExpense",
+            "InterestExpenseNonoperating",
             "InterestAndFeeIncomeLoansAndLeases",
         ):
             continue
-        income = tag == "InterestAndFeeIncomeLoansAndLeases"
+        income = tag in _INTEREST_OFFSETS or tag == "InterestAndFeeIncomeLoansAndLeases"
         key = "interest_income" if income else "interest_expense"
-        row = next(item.iterancestors("{*}tr"), None)
-        if row is None or " ".join(
-            re.findall("[a-z]+", " ".join(row.itertext()).lower())
-        ) != key.replace("_", " "):
+        if _row_words(item) != key.replace("_", " "):
             return {}
         amount = _amount(item, key)
-        if amount < 0 or key in amounts:
+        if amount < 0 or key in pair:
             return {}
-        amounts[key] = amount
-    if (
-        not {"ProfitLoss", "IncomeTaxExpenseBenefit"} <= anchors
-        or "interest_expense" not in amounts
-    ):
+        pair[key] = amount
+    expense = pair.get("interest_expense")
+    if expense is None:
         return {}
-    if "InterestExpenseBorrowings" in anchors and "interest_income" not in amounts:
+    if anchors & _INTEREST_OFFSETS:
+        net = pair["interest_income"] - expense
+        other = amounts.get("OtherNonoperatingIncomeExpense")
+        if "OperatingIncomeLoss" in amounts:
+            if amounts["OperatingIncomeLoss"] + net + (other or 0) != amounts.get(
+                "pretax_income"
+            ):
+                return {}
+        elif (
+            "OtherFinancialIncomeExpenseNet" not in amounts
+            or net + amounts["OtherFinancialIncomeExpenseNet"] != other
+        ):
+            return {}
+        return pair
+    if not {"ProfitLoss", "IncomeTaxExpenseBenefit"} <= anchors:
+        return {}
+    if "InterestExpenseBorrowings" in anchors and "interest_income" not in pair:
         return {}
     if "InterestExpenseDebt" in anchors and "OperatingIncomeLoss" not in anchors:
         return {}
-    return amounts
+    return pair
 
 
 def _operating_rows(anchor, contexts, usd):
@@ -1275,10 +1329,7 @@ def _values(
         namespace, concept = _name(fact, fact.get("name", ""))
         if _GAAP.fullmatch(namespace):
             field = concepts.get(concept)
-            if concepts is _DURATION and concept in (
-                "InterestExpenseDebt",
-                "InterestExpenseBorrowings",
-            ):
+            if concepts is _DURATION and concept in _INTEREST_TABLE_TAGS:
                 table = next(fact.iterancestors("{*}table"), None)
                 if table is not None:
                     interest_tables.add(table)
@@ -1434,6 +1485,14 @@ def _values(
         if not field:
             continue
         value = _amount(fact, field)
+        if field in ("interest_expense", "interest_income_expense_net") and _row_words(
+            fact
+        ) in ("net interest expense", "interest expense net"):
+            if field == "interest_expense":
+                field = "interest_income_expense_net"
+                value = -value
+            elif value > 0:
+                continue
         decimals = fact.get("decimals", "")
         places = int(decimals) if re.fullmatch(r"-?[0-9]+", decimals) else None
         if decimals == "INF":
@@ -1458,12 +1517,14 @@ def _values(
         values[field] = value
 
     if interest_tables and values.keys().isdisjoint(
-        {"interest_expense", "interest_income", "interest_income_expense_net"}
+        {"interest_income", "interest_income_expense_net"}
     ):
         candidates = [
             _statement_interest(table, contexts, usd) for table in interest_tables
         ]
-        if all(candidate == candidates[0] for candidate in candidates):
+        if all(candidate == candidates[0] for candidate in candidates) and all(
+            values.get(k, v) == v for k, v in candidates[0].items()
+        ):
             values.update(candidates[0])
     if "operating_income" not in values:
         statements = [
