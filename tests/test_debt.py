@@ -618,3 +618,26 @@ def test_combined_debt_rollup_includes_both_current_portions_once():
     assert "total_debt" not in calculate_metrics(
         read_facts(doc.replace(b">94<", b">93<"), **PERIOD)
     )
+
+
+def test_conflicting_lease_location_disclosures_withhold_debt():
+    face = (
+        row("Current maturities", "LongTermDebtCurrent", 10)
+        + row("Long-term debt", "LongTermDebtNoncurrent", 75)
+        + row("Long-term debt", "LongTermDebtAndCapitalLeaseObligations", 75)
+    )
+    outside = row("Other current liabilities", "FinanceLeaseLiabilityCurrent", 3) + row(
+        "Other noncurrent liabilities", "FinanceLeaseLiabilityNoncurrent", 4
+    )
+    inside = row(
+        "Finance leases: current portion of long-term debt",
+        "FinanceLeaseLiabilityCurrent",
+        3,
+    ) + row("Finance leases: long-term debt", "FinanceLeaseLiabilityNoncurrent", 4)
+    doc = FILING.replace(
+        b"</html>",
+        f"<table>{face}</table><table>{outside}</table><table>{inside}</table></html>".encode(),
+    )
+    metrics = calculate_metrics(read_facts(doc, **PERIOD))
+    assert "total_debt" not in metrics
+    assert "gross_margin" in metrics

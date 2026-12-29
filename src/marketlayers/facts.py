@@ -1218,9 +1218,12 @@ def _locate_leases(values, locations, tables, contexts, usd):
             and values["noncurrent_finance_leases"] <= values["debt_noncurrent"]
         ):
             layouts.add(("included", values["debt_noncurrent"]))
+    if len(layouts) > 1 or (
+        outside and layouts and layouts != {("separate", values.get("debt_noncurrent"))}
+    ):
+        values["conflicting_lease_locations"] = Decimal(1)
+        return
     if outside:
-        if layouts and layouts != {("separate", values.get("debt_noncurrent"))}:
-            return
         for key in ("current", "noncurrent"):
             location = "other_" + key + "_leases"
             amount = values[key + "_finance_leases"]
@@ -1229,8 +1232,11 @@ def _locate_leases(values, locations, tables, contexts, usd):
     if len(layouts) != 1:
         return
     kind, amount = layouts.pop()
-    if kind == "included" and "debt_and_leases" not in values:
-        values["debt_and_leases"] = values.pop("debt_noncurrent")
+    if kind == "included":
+        if values.get("debt_and_leases", values.get("debt_noncurrent")) != amount:
+            values["conflicting_lease_locations"] = Decimal(1)
+        elif "debt_and_leases" not in values:
+            values["debt_and_leases"] = values.pop("debt_noncurrent")
     elif kind == "separate" and outside and values.get("debt_and_leases") == amount:
         del values["debt_and_leases"]
     elif kind == "discount":

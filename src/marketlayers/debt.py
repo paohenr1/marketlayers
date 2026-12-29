@@ -21,6 +21,8 @@ DEBT_FIELDS = {
 
 
 def debt_metrics(facts: Mapping[str, int | Decimal]) -> dict[str, Decimal]:
+    if facts.get("conflicting_lease_locations"):
+        return {}
     if "unclassified_borrowings" in facts:
         return _totals(facts, {}, Decimal(facts["unclassified_borrowings"]))
     if "deposits" in facts and "current_liabilities" not in facts:
