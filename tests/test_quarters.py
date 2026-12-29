@@ -118,6 +118,14 @@ def test_investing_cash_components_must_share_a_statement():
     properties = cell("g:PaymentsToAcquireCommercialRealEstate", 96) + cell(
         "g:PaymentsForCapitalImprovements", 4
     )
+    construction = cell("g:PaymentsForConstructionInProcess", 35)
+    improvements = cell("g:PaymentsForCapitalImprovements", 4)
+    acquisitions = cell("g:PaymentsToAcquireOtherRealEstate", 90)
+    assert statement(acquisitions + construction + improvements)["free_cash_flow"] == 61
+    assert "free_cash_flow" not in statement(
+        construction + "</table><table>" + improvements
+    )
+    assert "free_cash_flow" not in statement(properties + construction)
     deposits = cell("g:PaymentsForDepositsOnRealEstateAcquisitions", 3)
     assert statement(properties + deposits)["free_cash_flow"] == -3
     assert "free_cash_flow" not in statement(properties + "</table><table>" + deposits)
