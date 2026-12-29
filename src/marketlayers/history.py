@@ -5,8 +5,9 @@ from itertools import pairwise
 from statistics import median
 
 from .metrics import (
+    _decimal_facts,
+    _income_amounts,
     amortization,
-    calculate_metrics,
     cash,
     debt,
     operating_income,
@@ -175,12 +176,12 @@ def growth(current, previous):
         or not 364 <= _days(previous.start, current.start) - 1 <= 371
     ):
         raise ValueError("Expected comparable periods one year apart")
-    now = current.facts | calculate_metrics(current)
-    old = previous.facts | calculate_metrics(previous)
+    now = current.facts | _income_amounts(_decimal_facts(current.facts))
+    old = previous.facts | _income_amounts(_decimal_facts(previous.facts))
     return {
         f"{k}_growth": (now[k] - old[k]) / abs(old[k])
         for k in _GROWTH & now.keys() & old.keys()
-        if old[k]
+        if old[k] and now[k] is not None
     }
 
 
@@ -201,9 +202,11 @@ def _effective(facts):
 
 
 def _capital(facts):
-    equity = facts.get("consolidated_equity", parent_equity(facts))
+    equity = facts.get("consolidated_equity", facts.get("parent_equity"))
+    if equity is None:
+        return None
     borrowed = debt(facts).get("total_debt")
-    if equity is not None and borrowed is not None:
+    if borrowed is not None:
         return equity + borrowed
 
 
@@ -235,8 +238,7 @@ def returns(current, opening=None, *, history=()):
                 result["return_on_equity"] = earnings / ((first + last) / 2)
             break
     operating = operating_income(facts)
-    capital = _capital(facts)
-    if operating is None or capital is None:
+    if operating is None or (capital := _capital(facts)) is None:
         return result
     initial = _capital(before)
     if initial is not None:
@@ -244,13 +246,15 @@ def returns(current, opening=None, *, history=()):
         funds = cash(before), cash(facts)
         if None not in funds:
             capital -= sum(funds) / 2
+    if capital <= 0:
+        return result
     rate = _effective(facts)
     if rate is None:
         rate = facts.get("statutory_tax_rate")
     if rate is None or not 0 <= rate <= 1:
         rates = [r for p in history if (r := _effective(p.facts)) is not None]
         rate = median(rates) if rates else facts.get("national_tax_rate")
-    if capital > 0 and rate is not None and 0 <= rate <= 1:
+    if rate is not None and 0 <= rate <= 1:
         result["return_on_invested_capital"] = operating * (1 - rate) / capital
     return result
 
@@ -338,7 +342,19 @@ class History:
         return first._replace(facts=facts)
 
     @cached_property
+    def _calendar(self):
+        by_start, quarters, years = {}, {}, {}
+        for p in self.periods.values():
+            by_start.setdefault(p.start, []).append(p)
+            if _quarter_span(p.start, p.end):
+                quarters[p.end] = None if p.end in quarters else p
+            elif is_annual(p):
+                years[_next(p.end)] = p
+        return by_start, quarters, years
+
+    @cached_property
     def quarterly(self) -> tuple[Period, ...]:
+        by_start, quarters, _ = self._calendar
         periods = self.periods
         result = []
         for report in self.reports:
@@ -349,26 +365,19 @@ class History:
             previous = next(
                 (
                     p
-                    for p in periods.values()
-                    if p.start == current.start
-                    and _quarter_span(_next(p.end), current.end)
+                    for p in by_start[current.start]
+                    if _quarter_span(_next(p.end), current.end)
                 ),
                 None,
             )
-            reported = report.quarter
-            if reported:
-                reported = periods[reported[1:3]]
+            if report.quarter:
+                reported = periods[report.quarter[1:3]]
             elif previous:
                 reported = periods.get((_next(previous.end), current.end))
             else:
-                choices = [
-                    p
-                    for p in periods.values()
-                    if p.end == current.end and _quarter_span(p.start, p.end)
-                ]
-                if len(choices) != 1:
+                reported = quarters.get(current.end)
+                if reported is None:
                     continue
-                reported = choices[0]
             if previous:
                 previous = self._compatible(previous, current)
                 if reported:
@@ -394,43 +403,37 @@ class History:
 
     @cached_property
     def trailing(self) -> tuple[Period, ...]:
-        periods = self.periods
-        years = {p.end: p for p in periods.values() if is_annual(p)}
+        by_start, _, years = self._calendar
+        quarter_ends = None
         result = []
         for report in self.reports:
-            current = periods[report.filing[1:3]]
+            current = self.periods[report.filing[1:3]]
             if is_annual(current):
                 result.append(current)
                 continue
-            year = years.get(
-                (date.fromisoformat(current.start) - timedelta(days=1)).isoformat()
-            )
+            year = years.get(current.start)
             if year:
                 prior = next(
                     (
                         p
-                        for p in periods.values()
-                        if p.start == year.start
-                        and 364 <= _days(p.end, current.end) - 1 <= 371
+                        for p in by_start[year.start]
+                        if 364 <= _days(p.end, current.end) - 1 <= 371
                     ),
                     None,
                 )
                 if prior:
-                    result.append(
-                        trailing_year(
-                            self._compatible(prior, year, current),
-                            year,
-                            current,
-                        )
-                    )
+                    prior = self._compatible(prior, year, current)
+                    result.append(trailing_year(prior, year, current))
                     continue
-            four = [q for q in self.quarterly if q.end <= current.end][-4:]
-            if (
-                len(four) == 4
-                and four[-1].end == current.end
-                and 364 <= _days(four[0].start, current.end) <= 371
-                and all(_next(a.end) == b.start for a, b in pairwise(four))
+            if quarter_ends is None:
+                quarter_ends = {q.end: i for i, q in enumerate(self.quarterly, 1)}
+            stop = quarter_ends.get(current.end, 0)
+            if stop < 4:
+                continue
+            four = self.quarterly[stop - 4 : stop]
+            if 364 <= _days(four[0].start, current.end) <= 371 and all(
+                _next(a.end) == b.start for a, b in pairwise(four)
             ):
-                four[0] = self._compatible(*four)
-                result.append(trailing_year(*four))
+                first = self._compatible(*four)
+                result.append(trailing_year(first, *four[1:]))
         return tuple(result)

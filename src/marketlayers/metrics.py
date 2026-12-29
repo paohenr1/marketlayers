@@ -48,10 +48,14 @@ def margin(facts):
 def operating_income(facts):
     if "operating_income" in facts:
         return facts["operating_income"]
-    sales = revenue(facts)
-    if sales is not None and "costs_and_expenses" in facts:
-        return _less(sales, facts["costs_and_expenses"])
-    return _less(_gross(facts, sales), facts.get("operating_expenses"))
+    gross = facts.get("gross_profit")
+    if "costs_and_expenses" in facts:
+        sales = revenue(facts)
+        if sales is not None:
+            return _less(sales, facts["costs_and_expenses"])
+    elif "operating_expenses" in facts and "gross_profit" not in facts:
+        gross = _gross(facts, revenue(facts))
+    return _less(gross, facts.get("operating_expenses"))
 
 
 def parent_income(facts):
@@ -310,51 +314,64 @@ def _valuation(facts, equity, net_debt, price):
         yield "enterprise_value", enterprise
 
 
-def calculate_metrics(facts, *, capex=None, closing_price=None):
-    annual = False
-    if isinstance(facts, (Filing, Period)):
-        annual = is_annual(facts)
-        facts = facts.facts
-    facts = {k: Decimal(v) for k, v in facts.items() if v is not None}
+def _decimal_facts(facts):
+    return {k: Decimal(v) for k, v in facts.items() if v is not None}
+
+
+def _income_amounts(facts, capex=None):
     sales = revenue(facts)
     gross = _gross(facts, sales)
+    facts.update(revenue=sales, gross_profit=gross)
     operating = operating_income(facts)
-    parent = parent_income(facts)
     ebit = _ebit(facts)
     da = _da(facts)
     ebitda = facts.get("ebitda")
     if ebitda is None:
         ebitda = _sum(ebit if ebit is not None else operating, da)
-    fcf = free_cash_flow(facts, capex)
-    assets = facts.get("current_assets")
-    due = facts.get("current_liabilities")
-    equity = parent_equity(facts)
+    return {
+        "revenue": sales,
+        "gross_profit": gross,
+        "operating_income": operating,
+        "parent_net_income": parent_income(facts),
+        "ebit": ebit,
+        "depreciation_and_amortization": da,
+        "ebitda": ebitda,
+        "free_cash_flow": free_cash_flow(facts, capex),
+    }
+
+
+def calculate_metrics(facts, *, capex=None, closing_price=None):
+    annual = False
+    if isinstance(facts, (Filing, Period)):
+        annual = is_annual(facts)
+        facts = facts.facts
+    facts = _decimal_facts(facts)
     amounts = debt(facts)
     total = amounts.get("total_debt")
     funds = cash(facts)
+    amounts["net_debt"] = (
+        facts["net_debt"] if "net_debt" in facts else _less(total, funds)
+    )
+    amounts.update(_income_amounts(facts, capex))
+    sales = amounts["revenue"]
+    ebitda = amounts["ebitda"]
+    assets = facts.get("current_assets")
+    due = facts.get("current_liabilities")
+    equity = parent_equity(facts)
     amounts.update(
-        net_debt=facts["net_debt"] if "net_debt" in facts else _less(total, funds),
-        revenue=sales,
-        gross_profit=gross,
-        operating_income=operating,
-        parent_net_income=parent,
-        ebit=ebit,
-        depreciation_and_amortization=da,
-        ebitda=ebitda,
-        free_cash_flow=fcf,
         working_capital=facts["working_capital"]
         if "working_capital" in facts
         else _less(assets, due),
-        dividend_payout_ratio=_payout(facts, parent),
+        dividend_payout_ratio=_payout(facts, amounts["parent_net_income"]),
     )
     if capex is not None:
         facts.pop("free_cash_flow_margin", None)
     ratios = {
-        "gross_margin": (gross, sales),
-        "operating_margin": (operating, sales),
-        "net_margin": (parent, sales),
+        "gross_margin": (amounts["gross_profit"], sales),
+        "operating_margin": (amounts["operating_income"], sales),
+        "net_margin": (amounts["parent_net_income"], sales),
         "ebitda_margin": (ebitda, sales),
-        "free_cash_flow_margin": (fcf, sales),
+        "free_cash_flow_margin": (amounts["free_cash_flow"], sales),
         "current_ratio": (assets, due),
         "cash_ratio": (funds, due),
         "debt_to_equity": (total, equity),

@@ -1,9 +1,5 @@
 # Financial methodology
 
-This is the target methodology for MarketLayers. The current release may differ
-in how it handles bank revenue, mixed interest income, tax rates, missing
-dividends and estimate labels.
-
 ## Calculation choices
 
 Return one value per metric and fiscal period. Distinguish reported amounts
@@ -32,12 +28,13 @@ date for balances. Apply the filing's sign and scale. Monetary fields use USD,
 per-share amounts use USD per share and share counts use shares. Ratios and
 growth rates are decimal fractions.
 
-These are input names, not a checklist of required disclosures. A company
-can report the same economic amount using different tags.
+`read_filing` returns the fields it recognizes in `filing.facts`. You can also
+supply a dictionary to `calculate_metrics`. Some inputs, such as a closing
+price or a share conversion, must come from the caller.
 
 | Group | Input fields |
 | --- | --- |
-| Income | `revenue`, `net_interest_income`, `noninterest_income`, `cost_of_revenue`, `gross_profit`, `operating_income`, `parent_net_income` |
+| Income | `revenue`, `net_interest_income`, `noninterest_income`, `cost_of_revenue`, `gross_profit`, `operating_income`, `operating_expenses`, `costs_and_expenses`, `parent_net_income` |
 | Per share | `basic_eps`, `diluted_eps`, `basic_shares`, `diluted_shares` |
 | Dividends | `common_income`, `common_dividends_paid`, `common_dividends_with_equivalents`, `dividends_paid`, `ordinary_dividends_paid`, `preferred_dividends_paid`, `preferred_income_claim`, `preferred_dividends`, `common_dividends_declared`, `common_cash_dividends_declared`, `dividend_per_share`, `declared_dividend_per_share` |
 | Equity | `common_shares`, `issued_shares`, `treasury_shares`, `preferred_equity`, `noncontrolling_equity`, `goodwill`, `other_intangibles`, `finite_intangibles`, `indefinite_intangibles`, `crypto_assets`, `licenses`, `trademarks`, `residual_intangibles` |
@@ -45,16 +42,15 @@ can report the same economic amount using different tags.
 | Earnings | `pretax_income`, `pretax_before_affiliates`, `statutory_tax_rate`, `national_tax_rate`, `continuing_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `operating_interest_expense`, `interest_income`, `investment_income` |
 | D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `finance_lease_depreciation`, `intangible_amortization`, `software_amortization`, `other_amortization` |
 | Borrowings | `debt_current`, `short_term_borrowings`, `short_term_bank_loans`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings` |
-| Debt including leases | `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
+| Debt including leases | `total_debt`, `unclassified_borrowings`, `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
 | Finance leases | `finance_leases`, `current_finance_leases`, `noncurrent_finance_leases`, `other_current_leases`, `other_noncurrent_leases` |
 | Cash flow | `operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `ppe_purchases`, `productive_asset_purchases` |
 | Capital spending components | `utility_plant`, `nonutility_plant`, `property_purchases`, `capital_improvements`, `property_deposits`, `construction_in_progress` |
 | Other disclosures | `stock_split_ratio`, `closing_price` |
 
-The reader can also derive `unclassified_borrowings` for debt without a
-maturity split, `converted_common_shares` on a common conversion basis and
-`pooled_common_shares` for book value. A pooled count alone cannot establish
-a common share price.
+For multiple share classes, supply `converted_common_shares` on a common
+conversion basis or `pooled_common_shares` for book value alone. A pooled
+count cannot establish a common share price.
 
 ## Calculated metrics
 
@@ -159,8 +155,9 @@ Use the first available tax rate in this order.
 1. Effective rate from income tax expense divided by positive pretax income.
 2. Reported statutory rate.
 3. Median valid historical effective rate for the issuer from available filings.
-4. General federal or national corporate rate for the issuer's tax domicile
-   and reporting year. If either is unknown, do not guess the rate.
+4. The general federal or national corporate rate for that tax domicile and
+   reporting year. Supply `national_tax_rate` in `current.facts` to `returns()`.
+   MarketLayers does not look up tax rates.
 
 Use rates from 0% through 100%. Use consolidated equity when available,
 otherwise parent equity. Average debt plus equity less cash at the two dates.

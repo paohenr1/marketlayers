@@ -116,10 +116,10 @@ def _unit(name):
     return "USD"
 
 
-def _concept(node, qname, namespaces):
+def _part(node, qname, choices):
     prefix, _, tag = (qname or "").strip().partition(":")
-    if node.nsmap.get(prefix, "").startswith(namespaces):
-        return tag
+    if tag in choices and node.nsmap.get(prefix, "").startswith(_GAAP):
+        return choices[tag]
 
 
 def _measure(node):
@@ -164,6 +164,21 @@ def _units(root):
     return units
 
 
+_WORDS = {
+    "zero": "0",
+    "one": "1",
+    "two": "2",
+    "three": "3",
+    "four": "4",
+    "five": "5",
+    "six": "6",
+    "seven": "7",
+    "eight": "8",
+    "nine": "9",
+    "ten": "10",
+}
+
+
 def _number(node):
     if node.get(_NIL, "false") not in {"false", "0"} or node.get("sign", "") not in {
         "",
@@ -173,28 +188,13 @@ def _number(node):
     fmt = node.get("format", "").split(":")[-1].replace("-", "").lower()
     text = "".join(node.itertext()).strip()
     if fmt == "numwordsen":
-        if text.lower() in {"no", "none"}:
+        text = text.lower()
+        if text in {"no", "none"}:
             return Decimal(0)
-        words = [
-            "zero",
-            "one",
-            "two",
-            "three",
-            "four",
-            "five",
-            "six",
-            "seven",
-            "eight",
-            "nine",
-            "ten",
-        ]
-        if text.lower() not in words:
-            return None
-        text = str(words.index(text.lower()))
-        fmt = ""
-    if fmt in {"fixedzero", "zerodash", "numdash"}:
+        text = _WORDS.get(text, "")
+    elif fmt in {"fixedzero", "zerodash", "numdash"}:
         return Decimal(0) if re.fullmatch(r"[—–‐‑−-]+|0(?:\.0+)?", text) else None
-    if fmt not in {"", "numdotdecimal"}:
+    elif fmt not in {"", "numdotdecimal"}:
         return None
     if not re.fullmatch(r"(?:\d{1,3}(?:[,\s]\d{3})+|\d+)(?:\.\d*)?|\.\d+", text):
         return None
@@ -228,8 +228,6 @@ def _contexts(root):
     result = {}
     for key, node in _resources(root, "context"):
         segment = node.find(f"{_X}entity/{_X}segment")
-        if node.find(_X + "scenario") is not None:
-            continue
         member = ""
         if segment is not None:
             if (
@@ -238,17 +236,17 @@ def _contexts(root):
             ):
                 continue
             part = segment[0]
-            axis = _concept(part, part.get("dimension"), _GAAP)
-            if axis not in _PARTS:
+            members = _part(part, part.get("dimension"), _PARTS)
+            if not members:
                 continue
-            member = _PARTS[axis].get(_concept(part, part.text, _GAAP))
+            member = _part(part, part.text, members)
             if not member:
                 continue
         cik = node.findtext(f"{_X}entity/{_X}identifier", "").strip()
         if not re.fullmatch(r"[0-9]{1,10}", cik):
             continue
         period = node.find(_X + "period")
-        if period is None:
+        if period is None or node.find(_X + "scenario") is not None:
             continue
         start = period.findtext(_X + "startDate")
         end = period.findtext(_X + "endDate" if start else _X + "instant")
@@ -287,7 +285,9 @@ def _cover(root, contexts):
         ctx = contexts.get(node.get("contextRef"))
         if ctx is None or ctx.member:
             continue
-        name = _concept(node, node.get("name"), _DEI)
+        prefix, _, name = node.get("name", "").strip().partition(":")
+        if not node.nsmap.get(prefix, "").startswith(_DEI):
+            continue
         if name == "EntityCentralIndexKey":
             issuers.add("".join(node.itertext()).strip().zfill(10))
         if name != "DocumentPeriodEndDate" or not ctx.start:
