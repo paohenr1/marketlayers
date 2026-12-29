@@ -451,3 +451,30 @@ def test_legacy_dash_requires_a_dash():
     assert read_filing(doc).facts["cost_of_revenue"] == 0
     with pytest.raises(ValueError):
         read_filing(doc.replace(b"&#8212;", b"42"))
+
+
+def test_reconciliation_difference_is_not_a_cost_total():
+    row = b'<table><tr><td>Inventory/cost of sales</td><td><ix:nonFraction name="g:CostOfGoodsAndServicesSold" contextRef="year" unitRef="money">33</ix:nonFraction></td></tr></table>'
+    doc = COVER.replace(b"</html>", row + b"</html>")
+    assert read_filing(doc).facts["cost_of_revenue"] == 720300000
+    with pytest.raises(ValueError, match="cost_of_revenue"):
+        read_filing(doc.replace(b"Inventory/cost of sales", b"Cost of sales"))
+
+
+def test_continuing_eps_requires_a_total_earnings_presentation():
+    table = b"""
+    <table><tr><td>Net earnings</td><td><ix:nonFraction name="g:NetIncomeLoss" contextRef="year" unitRef="money">350</ix:nonFraction></td></tr>
+    <tr><td>Earnings per share</td></tr>
+    <tr><td>Basic</td><td><ix:nonFraction name="g:IncomeLossFromContinuingOperationsPerBasicShare" contextRef="year" unitRef="per">3.50</ix:nonFraction></td></tr>
+    <tr><td>Diluted net income per share</td><td><ix:nonFraction name="g:IncomeLossFromContinuingOperationsPerDilutedShare" contextRef="year" unitRef="per">3.44</ix:nonFraction></td></tr>
+    </table>"""
+    doc = COVER.replace(b"</html>", SHARE_UNITS + table + b"</html>")
+    f = read_filing(doc).facts
+    assert (f["basic_eps"], f["diluted_eps"]) == (Decimal("3.50"), Decimal("3.44"))
+    for changed in (
+        doc.replace(
+            b"Earnings per share", b"Earnings per share from continuing operations"
+        ),
+        doc.replace(b"NetIncomeLoss", b"IncomeLossFromContinuingOperations"),
+    ):
+        assert {"basic_eps", "diluted_eps"}.isdisjoint(read_filing(changed).facts)

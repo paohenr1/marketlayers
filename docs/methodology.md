@@ -138,6 +138,18 @@ payments net of cash acquired and capitalized interest from this subtotal.
 All components must appear together. Exclude business acquisitions, securities
 and noncash additions.
 
+For financial institutions, prefer the income statement's net revenue.
+When the statement reports both gross and net revenue, their difference must
+match operating interest expense. Without a reported total, add operating net
+interest income and noninterest income. Avoid adding interest back to earnings
+when it is part of operating revenue.
+
+When the cash flow statement separates continuing and discontinued operations,
+the calculation sums both amounts for each activity. A reported zero counts.
+An absent component leaves that total unavailable. For EPS, a continuing
+operations tag can supply basic or diluted net EPS only when the net income
+statement presents it as the total, without a separate discontinued result.
+
 For calculation assumptions, check `metrics.estimates` on the dictionary returned
 by `metrics = calculate_metrics(filing.facts)`. It maps estimated metric names
 to their reasons. For example, `metrics.estimates.get("ebitda")` returns

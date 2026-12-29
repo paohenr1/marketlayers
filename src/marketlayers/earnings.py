@@ -117,6 +117,8 @@ def earnings_metrics(facts: Mapping[str, int | Decimal]) -> Metrics:
     if da is not None:
         result["depreciation_and_amortization"] = Decimal(da)
 
+    if "operating_net_interest_income" in facts:
+        return result
     pretax = pretax_income(facts)
     net = facts.get("interest_income_expense_net")
     expense = facts.get("interest_expense")
