@@ -32,12 +32,13 @@ market valuation but does not affect any of those three figures.
 
 ## Available fields
 
-`filing.facts` and the result of `read_facts` are dictionaries of decimal amounts in USD. Income and cash flow
+`filing.facts` and the result of `read_facts` are dictionaries of decimal values. Monetary amounts use USD. EPS uses USD per share and weighted-average counts use shares. Income and cash flow
 must cover the exact date range. Balance sheet amounts use the closing date only.
 
 | Statement | Keys |
 | --- | --- |
 | Income | `revenue`, `cost_of_revenue`, `gross_profit`, `operating_income`, `parent_net_income` |
+| Per share | `basic_eps`, `diluted_eps`, `basic_shares`, `diluted_shares` |
 | Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `total_liabilities`, `current_liabilities`, `parent_equity` |
 | Earnings | `pretax_income`, `consolidated_net_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `interest_income`, `investment_income` |
 | D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `intangible_amortization` |
@@ -45,6 +46,17 @@ must cover the exact date range. Balance sheet amounts use the closing date only
 | Debt including leases | `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
 | Finance leases | `finance_leases`, `current_finance_leases`, `noncurrent_finance_leases`, `other_current_leases`, `other_noncurrent_leases` |
 | Cash flow | `operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `ppe_purchases` |
+
+For EPS and weighted-average shares, the reader prefers facts without a
+share class. A class-specific amount can fill a gap when the cover identifies
+a single matching class of listed common stock. Never sum per-share amounts
+across classes.
+
+`read_filing(document, quarter=True)` selects a single reported period of
+12 to 16 weeks ending on the cover date. The reader requires a quarterly
+earnings, sales or operating cash flow figure. It keeps the closing balances
+and omits amounts reported only for a longer period. The default call reads
+the full cover period.
 
 Missing facts are omitted. Use `filing.facts.get("total_liabilities")` if the filing
 might lack that total. Cash flows retain their XBRL signs. `ppe_purchases` is

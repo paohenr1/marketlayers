@@ -256,3 +256,69 @@ def test_linked_report_uses_primary_contexts_and_units():
     for token in (b"report-2023", b"closing", b"money"):
         with pytest.raises(ValueError, match="Annual report"):
             read_filing(primary, annual_report=report.replace(token, b"wrong"))
+
+
+SHARE_UNITS = b"""
+<x:unit id="stock"><x:measure>x:shares</x:measure></x:unit>
+<x:unit id="per"><x:divide>
+<x:unitNumerator><x:measure>currency:USD</x:measure></x:unitNumerator>
+<x:unitDenominator><x:measure>x:shares</x:measure></x:unitDenominator>
+</x:divide></x:unit>"""
+
+
+def test_eps_and_shares_are_separate_from_dollars():
+    extra = (
+        SHARE_UNITS
+        + b"""
+    <ix:nonFraction name="g:EarningsPerShareBasic" unitRef="per" contextRef="year" sign="-"><ix:nonFraction name="g:EarningsPerShareDiluted" unitRef="per" contextRef="year" sign="-">.83</ix:nonFraction></ix:nonFraction>
+    <ix:nonFraction name="g:WeightedAverageNumberOfDilutedSharesOutstanding" unitRef="stock" contextRef="year" scale="6">3.2</ix:nonFraction>"""
+    )
+    doc = COVER.replace(b"</html>", extra + b"</html>")
+    values = read_filing(doc).facts
+    assert values["diluted_eps"] == values["basic_eps"] == Decimal("-0.83")
+    assert values["diluted_shares"] == 3200000
+    assert (
+        read_filing(doc.replace(b"x:shares", b"currency:USD")).facts
+        == read_filing(COVER).facts
+    )
+
+
+def test_eps_follows_the_only_listed_class():
+    context = COVER[
+        COVER.index(b'<x:context id="year">') : COVER.index(b'<x:context id="closing">')
+    ]
+    member = b'<x:segment><dim:explicitMember xmlns:dim="http://xbrl.org/2006/xbrldi" dimension="g:StatementClassOfStockAxis">g:CommonClassBMember</dim:explicitMember></x:segment>'
+    extra = (
+        SHARE_UNITS
+        + context.replace(b'"year"', b'"class"').replace(
+            b"</x:entity>", member + b"</x:entity>"
+        )
+        + b"""
+    <ix:nonNumeric xmlns:d="http://xbrl.sec.gov/dei/2023" name="d:Security12bTitle" contextRef="year">Class B Common Stock</ix:nonNumeric>
+    <ix:nonFraction name="g:EarningsPerShareBasic" unitRef="per" contextRef="class">2.31</ix:nonFraction>"""
+    )
+    doc = COVER.replace(b"</html>", extra + b"</html>")
+    assert read_filing(doc).facts["basic_eps"] == Decimal("2.31")
+    assert (
+        read_filing(doc.replace(b"Class B", b"Class C")).facts
+        == read_filing(COVER).facts
+    )
+
+
+def test_reported_quarter_keeps_closing_balance_and_excludes_cumulative_sales():
+    extra = (
+        _short_context()
+        + SHARE_UNITS
+        + b'<ix:nonFraction name="g:EarningsPerShareDiluted" unitRef="per" contextRef="short">2.61</ix:nonFraction>'
+    )
+    doc = COVER.replace(b"</html>", extra + b"</html>")
+    quarter = read_filing(doc, quarter=True)
+    assert (quarter.start, quarter.end) == ("2023-10-01", "2023-12-31")
+    assert quarter.facts == {"diluted_eps": Decimal("2.61"), "total_assets": 92000}
+    assert read_filing(doc).facts == read_filing(COVER).facts
+    with pytest.raises(ValueError, match="unique reported quarter"):
+        read_filing(COVER, quarter=True)
+    with pytest.raises(ValueError, match="directly reported"):
+        read_filing(
+            COVER.replace(b"</html>", _short_context() + b"</html>"), quarter=True
+        )
