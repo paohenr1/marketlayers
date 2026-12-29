@@ -641,3 +641,30 @@ def test_conflicting_lease_location_disclosures_withhold_debt():
     metrics = calculate_metrics(read_facts(doc, **PERIOD))
     assert "total_debt" not in metrics
     assert "gross_margin" in metrics
+
+
+def test_debt_note_rounding_needs_matching_balance_sheet_and_precision():
+    def total(inclusive, *, decimals="-6", current=12):
+        amounts = {
+            "DebtCurrent": current,
+            "LongTermDebtNoncurrent": 80,
+            "LongTermDebtAndCapitalLeaseObligationsCurrent": 12,
+            "LongTermDebtAndCapitalLeaseObligations": 80,
+            "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities": inclusive,
+        }
+        rows = "".join(
+            f'<ix:nonFraction name="g:{tag}" contextRef="closing" unitRef="money" decimals="{decimals if tag.endswith("IncludingCurrentMaturities") else "-6"}" scale="6">{value}</ix:nonFraction>'
+            for tag, value in amounts.items()
+        )
+        facts = read_facts(
+            FILING.replace(b"</html>", rows.encode() + b"</html>"), **PERIOD
+        )
+        return calculate_metrics(facts).get("total_debt")
+
+    for inclusive in (91, 92, 93):
+        assert total(inclusive) == 92_000_000
+    assert total(90) is None
+    assert total(91, current=13) == 93_000_000
+    assert total(91, current=11) is None
+    assert total(91, decimals="INF") is None
+    assert total(91, decimals="-3") is None
