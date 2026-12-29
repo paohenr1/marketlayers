@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "marketlayers"
+version = "0.1.0.dev0"
+description = "Calculate financial metrics from SEC filings."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+dependencies = ["lxml>=6.0.2,<7"]
+
+[dependency-groups]
+dev = ["ruff", "pytest"]
+
+[tool.ruff.lint]
+extend-select = ["I"]

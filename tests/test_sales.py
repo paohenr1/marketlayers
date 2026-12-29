@@ -1,0 +1,258 @@
+from decimal import Decimal
+
+import pytest
+
+from marketlayers import gross_margin, read_facts, read_filing, read_sales
+
+FILING = b"""
+<html xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"
+      xmlns:x="http://www.xbrl.org/2003/instance"
+      xmlns:g="http://fasb.org/us-gaap/2023"
+      xmlns:ixt="http://www.xbrl.org/inlineXBRL/transformation/2020-02-12"
+      xmlns:currency="http://www.xbrl.org/2003/iso4217">
+  <x:context id="year">
+    <x:entity><x:identifier scheme="http://www.sec.gov/CIK">0000000123</x:identifier></x:entity>
+    <x:period><x:startDate>2023-01-01</x:startDate><x:endDate>2023-12-31</x:endDate></x:period>
+  </x:context>
+  <x:context id="closing">
+    <x:entity><x:identifier scheme="http://www.sec.gov/CIK">0000000123</x:identifier></x:entity>
+    <x:period><x:instant>2023-12-31</x:instant></x:period>
+  </x:context>
+  <x:unit id="money"><x:measure>currency:USD</x:measure></x:unit>
+  <ix:nonFraction name="g:RevenueFromContractWithCustomerExcludingAssessedTax"
+    contextRef="year" unitRef="money" format="ixt:num-dot-decimal" scale="6">1,200.5</ix:nonFraction>
+  <ix:nonFraction name="g:CostOfGoodsAndServicesSold"
+    contextRef="year" unitRef="money" scale="3">720300</ix:nonFraction>
+  <ix:nonFraction name="g:Assets" contextRef="closing" unitRef="money">92000</ix:nonFraction>
+  <ix:nonFraction name="g:Assets" contextRef="year" unitRef="money">1</ix:nonFraction>
+  <ix:nonFraction name="g:NetCashProvidedByUsedInInvestingActivities"
+    contextRef="year" unitRef="money" sign="-" scale="3">60</ix:nonFraction>
+  <ix:nonFraction name="g:OperatingIncomeLoss"
+    contextRef="closing" unitRef="money">2</ix:nonFraction>
+</html>
+"""
+PERIOD = {"cik": "0000000123", "start": "2023-01-01", "end": "2023-12-31"}
+
+
+def test_reported_amounts_and_calculated_margin():
+    sales = read_sales(FILING, **PERIOD)
+    assert sales.revenue == 1_200_500_000
+    assert sales.cost_of_revenue == 720_300_000
+    assert gross_margin(*sales) == Decimal("0.4")
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        (b"</html>", b'<x:context id="year"/></html>'),
+        (b"</html>", b'<x:unit id="money"/></html>'),
+        (b"0000000123", b"0000000456"),
+        (b"2023-01-01", b"2023-10-01"),
+        (b"</x:entity>", b"<x:segment/></x:entity>"),
+        (b"currency:USD", b"currency:EUR"),
+        (b"fasb.org", b"example.org"),
+        (b"num-dot-decimal", b"fixed-zero"),
+        (b"1,200.5", b"12,00.5"),
+        (b'scale="3"', b'scale="3" sign="-"'),
+        (
+            b"</html>",
+            b'<ix:nonFraction name="g:CostOfGoodsAndServicesSold" contextRef="year" unitRef="money">1</ix:nonFraction></html>',
+        ),
+    ],
+)
+def test_incompatible_or_ambiguous_facts(before, after):
+    with pytest.raises(ValueError):
+        read_sales(FILING.replace(before, after, 1), **PERIOD)
+
+
+def test_facts_match_their_period_type():
+    assert read_facts(FILING, **PERIOD) == {
+        "revenue": 1_200_500_000,
+        "cost_of_revenue": 720_300_000,
+        "total_assets": 92_000,
+        "investing_cash_flow": -60_000,
+    }
+    quarter = {**PERIOD, "start": "2023-10-01"}
+    assert read_facts(FILING, **quarter) == {"total_assets": 92_000}
+
+
+def test_conflicting_balance_does_not_block_sales():
+    conflict = b'<ix:nonFraction name="g:Assets" contextRef="closing" unitRef="money">1</ix:nonFraction>'
+    filing = FILING.replace(b"</html>", conflict + b"</html>")
+    with pytest.raises(ValueError, match="total_assets"):
+        read_facts(filing, **PERIOD)
+    assert read_sales(filing, **PERIOD).revenue == 1_200_500_000
+
+
+COVER = FILING.replace(
+    b"</html>",
+    b"""
+    <div xmlns:d="http://xbrl.sec.gov/dei/2023">
+      <ix:nonNumeric name="d:EntityCentralIndexKey" contextRef="year">0000000123</ix:nonNumeric>
+      <ix:nonNumeric name="d:DocumentPeriodEndDate" contextRef="year"
+        format="ixt:date-monthname-day-year-en"><span>December 31, 2023</span></ix:nonNumeric>
+    </div></html>""",
+)
+
+
+def _short_context():
+    short = COVER[
+        COVER.index(b'<x:context id="year">') : COVER.index(b'<x:context id="closing">')
+    ]
+    short = short.replace(b'"year"', b'"short"').replace(b"2023-01", b"2023-10")
+    return short
+
+
+def test_cover_selects_the_reported_duration():
+    other = b'<ix:nonFraction name="g:Revenues" contextRef="short" unitRef="money">123</ix:nonFraction>'
+    filing = read_filing(
+        COVER.replace(b"</html>", _short_context() + other + b"</html>")
+    )
+    assert (filing.cik, filing.start, filing.end) == (
+        "0000000123",
+        "2023-01-01",
+        "2023-12-31",
+    )
+    assert filing.facts == read_facts(FILING, **PERIOD)
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        FILING,
+        COVER.replace(b"December 31", b"December 30"),
+        COVER.replace(b"0000000123</ix", b"0000000124</ix"),
+        COVER.replace(b"xbrl.sec.gov", b"example.org"),
+        COVER.replace(b"</x:entity>", b"<x:segment/></x:entity>"),
+        COVER.replace(
+            b"</div>",
+            b'<ix:nonNumeric name="d:DocumentPeriodEndDate" contextRef="year">2023-12-30</ix:nonNumeric></div>',
+        ),
+    ],
+)
+def test_unverified_cover(document):
+    with pytest.raises(ValueError):
+        read_filing(document)
+
+
+def test_same_end_date_with_conflicting_cover_starts():
+    other = b'<ix:nonNumeric name="d:DocumentPeriodEndDate" contextRef="short">2023-12-31</ix:nonNumeric>'
+    document = COVER.replace(b"</div>", _short_context() + other + b"</div>")
+    with pytest.raises(ValueError, match="Conflicting cover"):
+        read_filing(document)
+
+
+def test_numeric_date_and_explicit_zero():
+    doc = COVER.replace(b"date-monthname-day-year-en", b"date-month-day-year").replace(
+        b"December 31, 2023", b"12/31/2023"
+    )
+    zero = b'<ix:nonFraction name="g:ShortTermBorrowings" format="ixt:fixed-zero" unitRef="money" contextRef="closing"><span>no</span></ix:nonFraction>'
+    doc = doc.replace(b"</html>", zero + b"</html>")
+    assert read_filing(doc).facts["short_term_borrowings"] == 0
+    with pytest.raises(ValueError):
+        read_filing(doc.replace(b">no<", b">52<"))
+
+
+def test_legacy_cover_continuation():
+    doc = (
+        COVER.replace(b"2020-02-12", b"2015-02-26")
+        .replace(b"num-dot-decimal", b"numdotdecimal")
+        .replace(
+            b'date-monthname-day-year-en"',
+            b'datemonthdayyearen" continuedAt="year-end"',
+        )
+        .replace(b"December 31, 2023", b"December 31")
+    )
+    tail = b'<ix:continuation id="year-end">, 2023</ix:continuation>'
+    assert (
+        read_filing(doc.replace(b"</html>", tail + b"</html>")).facts["revenue"]
+        == 1200500000
+    )
+    with pytest.raises(ValueError):
+        read_filing(doc)
+    with pytest.raises(ValueError):
+        read_filing(doc.replace(b"</html>", tail + tail + b"</html>"))
+
+
+def test_rounded_balance_is_consistent_in_both_orders():
+    precise = b'<ix:nonFraction name="g:CashAndCashEquivalentsAtCarryingValue" contextRef="closing" decimals="-3" unitRef="money">70810000</ix:nonFraction>'
+    rounded = precise.replace(b"-3", b"-5").replace(b"70810000", b"70800000")
+    for pair in (precise + rounded, rounded + precise):
+        assert (
+            read_filing(COVER.replace(b"</html>", pair + b"</html>")).facts[
+                "cash_and_equivalents"
+            ]
+            == 70810000
+        )
+    with pytest.raises(ValueError, match="Conflicting"):
+        read_filing(
+            COVER.replace(
+                b"</html>",
+                precise + rounded.replace(b"70800000", b"71000000") + b"</html>",
+            )
+        )
+
+
+def test_total_revenue_and_joint_registrant():
+    extra = b"""
+    <x:context id="subsidiary" xmlns:m="http://xbrl.org/2006/xbrldi">
+      <x:entity><x:identifier scheme="http://www.sec.gov/CIK">0000000123</x:identifier>
+      <x:segment><m:explicitMember dimension="d:LegalEntityAxis">d:OtherMember</m:explicitMember></x:segment>
+      </x:entity><x:period><x:startDate>2023-01-01</x:startDate><x:endDate>2023-12-31</x:endDate></x:period>
+    </x:context>
+    <ix:nonNumeric name="d:EntityCentralIndexKey" contextRef="subsidiary">0000000321</ix:nonNumeric>
+    <ix:nonFraction name="g:Revenues" contextRef="subsidiary" unitRef="money">100</ix:nonFraction>
+    <table><tr><td>Total operating revenues</td><td>
+    <ix:nonFraction name="g:Revenues" contextRef="year" unitRef="money">1300000000</ix:nonFraction>
+    </td></tr></table>
+    """
+    doc = COVER.replace(b"</div>", extra + b"</div>")
+    filing = read_filing(doc)
+    assert filing.cik == PERIOD["cik"]
+    assert filing.facts["revenue"] == 1300000000
+    assert read_sales(doc, **PERIOD).revenue == 1300000000
+    with pytest.raises(ValueError, match="Conflicting"):
+        read_filing(doc.replace(b"Total operating revenues", b"Rental revenue"))
+    with pytest.raises(ValueError, match="cover"):
+        read_filing(doc.replace(b"LegalEntityAxis", b"OtherAxis"))
+
+
+def test_nested_zero_in_two_periods():
+    tag = b'<ix:nonFraction name="g:ShortTermBorrowings" format="ixt:fixed-zero" unitRef="money" contextRef="closing">'
+    nested = (
+        tag
+        + tag.replace(b"closing", b"prior")
+        + b"no</ix:nonFraction></ix:nonFraction>"
+    )
+    assert (
+        read_filing(COVER.replace(b"</html>", nested + b"</html>")).facts[
+            "short_term_borrowings"
+        ]
+        == 0
+    )
+
+
+def test_revenue_including_tax_is_a_fallback():
+    gross = b'<ix:nonFraction name="g:RevenueFromContractWithCustomerIncludingAssessedTax" contextRef="year" unitRef="money">1310000000</ix:nonFraction>'
+    both = FILING.replace(b"</html>", gross + b"</html>")
+    assert read_sales(both, **PERIOD).revenue == 1200500000
+    assert (
+        read_sales(both.replace(b"ExcludingAssessedTax", b"Other"), **PERIOD).revenue
+        == 1310000000
+    )
+
+
+def test_linked_report_uses_primary_contexts_and_units():
+    primary = COVER.replace(b"</html>", b'<a href="report-2023.htm"/></html>')
+    report = (
+        FILING[: FILING.index(b"<x:context")]
+        + b"""<title>report-2023</title>
+    <ix:nonFraction name="g:Liabilities" contextRef="closing" unitRef="money">42</ix:nonFraction></html>"""
+    )
+    assert read_filing(primary, annual_report=report).facts == {
+        **read_filing(primary).facts,
+        "total_liabilities": 42,
+    }
+    for token in (b"report-2023", b"closing", b"money"):
+        with pytest.raises(ValueError, match="Annual report"):
+            read_filing(primary, annual_report=report.replace(token, b"wrong"))

@@ -1,0 +1,53 @@
+from collections.abc import Mapping
+from decimal import Decimal
+
+from .debt import debt_metrics
+from .earnings import Metrics, earnings_metrics
+
+
+def gross_margin(revenue: int | Decimal, cost_of_revenue: int | Decimal) -> Decimal:
+    """Return gross profit as a fraction of revenue using same-period, same-unit inputs."""
+    if revenue == 0:
+        raise ValueError("Gross margin is undefined for zero revenue")
+    sales = Decimal(revenue)
+    return (sales - Decimal(cost_of_revenue)) / sales
+
+
+def calculate_metrics(
+    facts: Mapping[str, int | Decimal], *, capex: int | Decimal | None = None
+) -> Metrics:
+    """Calculate available metrics for one period. Supply CapEx to override PP&E payments."""
+    result = earnings_metrics(facts)
+    debt = debt_metrics(facts)
+    result.update(debt)
+    if "long_term_debt" in debt and "current_debt" not in debt:
+        for key in debt.keys() - {"long_term_debt"}:
+            result.estimates[key] = "current debt assumed zero"
+    liabilities = facts.get("current_liabilities")
+    if liabilities is not None:
+        if "current_assets" in facts:
+            assets = Decimal(facts["current_assets"])
+            result["working_capital"] = assets - liabilities
+            if liabilities:
+                result["current_ratio"] = assets / liabilities
+        if liabilities and "cash_and_equivalents" in facts:
+            result["cash_ratio"] = Decimal(facts["cash_and_equivalents"]) / liabilities
+
+    if capex is None:
+        capex = facts.get("ppe_purchases")
+    if capex is not None and "operating_cash_flow" in facts:
+        result["free_cash_flow"] = Decimal(facts["operating_cash_flow"]) - abs(capex)
+
+    revenue = facts.get("revenue")
+    if revenue:
+        if "gross_profit" in facts:
+            result["gross_margin"] = Decimal(facts["gross_profit"]) / revenue
+        elif "cost_of_revenue" in facts:
+            result["gross_margin"] = gross_margin(revenue, facts["cost_of_revenue"])
+        if "operating_income" in facts:
+            result["operating_margin"] = Decimal(facts["operating_income"]) / revenue
+        if "parent_net_income" in facts:
+            result["net_margin"] = Decimal(facts["parent_net_income"]) / revenue
+        if "free_cash_flow" in result:
+            result["free_cash_flow_margin"] = result["free_cash_flow"] / revenue
+    return result
