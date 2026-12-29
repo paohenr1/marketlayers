@@ -158,6 +158,15 @@ def _quarters(rows, years, revised):
             and previous.start == current.start
             and 84 <= _days(current) - _days(previous) <= 112
         ):
+            if quarter is None:
+                start = (
+                    date.fromisoformat(previous.end) + timedelta(days=1)
+                ).isoformat()
+                later = direct.get((current.cik, start, current.end))
+                if later:
+                    facts = {k: v for k, v in later.facts.items() if k in allowed}
+                    if not _QUARTER_TOTALS.isdisjoint(facts):
+                        quarter = later._replace(facts=facts)
             a, b = revised.get(current[:3]), revised.get(previous[:3])
             common = allowed & a.facts.keys() & b.facts.keys() if a and b else set()
             yield standalone_quarter(

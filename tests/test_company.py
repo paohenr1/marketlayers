@@ -181,9 +181,10 @@ def test_trailing_withholds_ambiguous_annual_amounts_without_prior_comparison():
     assert facts["operating_cash_flow"] == 50
 
 
-def test_quarters_use_revision_pairs_on_the_same_annual_basis():
+@pytest.mark.parametrize("original_direct", [None, 260_000_000])
+def test_quarters_use_revision_pairs_on_the_same_annual_basis(original_direct):
     first = filing("2023-03-31", 240, 20)
-    half = filing("2023-06-30", 500, 40, 260_000_000)
+    half = filing("2023-06-30", 500, 40, original_direct)
     nine = filing("2023-09-30", 750, 70)
     year = filing("2023-12-31", 1000, 110)
     q1 = comparative("2023-03-31", 300, 220, 92000)
