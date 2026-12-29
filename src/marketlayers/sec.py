@@ -13,6 +13,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
 
+from .reader import read_report
+
 _SEC = "https://www.sec.gov"
 _INDEX = "https://data.sec.gov/submissions"
 _WEEK = 7 * 86400
@@ -59,7 +61,7 @@ def _cached(root, url, ttl=_WEEK):
 
 
 class Filings:
-    def __init__(self, ticker, cache_dir, read):
+    def __init__(self, ticker, cache_dir):
         ticker = ticker.strip().upper().replace(".", "-")
         if not re.fullmatch(r"[A-Z0-9]+(?:-[A-Z0-9]+)*", ticker):
             raise ValueError("Invalid ticker")
@@ -69,7 +71,6 @@ class Filings:
             / "sec"
         )
         self.ticker = ticker
-        self.read = read
         self.rows = []
         self.files = None
         self.loaded = {}
@@ -122,7 +123,12 @@ class Filings:
         needed = years if annual_only else years + 1
         while True:
             ends = sorted({end for end, form, _, _ in self.rows if form == "10-K"})
-            if len(ends) >= needed or not self.files:
+            enough = (
+                ends and (ends[-1] - ends[0]).days >= 364 * (years - 1)
+                if endpoints
+                else len(ends) >= needed
+            )
+            if enough or not self.files:
                 break
             filename = self.files[-1]["name"]
             if not re.fullmatch(rf"CIK{cik}-submissions-[0-9]+\.json", filename):
@@ -136,14 +142,13 @@ class Filings:
                 if not ends:
                     return
                 last = ends[-1]
-                candidates = [
+                selected = [
                     end
                     for end in ends[:-1]
                     if 364 * (years - 1) <= (last - end).days <= 371 * (years - 1)
                 ]
-                if len(candidates) != 1:
+                if len(selected) != 1:
                     return
-                selected = [candidates[0], last]
             entries = (r for r in self.rows if r[1] == "10-K" and r[0] in selected)
         else:
             entries = (
@@ -169,7 +174,7 @@ class Filings:
                 document,
             )
             with _cached(root, base + linked) if extra else nullcontext(None) as report:
-                row = self.read((document, report) if report else document)
+                row = read_report(document, report)
                 if row.filing.cik != cik or row.filing.end != end.isoformat():
                     raise ValueError("Filing does not match SEC issuer and report date")
         self.loaded[entry] = row

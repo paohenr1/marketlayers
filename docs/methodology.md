@@ -1,40 +1,41 @@
 # Financial methodology
 
-## Which inputs does each metric use?
+This is the target methodology for MarketLayers. The current release may differ
+in how it handles bank revenue, mixed interest income, tax rates, missing
+dividends and estimate labels.
 
-See [reported fields](#available-fields) and [calculated metrics](#calculated-metrics) for current support.
-The sections below explain when to use an alternative or an estimate.
+## Calculation choices
 
-| Result | Inputs |
-| --- | --- |
-| Gross margin | Revenue and either gross profit or cost of revenue |
-| Net income and equity | Earnings and equity for the same ownership group |
-| EBIT | Pretax income and net interest expense |
-| EBITDA | EBIT and depreciation and amortization (D&A) |
-| Free cash flow | Operating cash flow and capital expenditures (CapEx) |
-| Total debt | Reported debt or non-overlapping borrowings and finance leases |
-| Net debt | Total debt less cash and cash equivalents |
-| Working capital and current ratio | Current assets and current liabilities |
-| Operating, net, EBITDA and free cash flow margins | The corresponding income or cash flow amount and revenue for the same period |
-| Debt ratios | Total debt and the relevant equity, assets or EBITDA |
-| Return on assets or equity | Period earnings and the corresponding average balance |
-| Return on invested capital | Operating income, tax rate, debt, equity and cash |
-| Tangible book value per share | Common equity, goodwill, other intangibles and period-end common shares |
-| Dividend payout ratio | Common dividends and income available to common shareholders |
-| Standalone quarters and trailing totals | Directly reported amounts or consecutive fiscal periods on the same basis |
-| Growth | Comparable current and prior amounts |
-| Market capitalization and enterprise value | Share price and shares outstanding on the valuation date, plus debt, cash and other ownership claims for enterprise value |
+Return one value per metric and fiscal period. Distinguish reported amounts
+from calculated results. Document assumptions here without publishing a
+second value or a separate estimate label.
 
-For example, a change in capital expenditures affects free cash flow and its
-margin. It leaves operating cash flow unchanged. A missing share price prevents
-market valuation but does not affect any of those three figures.
+1. **Use the reported value.** Match the issuer, period, ownership, units and
+   financial definition. Accept equivalent wording, tags and layouts. A matching
+   primary statement takes precedence over a summary. Stop once the amount
+   is established. Do not reconstruct it to check the arithmetic.
+2. **Calculate only what is missing.** Use compatible facts already available.
+   A note can separate a mixed amount when its components explain the total
+   at the filing's precision. Use a reliable breakdown before an approximation.
+3. **Apply the metric's fallback.** Use only the assumptions specified for that
+   measure. A missing amount is distinct from a reported zero.
+4. **Keep the other results.** If the evidence is insufficient or
+   conflicting and no fallback applies, leave only the affected results unavailable.
+
+For example, with sales of 100, reported gross profit of 40 and cost of 59,
+gross margin is 40%. Without the reported gross profit, it is 41%.
 
 ## Available fields
 
-`filing.facts` and the result of `read_facts` are dictionaries of decimal values. Monetary amounts use USD. EPS uses USD per share and weighted-average counts use shares. Income and cash flow
-must cover the exact date range. Balance sheet amounts use the closing date only.
+Use the fiscal start and end dates for income and cash flows, and the closing
+date for balances. Apply the filing's sign and scale. Monetary fields use USD,
+per-share amounts use USD per share and share counts use shares. Ratios and
+growth rates are decimal fractions.
 
-| Statement | Keys |
+These are input names, not a checklist of required disclosures. A company
+can report the same economic amount using different tags.
+
+| Group | Input fields |
 | --- | --- |
 | Income | `revenue`, `cost_of_revenue`, `gross_profit`, `operating_income`, `parent_net_income` |
 | Per share | `basic_eps`, `diluted_eps`, `basic_shares`, `diluted_shares` |
@@ -48,548 +49,215 @@ must cover the exact date range. Balance sheet amounts use the closing date only
 | Finance leases | `finance_leases`, `current_finance_leases`, `noncurrent_finance_leases`, `other_current_leases`, `other_noncurrent_leases` |
 | Cash flow | `operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `ppe_purchases`, `productive_asset_purchases` |
 | Capital spending components | `utility_plant`, `nonutility_plant`, `property_purchases`, `capital_improvements`, `property_deposits`, `construction_in_progress` |
+| Other disclosures | `stock_split_ratio`, `closing_price` |
 
-For EPS and weighted-average shares, the reader prefers facts without a
-share class. A class-specific amount can fill a gap when the cover identifies
-a single matching class of listed common stock. Never sum per-share amounts
-across classes.
-
-`read_filing(document, quarter=True)` selects a single reported period of
-12 to 16 weeks ending on the cover date. The reader requires a quarterly
-earnings, sales or operating cash flow figure. It keeps the closing balances
-and omits amounts reported only for a longer period. The default call reads
-the full cover period.
-
-Missing facts are omitted. Use `filing.facts.get("total_liabilities")` if the filing
-might lack that total. Cash flows retain their XBRL signs. `ppe_purchases` is
-the tagged payment for property, plant and equipment. A company may use a
-broader definition of capital expenditures.
-
-For sales alone, `read_sales` takes the same arguments as `read_facts` and requires both
-`revenue` and `cost_of_revenue`. The readers raise `ValueError` for conflicting
-amounts in the requested fields.
-
-The readers accept plain numbers and dot-decimal formats from the 2015,
-2020 and 2022 Inline XBRL registries. A legacy `zerodash` must display a dash. An explicit fixed-zero tag must also
-display a zero, a dash or a supported word for zero. For the SEC
-[`numwordsen` transformation](https://www.sec.gov/files/info/edgar/specifications/edgarfm-vol2-v58.pdf#page=194),
-the reader accepts only "no" and "none" as zero. For repeated amounts from one concept,
-use the most precise figure when all reported rounding intervals overlap.
-A midpoint can round in either direction. Facts with equal precision must agree.
-
-In joint filings, the cover identifies the primary registrant. The reader
-excludes other legal entities. It uses segment debt only when the same
-segments reconcile both current and total liabilities. A separate short-term
-facility can belong to a subset of those segments when the totals still agree. A row labeled total
-revenue takes precedence over a narrower customer contract amount. Use the
-combined utility and nonutility revenue when reported. Use customer revenue
-tagged as including assessed tax only when no preferred revenue is available.
-The debt calculation uses two custom totals only when standard components confirm both.
-
-To select a different period reported in the same filing, pass
-the CIK and exact dates to `read_facts(document, cik=..., start=..., end=...)`.
-Use ten digits for the CIK and `YYYY-MM-DD` for dates.
-
-If an annual report shares its primary filing's contexts and units, pass its
-original bytes as `annual_report` to `read_filing`, `read_facts` or `read_sales`.
-Supply both documents from
-the same filing. The reader checks that the primary links to the report title
-with a `.htm` extension and that numeric facts reference the primary's resources.
-
-`read_filing` raises `ValueError` if the cover lacks a matching CIK and report
-date, contains conflicting periods, or uses an unsupported date format.
-You can still use `read_facts` when you know the issuer and dates.
+The reader can also derive `unclassified_borrowings` for debt without a
+maturity split, `converted_common_shares` on a common conversion basis and
+`pooled_common_shares` for book value. A pooled count alone cannot establish
+a common share price.
 
 ## Calculated metrics
 
-Pass one filing's facts to `calculate_metrics(filing.facts)`. The returned
-dictionary contains calculated values only. Amounts use the input currency
-and scale. Ratios are decimal fractions. Missing inputs and zero denominators
-omit only the affected results.
+The formulas below apply when a matching value is unavailable. Use the same
+period and scope for each ratio. A zero denominator makes the ratio undefined.
 
-| Key | Calculation |
+### Sales and margins
+
+Use total revenue or net sales. A component such as product sales represents
+the total only if it covers the entire business.
+
+For banks, use reported net revenue on the requested accounting basis, even
+when the components appear in a different table. If the only total is on a
+different basis, use a disclosed adjustment or add operating net interest
+income and noninterest income. Do not add operating interest back to earnings.
+
+| Metric | Calculation |
 | --- | --- |
-| `gross_margin` | Reported gross profit divided by revenue, otherwise use revenue less cost of revenue as gross profit |
+| `gross_profit` | Revenue less cost of revenue |
+| `operating_income` | Gross profit less operating expenses, including each expense or credit once |
+| `parent_net_income` | Consolidated net income less signed income attributable to noncontrolling interests |
+| `gross_margin` | Gross profit divided by revenue |
 | `operating_margin` | Operating income divided by revenue |
-| `net_margin` | Net income attributable to the parent divided by revenue |
-| `working_capital` | Current assets less current liabilities |
-| `current_ratio` | Current assets divided by current liabilities |
-| `cash_ratio` | Cash and cash equivalents divided by current liabilities |
-| `free_cash_flow` | Operating cash flow less the absolute amount of capital expenditures |
-| `free_cash_flow_margin` | Free cash flow divided by revenue |
-| `ebit` | Pretax income plus interest expense less interest income |
-| `depreciation_and_amortization` | Combined D&A or the sum of its components |
-| `ebitda` | EBIT plus D&A, with an operating income fallback |
+| `net_margin` | Parent net income divided by revenue |
 | `ebitda_margin` | EBITDA divided by revenue |
-| `dividend_payout_ratio` | Common dividends divided by positive earnings available to common shareholders |
-| `tangible_book_value` | Common equity less goodwill and other intangible assets |
-| `tangible_book_value_per_share` | Tangible book value divided by closing common shares |
-| `market_cap` | Closing price times closing common shares |
-| `enterprise_value` | Market capitalization plus net debt, preferred equity and noncontrolling equity |
-
-To use a company's own CapEx measure, pass the amount for the same period
-and in the same units to `calculate_metrics(filing.facts, capex=amount)`.
-The library does not infer management adjustments. Negative free cash flow
-is valid.
-
-Without an override, MarketLayers uses cash purchases of productive assets,
-then purchases of property, plant and equipment. It never adds these overlapping
-totals. If neither is available, the investing statement must show one of
-these complete groups together.
-
-- Utility and nonutility plant expenditures
-- Commercial property purchases, capital improvements and acquisition deposits
-- Construction in progress and capital improvements
-
-Exclude business acquisitions, securities, noncash additions and separately
-reported capitalized interest.
-
-For financial institutions, prefer the income statement's net revenue.
-When the statement reports both gross and net revenue, their difference must
-match operating interest expense. Without a reported total, add operating net
-interest income and noninterest income. Avoid adding interest back to earnings
-when it is part of operating revenue.
-
-When the cash flow statement separates continuing and discontinued operations,
-the calculation sums both amounts for each activity. A reported zero counts.
-An absent component leaves that total unavailable. For EPS, a continuing
-operations tag can supply basic or diluted net EPS only when the net income
-statement presents it as the total, without a separate discontinued result.
-If an EPS tag multiplies a displayed amount by a positive power of ten,
-check it against parent earnings divided by the corresponding weighted shares.
-Keep the printed or scaled value that reconciles at the displayed precision.
-If common earnings differ from parent earnings, preferred claims are present, or neither amount reconciles, omit that EPS figure.
-
-For calculation assumptions, check `metrics.estimates` on the dictionary returned
-by `metrics = calculate_metrics(filing.facts)`. It maps estimated metric names
-to their reasons. For example, `metrics.estimates.get("ebitda")` returns
-`"operating income basis"` when operating income replaces EBIT and D&A is
-available. An ordinary dictionary copy drops these labels.
-
-### Debt and leverage
-
-| Key | Calculation |
-| --- | --- |
-| `current_debt` | Current debt subtotal or short-term borrowings plus current maturities, including applicable finance leases |
-| `long_term_debt` | Noncurrent borrowings including applicable finance leases |
-| `total_debt` | Current plus long-term debt, or reconciled borrowings plus separately reported finance leases |
-| `net_debt` | Total debt less cash and cash equivalents |
-| `debt_to_equity` | Total debt divided by equity attributable to the parent |
-| `debt_to_assets` | Total debt divided by total assets |
-| `debt_to_ebitda` | Closing total debt divided by positive full-year EBITDA |
-
-Pass the dated filing to `calculate_metrics(annual)` or use
-`calculate_metrics(trailing_year(prior, annual, current))`. A bare facts
-dictionary supplies no dates, so the reader cannot confirm the 364 to 371 days
-required for this multiple. An estimated debt or EBITDA input makes the
-multiple an estimate.
-
-Prefer a direct cash and equivalents amount. A broader cash tag can supply
-it when the balance sheet labels the row as cash and equivalents alone and
-there is no conflicting restricted amount. When the filing combines cash with
-restricted cash or bank deposits, subtract separately identified restrictions
-once. The resulting cash ratio and net debt are estimates.
-
-Use short-term bank loans and outstanding commercial paper only when the
-short-term subtotal is absent. Exclude borrowing limits. When long-term debt
-includes current maturities, split out the amount due within a year only if
-the maturity schedule reconciles to the same carrying total. A rounded repeat disclosure can confirm a more precise
-debt amount. Conflicting amounts raise `ValueError`.
-
-Use the reported current debt subtotal when the borrowing note explicitly
-includes current maturities. Include a separate noncurrent borrowing line when it is on the same balance
-sheet and the combined amount plus current maturities reconciles to the
-debt schedule. A reconciled debt schedule that already includes
-leases takes precedence over a separately rounded lease breakdown. Check
-debt against total liabilities and each maturity class against its matching
-liabilities when available. A conflict excludes debt and related ratios.
-
-On a classified balance sheet, a general debt tag can supply noncurrent debt
-when its label identifies debt and its row follows the current-liability
-subtotal and precedes the closing liability total. A split between secured
-and other debt must also reconcile to the borrowing schedule. A note alone
-does not establish where the amount belongs on the balance sheet.
-
-An unclassified balance sheet can support total debt without a maturity split.
-`unclassified_borrowings` is the borrowing total after all liability rows
-reconcile. It includes finance leases once, either within a combined debt
-amount or as a separate component verified against the lease note.
-Count secured repurchase funding, securities lending, bank advances and
-beneficial interests issued by consolidated entities as borrowings.
-Exclude customer deposits, client payables, derivatives and trading liabilities.
-When the statement shows `deposits` without a current liability subtotal,
-require this reconciliation before using a debt total. Omit the maturity split.
-
-Count finance leases once. Use paired current and noncurrent rows in one
-table to determine whether the lease obligations sit in debt or in other
-liabilities. Check the components against the lease total when reported.
-A debt schedule can also reconcile principal, discounts, leases and both
-maturities. When principal less discounts and current notes already explains
-the noncurrent balance, use the lease table to locate separate obligations.
-A combined schedule can include both a current note and a current lease
-portion. Deduct the disclosed debt discount before checking that split.
-For custom current and noncurrent totals, check each against the corresponding
-debt and lease amounts. Exclude operating leases. If the split is ambiguous,
-debt calculations can be unavailable.
-
-When only noncurrent debt is available, `metrics.estimates` flags total debt
-and related measures that assume zero current debt. Missing both amounts does not imply
-zero debt. A negative net debt value indicates net cash.
-
-Debt to equity uses the same parent equity as tangible book before
-deductions. If the parent subtotal is absent, subtract noncontrolling
-equity from consolidated equity. An unavailable noncontrolling amount
-is assumed zero and the ratio is marked as an estimate. Zero parent
-equity makes the ratio undefined. Negative equity
-produces a negative ratio, which does not imply low leverage.
-
-### Gross margin from sales and cost
-
-Prefer reported gross profit. Otherwise subtract cost of revenue from sales.
-When a filing splits both sales and costs between products and services,
-the reader adds the two costs if the sales reconcile to total revenue in
-the same period. It skips incomplete splits and costs explicitly excluding
-depreciation. Divide gross profit by revenue. Enter cost as a positive expense.
-Use the same period, currency and units for both amounts. The result is a decimal
-fraction. Zero revenue raises `ValueError`.
-
-For example, [Apple's 2024 Form 10-K](https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm)
-reports net sales of $391,035 million and cost of sales of $210,352 million.
-The calculation `(391035 - 210352) / 391035` gives **46.2%** to one decimal place.
-
-### Income attributable to the parent
-
-Match income and equity to the same ownership group. For common share
-metrics, use amounts attributable to common shareholders.
-
-When the filing omits parent income but reports both consolidated income and
-the noncontrolling share, `calculate_metrics` returns their difference as
-`parent_net_income`. A loss attributable to noncontrolling interests increases
-the parent amount. Net margin uses this result when direct parent income is absent.
-
-### Operating income
-
-Prefer reported operating income. When it is absent, `calculate_metrics`
-can return calculated `operating_income`. Start with gross profit or sales
-less cost of revenue. Deduct selling, general and administrative costs,
-research, restructuring, amortization and asset losses identified in the
-pretax income table. An extension expense needs a matching row caption.
-
-Reconcile the result to pretax income using the signed nonoperating rows.
-When a reported total expense includes the nonoperating amount, require
-sales less that total to equal pretax income. Use the subtotal if rounded
-components differ by at most one displayed unit and the subtotal, pretax
-amount and nonoperating row use the same rounded precision. Do not add
-interest from a note again. Operating margin, growth and return on invested
-capital use this result when available.
+| `free_cash_flow_margin` | Free cash flow divided by revenue |
 
 ### EBIT and EBITDA
 
-Start with reported pretax income. If absent, add income tax expense to
-consolidated income from continuing operations. This keeps discontinued
-gains or losses out of EBIT and the effective tax rate. Use consolidated
-net income when the filing supplies no separate continuing amount.
-Add net interest expense (interest expense less interest income) and depreciation
-and amortization (D&A). Net interest can be negative. For the nonoperating net
-interest tag, require a row labeled as net interest. Some filings use this tag
-for interest income alone.
+- **`ebit`** adds net financing interest expense to pretax income. If pretax
+  income is missing, add income tax expense to continuing income, using
+  consolidated net income when no separate continuing amount is available.
+- Use net interest expense directly or subtract interest income from gross
+  expense. If interest income cannot be isolated, use gross expense alone.
+  This can overstate EBIT. A mixed investment income line is not an interest
+  income amount.
+- **`depreciation_and_amortization`** uses combined D&A or the sum of
+  non-overlapping components. Use the notes to separate amortization from
+  unrelated charges when the breakdown reconciles. If amortization remains
+  unavailable, use depreciation alone. This can understate EBITDA.
+- **`ebitda`** adds D&A to EBIT. If EBIT is unavailable, add operating D&A
+  to operating income. This excludes nonoperating earnings. An issuer's
+  adjusted EBITDA qualifies only if its definition matches the requested measure.
 
-A borrowing-specific tag can represent the whole expense when the income
-statement labels it simply "Interest expense" and shows both tax and
-consolidated earnings. Use a loan and fee income tag as the offset only
-when the same statement labels it "Interest income" and gives a matching
-borrowing expense. Keep mixed fee income and instrument-specific amounts
-out of this calculation.
+### Cash flow and liquidity
 
-Treat an explicit net interest expense row as a deduction. Ignore a positive
-net income tag on that row if it contradicts the expense label. A broader
-or narrower income tag qualifies as interest income when the table labels
-both interest rows unambiguously and they reconcile operating income to
-pretax income or explain the financing subtotal with other financial items.
+| Metric | Calculation |
+| --- | --- |
+| `free_cash_flow` | Operating cash flow less the magnitude of cash capital expenditures |
+| `working_capital` | Current assets less current liabilities |
+| `current_ratio` | Current assets divided by current liabilities |
+| `cash_ratio` | Unrestricted cash and equivalents divided by current liabilities |
 
-A note can supply interest income separately when its other-income or
-expense total matches the statement's concept, period and amount. Require
-an interest income row and reconcile the signed components to the total.
-Allow a difference of one displayed unit when all amounts have the same
-rounded precision and interest income exceeds that unit. Use this offset
-against the statement expense only. Do not add segment financing costs or
-lease receivable income a second time.
+Use a supplied CapEx amount for the same period when requested. Otherwise use
+cash purchases of productive assets, then purchases of property, plant and
+equipment. Use a complete breakdown if the total is missing. Count overlapping
+totals once. Exclude acquisitions of businesses and noncash additions.
+Negative free cash flow is valid.
 
-Convert separately reported interest income and expense to net interest
-before comparing periods with different presentations.
+### Debt and leverage
 
-Keep operating interest expense separate. This includes a general interest
-expense row between revenue and total costs and expenses on a statement
-without an operating profit subtotal. Adding it back alone can leave
-financing income in revenue and overstate EBIT.
+Use a matching total before combining components. Count each borrowing,
+current maturity and finance lease once. Exclude operating leases, undrawn
+credit and customer deposits. A borrowing already in a subtotal stays there.
+Use disclosed balances to resolve overlap. Debt cannot exceed liabilities
+for the same issuer, date and scope.
 
-If only gross interest expense is available, use it when there is no evidence
-of material omitted interest income. If interest is unavailable, use operating
-income plus operating D&A as an operating EBITDA estimate. This excludes
-nonoperating earnings. Keep company-reported adjusted EBITDA distinct.
+| Metric | Calculation |
+| --- | --- |
+| `current_debt` | Short-term borrowings and amounts due within a year |
+| `long_term_debt` | Noncurrent borrowings including applicable finance leases |
+| `total_debt` | Current debt plus long-term debt |
+| `net_debt` | Total debt less unrestricted cash and equivalents |
+| `debt_to_equity` | Total debt divided by parent equity |
+| `debt_to_assets` | Total debt divided by total assets |
+| `debt_to_ebitda` | Closing debt divided by positive full-year or trailing twelve-month EBITDA |
 
-### Depreciation and amortization
+An unsplit total remains useful without a maturity breakdown. If only
+noncurrent debt is available, use it for total debt. Include known current
+debt. Missing both amounts does not imply zero debt. Negative net debt means
+net cash. For a cash total that includes restricted cash, deduct the
+restricted amount once.
 
-Prefer a combined cash flow statement amount, then a combined income statement
-amount, then the sum of separate, non-overlapping components, then a consolidated
-total in the notes. If only depreciation is available, use it as an estimate.
-This can understate D&A and EBITDA. Exclude unrelated charges such as impairment
-when separable. A combined charge with inseparable impairment cannot serve as D&A.
+### Returns
 
-The reader uses the table's operating cash flow or operating income row to
-identify the statement. A tag that can include depletion or accretion needs a D&A caption
-that excludes both.
+Use average opening and closing balances for the period. Keep earnings and
+equity on the same ownership basis.
 
-When the cash flow statement shows depreciation and a combined amortization
-row for intangible assets and product certification costs, add those two
-rows once. The narrower income statement charge omits the product costs.
-A segment table can supply consolidated D&A when its heading identifies
-the measure and its total has a company-wide context.
+- **`return_on_assets`** divides consolidated income by average assets.
+  If necessary, add signed noncontrolling income to parent income. Use
+  parent income alone when group income cannot be determined.
+- **`return_on_equity`** divides parent income by average parent equity.
+  If the pair is unavailable, use consolidated income and average consolidated
+  equity. A nonpositive average equity balance makes this return undefined.
+- **`return_on_invested_capital`** divides operating income multiplied by
+  one minus the tax rate by positive invested capital.
 
-Add finance lease depreciation to the component sum only when the note lists
-it separately from depreciation and intangible amortization. All five rows,
-including depletion and accretion, must reconcile to the same total. Allow
-one displayed unit of rounding when the rows share a reporting precision
-and the lease amount exceeds that unit. The calculation excludes depletion
-and accretion even if the issuer includes them in its own EBITDA.
+#### Return on invested capital
 
-If a table combines D&A with impairment, accept the amortization of software
-and other identified intangible assets when those two amounts and
-depreciation fully explain the total. Otherwise keep the depreciation-only
-estimate when available.
+Use the first available tax rate in this order.
 
-A mixed investment income and other items row rules out the gross interest
-expense fallback. It can include interest income without isolating it.
-Use operating EBITDA when available.
+1. Effective rate from income tax expense divided by positive pretax income.
+2. Reported statutory rate.
+3. Median valid historical effective rate for the issuer from available filings.
+4. General federal or national corporate rate for the issuer's tax domicile
+   and reporting year. If either is unknown, do not guess the rate.
 
-## Calculation choices
+Use rates from 0% through 100%. Use consolidated equity when available,
+otherwise parent equity. Average debt plus equity less cash at the two dates.
+If cash is missing at either date, average debt plus equity without deducting
+cash at either date.
 
-Each metric returns one value per fiscal period. Use the latest comparable figures
-available for that period, including revisions. Historical results can therefore
-change when a company files a later report.
+Look for opening capital in the current filing first. If necessary, use at
+most the preceding annual filing. If opening capital remains unavailable,
+use closing debt plus equity.
 
-The methods below list choices in order of preference among available inputs.
-A reported value comes from the filing. A calculated value combines compatible
-inputs. An estimate uses a proxy or assumption. If no method applies, the result
-is unavailable. A change in method can affect comparisons across periods.
+### Tangible book value
 
-### Company history
+Use closing common shares for book value and market capitalization. If the
+closing count is missing, subtract treasury shares from issued shares.
+Use a disclosed conversion for share classes with different rights. Classes
+with equal economic participation can share a book value calculation even
+when their prices differ. Weighted-average shares belong to EPS calculations.
 
-Pass one issuer's primary documents to `Company` as an iterable of bytes.
-When an annual report uses the primary's contexts, pass
-`(primary_bytes, annual_report_bytes)` as one item. Supply a single version
-of each filing. Identical results for the same date collapse to one.
-Conflicting versions raise an error. A cover-only amendment cannot supply
-a replacement statement.
+| Metric | Calculation |
+| --- | --- |
+| `tangible_book_value` | Parent equity less preferred equity, goodwill and other net intangibles |
+| `tangible_book_value_per_share` | Tangible book value divided by closing common shares |
+| `market_cap` | Closing price times corresponding closing common shares |
+| `enterprise_value` | Market capitalization plus net debt, preferred equity and noncontrolling equity |
 
-`annual()`, `quarterly()` and `trailing()` return tuples of `Period` values
-in date order. A reported quarter can contribute sales or EPS even without a
-preceding cash flow statement. The reader uses fourth-quarter figures from
-the annual filing when available. Calculating other fourth-quarter flows
-requires the corresponding nine-month statement.
+Derive parent equity from consolidated equity less noncontrolling equity
+when needed. Deduct each claim or intangible once. Use a disclosed net
+intangible total before its parts. Treat undisclosed deductions as zero,
+which can overstate tangible book value. Negative book values are valid.
 
-A later report may revise the allocation between quarters. For each amount,
-the reader checks that the two presentations of the fiscal year agree within
-rounding. It then uses the later reported quarter or a matching pair of
-cumulative comparisons. This keeps a change in classification out of the
-fourth-quarter difference. If the later report rounds more coarsely, the
-original keeps its precision when the difference is within one unit of the
-later presentation. Closing balances stay with their original filing.
+### Market valuation
 
-Trailing totals use a prior annual filing or an annual comparative column
-and the matching year-to-date periods.
-The interim filing's opening assets and discontinued operations help match the
-annual presentation. If a comparative amount changed beyond rounding, the
-calculation needs a compatible annual comparison for that amount. The reader
-omits a trailing window when neither annual presentation matches. If both
-match and the earlier interim filing is missing, only annual amounts that
-agree across both presentations are used.
+Use the closing price for the same date and share class. A supplied price
+overrides the filing price. Use carrying amounts for preferred and
+noncontrolling equity in enterprise value, assuming zero for missing claims.
+A missing price leaves book value available.
 
-A later annual filing can therefore fill a gap in an earlier trailing series.
-For a point-in-time calculation, supply only filings available on that date.
+### Dividend payout ratio
+
+For `dividend_payout_ratio`, divide common dividends by positive earnings
+available to common shareholders.
+Use common income directly or deduct preferred claims from parent income,
+falling back to consolidated income. Zero or negative earnings make the ratio
+undefined. A payout above 100% is possible.
+
+1. Use common dividends paid, including equivalents when disclosed together.
+   For a combined payment, subtract preferred payments once.
+2. Use declared common cash dividends, then total common declarations.
+3. Use dividends per share divided by positive diluted EPS. Use payments
+   before declarations and match the period.
+4. If no dividend amount is available and earnings are positive, assume
+   zero dividends. No additional proof of absence is required.
+
+## Company history
+
+Use the latest comparable figures available for each metric, including
+revisions. For an as-of result, use only reports available by that date.
+A change in presentation matters when it changes what the amount includes.
+A rounding difference alone does not establish a revision. Retain the more
+precise amount when the figures agree at the reported precision.
+
+Use comparisons in the filing first. Retrieve another filing only when the
+calculation needs historical inputs, never solely to improve precision.
+Reuse parsed inputs across requests. Local filings require no network access.
 
 ### Standalone quarters
 
-Call `standalone_quarter(current, previous, reported=reported)` with cumulative
-`Filing` values for the same issuer and fiscal year. Supply comparable inputs.
-The optional `reported` argument takes the result of `read_filing(document,
-quarter=True)`. The function checks dates and issuer. It cannot detect an
-undisclosed change in classification.
+Use a reported quarter first. Otherwise subtract compatible cumulative
+amounts from the same fiscal year, using the company's actual fiscal dates,
+including 52- and 53-week years.
 
-Use `quarter.facts` with `calculate_metrics`. The keys in `quarter.calculated`
-identify derived amounts. Check `quarter.estimates` for cumulative EPS
-differences. The calculation never subtracts average shares or balances.
-Quarterly deposits can decline as earlier deposits settle.
-
-Use a directly reported quarter first. For additive figures such as sales or
-cash flow, subtract the preceding cumulative total in the same fiscal year.
-
-| Quarter | Calculation |
+| Quarter | Calculation for additive amounts |
 | --- | --- |
 | Q1 | First quarter as filed |
 | Q2 | First half less Q1 |
 | Q3 | First nine months less first half |
 | Q4 | Full year less first nine months |
 
-Use the company's fiscal dates, including 52- and 53-week years. Compare amounts
-on the same accounting basis. Use period-end balances directly and recalculate
-ratios from quarterly inputs.
-
-Reported quarterly EPS takes precedence. When only cumulative EPS is
-available, the reader estimates each quarter by subtracting the earlier EPS
-of the same type. Changes in dilution can affect the result.
-
-A split can put those amounts on different share bases. The reader considers
-a single unitless `stock_split_ratio` reported for the issuer within the
-period. It compares the available basic and diluted weighted-average share
-counts before using that ratio. If only the adjusted counts fit, it divides
-the earlier EPS by the ratio before subtraction and rounds the estimate to
-the later filing's precision. If both bases fit, or neither does, the estimate
-is unavailable. An increase in shares alone cannot establish a split.
-
-For example, annual diluted EPS of $2.53 after a ten-for-one split and
-nine-month EPS of $19.67 before the split give an estimated $0.56 for Q4.
-The adjustment applies to the calculation. Earlier filings retain their
-reported share basis.
-
-### Returns
-
-Use `current, opening = read_with_opening(document)`, then
-`returns(current, opening)`. The opening balance sheet must belong to the
-same issuer and end one day before the period starts. If that balance sheet
-is missing, supply a matching earlier filing. Results cover the stated
-period without annualizing interim income.
-
-For consolidated returns, use reported group income when available.
-Otherwise add the signed noncontrolling share of earnings to parent income.
-A loss attributed to noncontrolling interests reduces the group total.
-
-- `return_on_assets` divides consolidated income by average total assets.
-  Parent income is an estimate when group income is unavailable.
-- `return_on_equity` divides parent income by average parent equity. If the
-  pair is unavailable, use group income and average consolidated equity.
-  A zero or negative average balance makes the return unavailable. A loss
-  divided by negative equity would otherwise appear profitable.
-- `return_on_invested_capital` estimates the return on capital used in operations.
-
-#### Return on invested capital
-
-Divide net operating profit after tax by invested capital. Estimate after-tax
-operating profit as operating income multiplied by one minus the tax rate.
-Use tax expense divided by positive pretax income, before equity-method
-earnings when the filing presents them after tax. Accept rates from zero to
-100%. For a loss, tax benefit or rate above 100%, prefer the reported
-statutory rate. Otherwise pass `history=[prior]` to use the median of
-valid earlier rates for the same issuer. No default tax rate is assumed.
-
-Use consolidated equity where available and otherwise parent equity.
-The estimate label identifies the tax rate source and capital method.
-
-Use the first available capital measure in this order.
-
-1. Average opening and closing debt plus equity less cash, calculated at each date.
-2. Average opening and closing debt plus equity, without deducting cash.
-3. Closing debt plus equity, without deducting cash.
-
-A loss can produce a negative return. Zero or negative invested capital makes
-the return unavailable.
-
-### Market valuation
-
-Pass the USD closing price for the same company, class and period end to
-`calculate_metrics(filing, closing_price=Decimal("25.50"))`. This overrides
-any closing price in the filing. The library makes no market data requests.
-
-For a single listed class, the reader can use a tagged `closing_price` that
-names that class. If a conversion table reconciles all classes to the
-reported total, `converted_common_shares` sums the common classes on the
-listed basis. This produces an estimated market cap. Preferred shares stay
-outside that count. Without a conversion table, use matching period-end
-common shares. Never substitute weighted-average shares.
-
-Enterprise value requires net debt. It is an estimate because it uses
-carrying amounts for preferred and noncontrolling equity and assumes zero
-for missing claims. Missing cash prevents this calculation but leaves
-market capitalization available.
-
-### Tangible book value
-
-Prefer reported tangible common book value. Otherwise deduct preferred equity,
-goodwill and other net intangibles from parent equity. If only consolidated
-equity is available, first deduct noncontrolling equity. Skip deductions already
-reflected in the starting amount. Treat undisclosed deductions as zero for this
-estimate, which can overstate tangible book value. Divide by period-end common
-shares outstanding for the per-share figure. If the filing omits the total,
-subtract treasury shares from issued shares at the same date. When the filing
-reconciles common classes to the listed class, use those converted common
-shares and mark the per-share figure as estimated.
-
-Without a conversion table, estimate equal participation only when the
-listed class and the other common classes have matching closing and earnings
-records. The class averages must reconcile to one basic share denominator,
-or the classes must report equal basic EPS and equal positive dividends per
-share for a matching period. Conflicting distributions prevent pooling.
-Use the sum of the closing counts (`pooled_common_shares`) only for book
-value per share. A common dividend does not establish a common market price.
-Weighted-average
-shares used for EPS do not represent closing shares.
-
-Use net intangibles before adding individual components. For example, deduct
-crypto assets at fair value only when reconstructing intangible assets without
-a reported net or indefinite-lived total. Negative book values are valid.
-
-### Dividend payout ratio
-
-The `dividend_payout_ratio` is common dividends paid divided by positive
-earnings available to common shareholders. It can exceed 100%. A loss or
-zero earnings leaves the ratio undefined.
-
-Prefer cash paid to common shareholders, including dividend equivalents.
-Keep the narrower common payment separate when both are reported.
-Quarterly differences use the same payment basis at both dates.
-Subtract preferred payments only from combined payments. For earnings, prefer
-reported common income, then parent income less preferred claims, then a
-consolidated estimate. Preferred claims and cash payments can differ.
-Using claims to approximate cash paid or retaining an unsplit amount when
-preferred equity is present makes the payout an estimate.
-
-If payments are unavailable, estimate the ratio from common dividends declared
-or divide dividends per share by positive diluted EPS. The reader can sum
-consecutive quarterly declarations covering the exact period in
-`summed_dividend_per_share`. It sets `estimated_common_dividends_paid` to zero
-only when both the cash flow and equity statements cover the period and
-indicate no common distribution. A cumulative statement pair ending on the
-quarter date can support the same zero estimate for the quarter. Evidence
-of a common payment anywhere in that cumulative period rules out this
-shortcut. Both fallbacks appear in the ratio's
-`.estimates` entry.
+Use closing balances directly. Recalculate ratios from quarterly amounts.
+Never subtract weighted-average share counts. If only cumulative basic or
+diluted EPS is available, subtract the same EPS type on a common split basis.
+Adjust a disclosed split once. Differences in dilution can affect this estimate.
 
 ## Growth and trailing twelve months
 
-`current, prior = read_comparatives(document)` reads matching periods
-from one filing. Pass `quarter=True` for directly reported quarters.
-The dates at both ends must be 364 to 371 days apart. Both periods use the
-same listed class from the current cover for class-specific EPS.
+For year-over-year growth, subtract the prior value from the current value
+and divide by the absolute prior value. A zero base makes growth undefined.
+Apply this to revenue, gross profit, operating income, parent income, basic
+and diluted EPS, EBIT, EBITDA, operating cash flow and free cash flow.
 
-Call `growth(current, prior)` for year-over-year changes in revenue, gross
-profit, operating income, parent income, basic and diluted EPS, EBIT, EBITDA,
-operating cash flow and free cash flow. Keys end in `_growth`. The result
-flags changes based on estimates in `.estimates`.
+For compound annual growth, raise the ratio of ending to starting value to
+the power of one divided by the number of years, then subtract one. Use
+positive endpoints and a positive whole number of years. Revenue CAGR uses
+the two endpoints even when the business mix has changed.
 
-For earnings and cash flow growth, divide the change by the absolute prior
-amount. A loss narrowing from $100 million to $50 million gives **+50%** growth.
-A zero base makes growth unavailable. Compound annual growth requires positive
-starting and ending values.
-
-Use `compound_growth(current, previous, years)` with a positive whole year count.
-
-Use `trailing_year(annual)` at fiscal year-end. For interim periods, pass
-four consecutive quarters in chronological order or use
-`trailing_year(prior, annual, current)` with matching year-to-date periods.
-The latter adds current results to the intervening full year and subtracts
-the prior comparison. Supply periods on the same accounting basis.
-
-Both `standalone_quarter` and `trailing_year` return a `Period`. Pass
-`period.facts` to `calculate_metrics` to calculate margins from totals.
-Trailing calculations keep the latest closing balances and sum only additive
-facts available across all inputs. They never sum EPS or average shares.
+Use the full year at fiscal year-end. Otherwise sum four consecutive quarters
+or add current year-to-date results to the preceding fiscal year and subtract
+the comparable prior year-to-date amount. Use compatible presentations for
+each measure. Keep closing balances, recalculate ratios and exclude EPS and
+weighted-average shares from additive totals.
