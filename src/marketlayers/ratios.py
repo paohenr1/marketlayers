@@ -1,7 +1,7 @@
 from collections.abc import Mapping
 from decimal import Decimal
 
-from .debt import debt_metrics
+from .debt import available_cash, debt_metrics
 from .earnings import Metrics, earnings_metrics
 from .equity import add_equity_metrics, add_valuation
 from .facts import _ACTIVITIES, Filing, Period, _annual, _capital_components
@@ -26,6 +26,29 @@ def cash_flow_totals(facts):
     return totals
 
 
+def flow_metrics(facts, capex=None):
+    result = earnings_metrics(facts)
+    result.update(cash_flow_totals(facts))
+    if capex is None:
+        capex = facts.get("productive_asset_purchases", facts.get("ppe_purchases"))
+    if capex is None and (components := _capital_components(facts.keys())):
+        first, *rest = components
+        capex = sum((facts[key] for key in rest), facts[first])
+    operating_cash = facts.get("operating_cash_flow", result.get("operating_cash_flow"))
+    if capex is not None and operating_cash is not None:
+        result["free_cash_flow"] = Decimal(operating_cash) - abs(capex)
+
+    if (
+        "revenue" not in facts
+        and {"operating_net_interest_income", "noninterest_income"} <= facts.keys()
+    ):
+        result["revenue"] = (
+            Decimal(facts["operating_net_interest_income"])
+            + facts["noninterest_income"]
+        )
+    return result
+
+
 def calculate_metrics(
     facts: Mapping[str, int | Decimal] | Filing | Period,
     *,
@@ -37,18 +60,7 @@ def calculate_metrics(
     if isinstance(facts, (Filing, Period)):
         annual = _annual(facts)
         facts = facts.facts
-    result = earnings_metrics(facts)
-    cash = facts.get("cash_including_restricted")
-    restricted = facts.get("restricted_cash")
-    if (
-        "cash_and_equivalents" not in facts
-        and cash is not None
-        and restricted is not None
-        and 0 <= restricted <= cash
-    ):
-        facts = {**facts, "cash_and_equivalents": cash - restricted}
-    else:
-        restricted = None
+    result = flow_metrics(facts, capex)
     debt = debt_metrics(facts)
     result.update(debt)
     if "long_term_debt" in debt and "current_debt" not in debt:
@@ -61,10 +73,10 @@ def calculate_metrics(
             result["working_capital"] = assets - liabilities
             if liabilities:
                 result["current_ratio"] = assets / liabilities
-        if liabilities and "cash_and_equivalents" in facts:
-            result["cash_ratio"] = Decimal(facts["cash_and_equivalents"]) / liabilities
+        if liabilities and (cash := available_cash(facts)) is not None:
+            result["cash_ratio"] = Decimal(cash) / liabilities
 
-    if restricted is not None:
+    if "cash_and_equivalents" not in facts:
         for key in result.keys() & {"net_debt", "cash_ratio"}:
             reasons = [
                 result.estimates.get(key),
@@ -85,26 +97,7 @@ def calculate_metrics(
     add_equity_metrics(facts, result)
     add_valuation(facts, result, closing_price)
 
-    result.update(cash_flow_totals(facts))
-    if capex is None:
-        capex = facts.get("productive_asset_purchases", facts.get("ppe_purchases"))
-    if capex is None and (components := _capital_components(facts.keys())):
-        first, *rest = components
-        capex = sum((facts[key] for key in rest), facts[first])
-    operating_cash = facts.get("operating_cash_flow", result.get("operating_cash_flow"))
-    if capex is not None and operating_cash is not None:
-        result["free_cash_flow"] = Decimal(operating_cash) - abs(capex)
-
-    revenue = facts.get("revenue")
-    if (
-        revenue is None
-        and {"operating_net_interest_income", "noninterest_income"} <= facts.keys()
-    ):
-        revenue = (
-            Decimal(facts["operating_net_interest_income"])
-            + facts["noninterest_income"]
-        )
-        result["revenue"] = revenue
+    revenue = facts.get("revenue", result.get("revenue"))
     if revenue:
         if "gross_profit" in facts:
             result["gross_margin"] = Decimal(facts["gross_profit"]) / revenue

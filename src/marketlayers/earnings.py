@@ -99,9 +99,8 @@ class Metrics(dict[str, Decimal]):
         self.estimates: dict[str, str] = {}
 
 
-def earnings_metrics(facts: Mapping[str, int | Decimal]) -> Metrics:
+def income_metrics(facts: Mapping[str, int | Decimal]) -> Metrics:
     result = Metrics()
-    estimates = result.estimates
     if (
         "parent_net_income" not in facts
         and {"consolidated_net_income", "noncontrolling_income"} <= facts.keys()
@@ -114,7 +113,14 @@ def earnings_metrics(facts: Mapping[str, int | Decimal]) -> Metrics:
         operating = _operating_income(facts)
         if operating is not None:
             result["operating_income"] = operating
-            estimates["operating_income"] = "gross profit and operating items"
+            result.estimates["operating_income"] = "gross profit and operating items"
+    return result
+
+
+def earnings_metrics(facts: Mapping[str, int | Decimal]) -> Metrics:
+    result = income_metrics(facts)
+    estimates = result.estimates
+    operating = facts.get("operating_income", result.get("operating_income"))
     da = facts.get("cash_flow_da", facts.get("income_da"))
     if da is None:
         depreciation = facts.get("depreciation")

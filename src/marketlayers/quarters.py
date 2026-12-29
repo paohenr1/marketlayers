@@ -16,7 +16,7 @@ from .facts import (
     _days,
     _year_apart,
 )
-from .ratios import calculate_metrics, cash_flow_totals
+from .ratios import cash_flow_totals, flow_metrics
 
 _ADDITIVE = (
     set(_DURATION.values())
@@ -184,7 +184,7 @@ def growth(current: Filing | Period, previous: Filing | Period) -> Metrics:
     ):
         raise ValueError("Expected matching year-over-year periods for one issuer")
     result = Metrics()
-    now, before = calculate_metrics(current.facts), calculate_metrics(previous.facts)
+    now, before = flow_metrics(current.facts), flow_metrics(previous.facts)
     for period, values in ((current, now), (previous, before)):
         facts = period.facts
         if (

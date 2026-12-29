@@ -20,6 +20,16 @@ DEBT_FIELDS = {
 }
 
 
+def available_cash(facts):
+    if "cash_and_equivalents" in facts:
+        return facts["cash_and_equivalents"]
+    cash = facts.get("cash_including_restricted")
+    restricted = facts.get("restricted_cash")
+    if cash is not None and restricted is not None and 0 <= restricted <= cash:
+        return cash - restricted
+    return None
+
+
 def debt_metrics(facts: Mapping[str, int | Decimal]) -> dict[str, Decimal]:
     if facts.get("conflicting_lease_locations"):
         return {}
@@ -158,8 +168,8 @@ def _totals(facts, result, total):
     if total is None:
         return result
     result["total_debt"] = total
-    if "cash_and_equivalents" in facts:
-        result["net_debt"] = total - facts["cash_and_equivalents"]
+    if (cash := available_cash(facts)) is not None:
+        result["net_debt"] = total - cash
     if facts.get("total_assets"):
         result["debt_to_assets"] = total / facts["total_assets"]
     return result

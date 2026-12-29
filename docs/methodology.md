@@ -7,7 +7,7 @@ The sections below explain when to use an alternative or an estimate.
 
 | Result | Inputs |
 | --- | --- |
-| Gross margin | Revenue and cost of revenue |
+| Gross margin | Revenue and either gross profit or cost of revenue |
 | Net income and equity | Earnings and equity for the same ownership group |
 | EBIT | Pretax income and net interest expense |
 | EBITDA | EBIT and depreciation and amortization (D&A) |
@@ -127,17 +127,22 @@ omit only the affected results.
 | `market_cap` | Closing price times closing common shares |
 | `enterprise_value` | Market capitalization plus net debt, preferred equity and noncontrolling equity |
 
-Use `calculate_metrics(filing.facts, capex=amount)` to supply a same-period
-CapEx amount in the same units. Otherwise the calculation prefers cash
-purchases of productive assets, then purchases of property, plant and equipment.
-It never adds those overlapping totals. Without either total, the investing
-statement can supply utility plus nonutility plant expenditures or commercial
-property purchases plus improvements and acquisition deposits.
-For separately presented non-acquisition spending, add cash paid for construction
-in progress and capital improvements. Exclude separately reported acquisition
-payments net of cash acquired and capitalized interest from this subtotal.
-All components must appear together. Exclude business acquisitions, securities
-and noncash additions.
+To use a company's own CapEx measure, pass the amount for the same period
+and in the same units to `calculate_metrics(filing.facts, capex=amount)`.
+The library does not infer management adjustments. Negative free cash flow
+is valid.
+
+Without an override, MarketLayers uses cash purchases of productive assets,
+then purchases of property, plant and equipment. It never adds these overlapping
+totals. If neither is available, the investing statement must show one of
+these complete groups together.
+
+- Utility and nonutility plant expenditures
+- Commercial property purchases, capital improvements and acquisition deposits
+- Construction in progress and capital improvements
+
+Exclude business acquisitions, securities, noncash additions and separately
+reported capitalized interest.
 
 For financial institutions, prefer the income statement's net revenue.
 When the statement reports both gross and net revenue, their difference must
@@ -254,6 +259,9 @@ The calculation `(391035 - 210352) / 391035` gives **46.2%** to one decimal plac
 
 ### Income attributable to the parent
 
+Match income and equity to the same ownership group. For common share
+metrics, use amounts attributable to common shareholders.
+
 When the filing omits parent income but reports both consolidated income and
 the noncontrolling share, `calculate_metrics` returns their difference as
 `parent_net_income`. A loss attributable to noncontrolling interests increases
@@ -365,24 +373,6 @@ A reported value comes from the filing. A calculated value combines compatible
 inputs. An estimate uses a proxy or assumption. If no method applies, the result
 is unavailable. A change in method can affect comparisons across periods.
 
-### 1. Broader capital expenditure extraction
-
-Prefer the company's explicit capital expenditure (CapEx) measure, including
-management adjustments. Otherwise use cash purchases of productive assets,
-including software, intangibles and associated deposits. Exclude business
-acquisitions, securities and noncash additions from this fallback.
-
-Free cash flow equals operating cash flow minus the absolute amount of CapEx.
-Management adjustments can make this result differ from cash spent on equipment
-alone. Negative free cash flow is valid.
-
-### 2. Net income and equity
-
-Prefer amounts attributable to the parent, then consolidated amounts, then
-amounts attributable to common shareholders. Match ownership when combining
-income and equity. For per-share calculations, prefer earnings or equity
-attributable to common shareholders.
-
 ### Company history
 
 Pass one issuer's primary documents to `Company` as an iterable of bytes.
@@ -418,7 +408,7 @@ agree across both presentations are used.
 A later annual filing can therefore fill a gap in an earlier trailing series.
 For a point-in-time calculation, supply only filings available on that date.
 
-### 3. Standalone quarters
+### Standalone quarters
 
 Call `standalone_quarter(current, previous, reported=reported)` with cumulative
 `Filing` values for the same issuer and fiscal year. Supply comparable inputs.

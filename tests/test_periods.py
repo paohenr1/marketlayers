@@ -30,7 +30,7 @@ def test_growth_uses_comparative_and_signed_change():
     previous.facts.update(operating_cash_flow=-100, operating_income=0)
     current.facts.update(operating_cash_flow=-50, operating_income=12)
     previous.facts["cost_of_revenue"] = 800_000_000
-    current.facts.update(gross_profit=0, cost_of_revenue=800_000_000)
+    current.facts.update(gross_profit=0, cost_of_revenue=800_000_000, closing_price=0)
     changes = growth(current, previous)
     assert changes["gross_profit_growth"] == -1
     assert changes["operating_cash_flow_growth"] == Decimal(".5")
