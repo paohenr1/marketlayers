@@ -3,7 +3,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from .facts import (
-    _BASIS,
+    _INSTANT,
     Period,
     _cover,
     _parse,
@@ -14,6 +14,12 @@ from .facts import (
     _year_apart,
 )
 from .quarters import standalone_quarter, trailing_year
+
+_BASIS = {
+    tag: field
+    for tag, field in _INSTANT.items()
+    if field in {"total_assets", "noncurrent_disposal_assets"}
+}
 
 
 def _read(item):

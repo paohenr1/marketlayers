@@ -102,20 +102,17 @@ _CASH = {
     "RestrictedCashAndCashEquivalents": "restricted_cash",
     "RestrictedCash": "restricted_cash",
 }
-_BASIS = {
-    "Assets": "total_assets",
-    "DisposalGroupIncludingDiscontinuedOperationAssetsNoncurrent": "noncurrent_disposal_assets",
-}
 _INSTANT = {
     **DEBT_FIELDS,
     **EQUITY_FIELDS,
-    **_BASIS,
+    "Assets": "total_assets",
     "AssetsCurrent": "current_assets",
     "Liabilities": "total_liabilities",
     "LiabilitiesCurrent": "current_liabilities",
     "CashAndCashEquivalentsAtCarryingValue": "cash_and_equivalents",
     "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest": "consolidated_equity",
     "StockholdersEquity": "parent_equity",
+    "DisposalGroupIncludingDiscontinuedOperationAssetsNoncurrent": "noncurrent_disposal_assets",
 }
 
 
