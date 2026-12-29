@@ -1,6 +1,7 @@
 from .earnings import Metrics
 from .facts import (
     Filing,
+    Period,
     read_comparatives,
     read_facts,
     read_filing,
@@ -8,7 +9,6 @@ from .facts import (
     read_with_opening,
 )
 from .quarters import (
-    Period,
     Quarter,
     compound_growth,
     growth,

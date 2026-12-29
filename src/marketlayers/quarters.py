@@ -1,7 +1,6 @@
 import itertools
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import NamedTuple
 
 from .earnings import OPERATING_COSTS, OTHER_ITEMS, Metrics
 from .facts import (
@@ -11,6 +10,7 @@ from .facts import (
     _PLANT,
     _PROPERTY,
     Filing,
+    Period,
     _year_apart,
 )
 from .ratios import calculate_metrics
@@ -23,6 +23,7 @@ _ADDITIVE = (
     "total_expenses",
     *_PLANT.values(),
     *_PROPERTY.values(),
+    "estimated_common_dividends_paid",
     "cash_flow_da",
     "income_da",
     "note_da",
@@ -36,6 +37,8 @@ _PURCHASES = {
     "property_purchases",
 }
 _BALANCES = set(_INSTANT.values()) | {
+    "closing_price",
+    "converted_common_shares",
     "other_current_leases",
     "other_noncurrent_leases",
     "combined_current",
@@ -45,15 +48,6 @@ _BALANCES = set(_INSTANT.values()) | {
     "cash_including_restricted",
     "restricted_cash",
 }
-
-
-class Period(NamedTuple):
-    cik: str
-    start: str
-    end: str
-    facts: dict[str, Decimal]
-    calculated: frozenset[str]
-    estimates: dict[str, str]
 
 
 Quarter = Period
