@@ -10,6 +10,7 @@ EARNINGS_FIELDS = {
     "InterestIncomeExpenseNet": "interest_income_expense_net",
     "InterestExpenseNonoperating": "interest_expense",
     "InterestExpense": "interest_expense",
+    "InterestExpenseOperating": "operating_interest_expense",
     "InvestmentIncomeInterest": "interest_income",
     "InvestmentIncomeNet": "investment_income",
     "Depreciation": "depreciation",

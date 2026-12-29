@@ -313,3 +313,65 @@ def test_interest_income_reconciles_to_earnings_or_financing_note():
             rows.replace(b"Interest expense", b"Interest expense, net"),
         ):
             assert "interest_income" not in filing(changed).facts
+
+
+def test_interest_note_matches_the_income_statement_and_reconciles():
+    def row(tag, amount, label=""):
+        return f'<tr><td>{label}</td><td><ix:nonFraction name="g:{tag}" contextRef="year" unitRef="money">{amount}</ix:nonFraction></td></tr>'.encode()
+
+    total = row("OtherNonoperatingIncomeExpense", 12, "Other income, net")
+    face = (
+        row("InterestExpense", 20, "Interest expense")
+        + total
+        + row("IncomeTaxExpenseBenefit", 3)
+        + row("ProfitLoss", 77)
+    )
+    note = (
+        row("InterestIncomeExpenseNonoperatingNet", 8, "Interest income")
+        + row("OtherIncome", 4)
+        + total
+    )
+
+    def review(rows):
+        return calculate_metrics(
+            read_filing(
+                COVER.replace(
+                    b"</html>",
+                    b"<table>" + face + b"</table><table>" + rows + b"</table></html>",
+                )
+            )
+        )
+
+    assert review(note)["ebit"] == 92
+    for changed in (
+        note.replace(b">8<", b">9<"),
+        note.replace(b">8<", b">9<").replace(b">12<", b">13<"),
+        note.replace(b"Interest income", b"Interest income and fees"),
+        note.replace(b'contextRef="year"', b'contextRef="closing"', 1),
+    ):
+        result = review(changed)
+        assert result["ebit"] == 100 and "ebit" in result.estimates
+
+
+def test_interest_inside_operating_expenses_does_not_proxy_for_net_interest():
+    def row(tag, amount):
+        return f'<tr><td><ix:nonFraction name="g:{tag}" contextRef="year" unitRef="money">{amount}</ix:nonFraction></td></tr>'.encode()
+
+    revenue = row("OtherIncome", 40) + row("Revenues", 200)
+    expense = row("InterestExpense", 25)
+    total = row("CostsAndExpenses", 100)
+    tax = row("IncomeTaxExpenseBenefit", 20) + row("ProfitLoss", 80)
+
+    def filing(rows):
+        return read_filing(
+            COVER.replace(
+                b"</html>", b"<table>" + rows + tax + b"</table></html>"
+            ).replace(
+                b"g:RevenueFromContractWithCustomerExcludingAssessedTax", b"g:Unrelated"
+            )
+        )
+
+    operating = filing(revenue + expense + total)
+    assert operating.facts["operating_interest_expense"] == 25
+    assert "ebit" not in calculate_metrics(operating)
+    assert calculate_metrics(filing(revenue + total + expense))["ebit"] == 125

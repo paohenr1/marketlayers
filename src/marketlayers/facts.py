@@ -246,6 +246,7 @@ def _parse(document, annual_report=None):
     contexts = {}
     locations = {}
     classes = {}
+    other_members = {}
     for ctx in root.iter(_X + "context"):
         issuer = ctx.find(f"{_X}entity/{_X}identifier")
         period = ctx.find(_X + "period")
@@ -292,6 +293,19 @@ def _parse(document, annual_report=None):
                         issuer.text,
                         None,
                         period.findtext(_X + "instant"),
+                        label,
+                    )
+                if (
+                    axis == "ComponentOfOtherNonoperatingIncomeExpenseAxis"
+                    and ns.startswith(("https://", "http://"))
+                    and domain
+                    and len(period) == 2
+                    and (label != "InterestIncomeMember" or _GAAP.fullmatch(domain))
+                ):
+                    other_members[ctx.attrib["id"]] = (
+                        issuer.text,
+                        period.findtext(_X + "startDate"),
+                        period.findtext(_X + "endDate"),
                         label,
                     )
                 if (
@@ -347,7 +361,7 @@ def _parse(document, annual_report=None):
                 period.findtext(_X + "startDate"),
                 period.findtext(_X + "endDate"),
             )
-    return root, contexts, locations, classes
+    return root, contexts, locations, classes, other_members
 
 
 class Period(NamedTuple):
@@ -394,7 +408,7 @@ def read_comparatives(
 ) -> tuple[Filing, Filing]:
     """Read the current and preceding year's matching period from one filing."""
     parsed = _parse(document, annual_report)
-    root, contexts, _, _ = parsed
+    root, contexts = parsed[:2]
     current = _cover(root, contexts, quarter)
     cik, first, last = current
     prior = {
@@ -527,11 +541,82 @@ _INTEREST_TABLE_TAGS = _INTEREST_OFFSETS | {
 }
 
 
+_INTEREST_ROWS = _INTEREST_TABLE_TAGS | {
+    "Revenues",
+    "CostsAndExpenses",
+    "InterestExpense",
+    "InterestExpenseNonoperating",
+    "IncomeTaxExpenseBenefit",
+    "OperatingIncomeLoss",
+}
+
+
 def _row_words(fact):
     row = next(fact.iterancestors("{*}tr"), None)
     if row is None:
         return ""
     return " ".join(re.findall("[a-z]+", " ".join(row.itertext()).lower()))
+
+
+_OTHER_TOTALS = {
+    "OtherNonoperatingIncomeExpense",
+    "OtherIncomeAndExpense",
+    "OtherExpenseAndIncome",
+}
+
+
+def _reconciles(amounts, total, places, component):
+    difference = abs(sum(amounts.values()) - total)
+    if not difference:
+        return True
+    if len(places) != 1 or not re.fullmatch(r"-[0-9]+", next(iter(places))):
+        return False
+    unit = Decimal(1).scaleb(-int(places.pop()))
+    return difference <= unit < component
+
+
+def _note_interest(table, total, contexts, members, usd):
+    parts = {}
+    interest = None
+    precision = set()
+    for item in table.iter(_IX + "nonFraction"):
+        ref = item.get("contextRef")
+        member = members.get(ref)
+        if member is None and contexts.get(ref) is not _DURATION:
+            continue
+        if item.get("unitRef") not in usd:
+            continue
+        ns, tag = _name(item, item.get("name", ""))
+        if member and (
+            tag != "OtherNonoperatingIncomeExpense" or not _GAAP.fullmatch(ns)
+        ):
+            return None
+        key = member or tag
+        if key in parts:
+            return None
+        value = _amount(item, key)
+        precision.add(item.get("decimals", ""))
+        if item is total:
+            target = value if tag == "OtherNonoperatingIncomeExpense" else -value
+            break
+        if member == "InterestIncomeMember" or tag in (
+            "InterestIncomeOther",
+            "InterestIncomeExpenseNonoperatingNet",
+        ):
+            if (
+                interest is not None
+                or value < 0
+                or not _GAAP.fullmatch(ns)
+                or _row_words(item) != "interest income"
+            ):
+                return None
+            interest = value
+        parts[key] = value
+    else:
+        return None
+    if interest is None or len(parts) < 2:
+        return None
+    return interest if _reconciles(parts, target, precision, interest) else None
 
 
 def _statement_interest(table, contexts, usd):
@@ -741,13 +826,9 @@ def _separate_lease_depreciation(fact):
     if amounts.keys() != captions.keys() or min(amounts.values()) < 0:
         return False
     total = amounts.pop("DepreciationDepletionAndAmortization")
-    difference = abs(sum(amounts.values()) - total)
-    if not difference:
-        return True
-    if len(places) != 1 or not re.fullmatch(r"-[0-9]+", next(iter(places))):
-        return False
-    unit = Decimal(1).scaleb(-int(places.pop()))
-    return difference <= unit < amounts["FinanceLeaseRightOfUseAssetAmortization"]
+    return _reconciles(
+        amounts, total, places, amounts["FinanceLeaseRightOfUseAssetAmortization"]
+    )
 
 
 def _da_source(fact, concept, contexts, usd):
@@ -1252,6 +1333,7 @@ def _values(
     periods,
     locations,
     classes,
+    other_members,
     cik,
     start,
     end,
@@ -1292,7 +1374,8 @@ def _values(
     balance_tables = set()
     investing = []
     equity_tables = set()
-    interest_tables = set()
+    income_rows = {}
+    other_totals = {}
     declarations = []
     pretax = []
     cash = []
@@ -1327,12 +1410,25 @@ def _values(
                     )
             continue
         namespace, concept = _name(fact, fact.get("name", ""))
+        if (
+            concepts is _DURATION
+            and concept in _OTHER_TOTALS
+            and fact.get("unitRef") in usd
+            and namespace.startswith(("http://", "https://"))
+        ):
+            table = next(fact.iterancestors("{*}table"), None)
+            if table is not None:
+                other_totals.setdefault((namespace, concept), []).append((table, fact))
         if _GAAP.fullmatch(namespace):
             field = concepts.get(concept)
-            if concepts is _DURATION and concept in _INTEREST_TABLE_TAGS:
+            if (
+                concepts is _DURATION
+                and concept in _INTEREST_ROWS
+                and fact.get("unitRef") in usd
+            ):
                 table = next(fact.iterancestors("{*}table"), None)
                 if table is not None:
-                    interest_tables.add(table)
+                    income_rows.setdefault(table, []).append(concept)
             if (
                 concepts is _DURATION
                 and concept == "PreferredStockDividendsAndOtherAdjustments"
@@ -1516,6 +1612,29 @@ def _values(
         precision[field] = places, concept
         values[field] = value
 
+    face = {
+        table
+        for table, rows in income_rows.items()
+        if "IncomeTaxExpenseBenefit" in rows
+        and ("InterestExpense" in rows or "InterestExpenseNonoperating" in rows)
+    }
+    if "interest_expense" in values and "operating_interest_expense" not in values:
+        for table in face:
+            rows = income_rows[table]
+            if (
+                {"Revenues", "InterestExpense", "CostsAndExpenses"} <= set(rows)
+                and rows.index("Revenues")
+                < rows.index("InterestExpense")
+                < rows.index("CostsAndExpenses")
+                and "OperatingIncomeLoss" not in rows
+            ):
+                values["operating_interest_expense"] = values.pop("interest_expense")
+                break
+    interest_tables = [
+        table
+        for table, rows in income_rows.items()
+        if not _INTEREST_TABLE_TAGS.isdisjoint(rows)
+    ]
     if interest_tables and values.keys().isdisjoint(
         {"interest_income", "interest_income_expense_net"}
     ):
@@ -1526,6 +1645,29 @@ def _values(
             values.get(k, v) == v for k, v in candidates[0].items()
         ):
             values.update(candidates[0])
+    if (
+        other_totals
+        and "interest_expense" in values
+        and values.keys().isdisjoint({"interest_income", "interest_income_expense_net"})
+    ):
+        members = {
+            k: v[3] for k, v in other_members.items() if v[:3] == (cik, start, end)
+        }
+        offsets = set()
+        for group in other_totals.values():
+            if len(group) < 2:
+                continue
+            targets = {
+                _amount(item, "other_income") for table, item in group if table in face
+            }
+            if len(targets) != 1:
+                continue
+            for table, item in group:
+                if table not in face and _amount(item, "other_income") in targets:
+                    offsets.add(_note_interest(table, item, contexts, members, usd))
+        offsets.discard(None)
+        if len(offsets) == 1:
+            values["interest_income"] = offsets.pop()
     if "operating_income" not in values:
         statements = [
             rows
