@@ -219,3 +219,34 @@ def test_separate_finance_lease_depreciation_requires_a_reconciled_note():
         result = calculate_metrics(read_filing(changed))
         assert result["depreciation_and_amortization"] == 270000
         assert result["ebitda"] == 770000
+
+
+def test_statement_interest_requires_complete_labels_and_matching_earnings():
+    doc = COVER.replace(
+        b"</html>",
+        b"""
+    <table>
+    <tr><td>Interest income</td><td><ix:nonFraction name="g:InterestAndFeeIncomeLoansAndLeases" contextRef="year" unitRef="money">8</ix:nonFraction></td></tr>
+    <tr><td>Interest expense</td><td><ix:nonFraction name="g:InterestExpenseBorrowings" contextRef="year" unitRef="money">17</ix:nonFraction></td></tr>
+    <tr><td>Tax</td><td><ix:nonFraction name="g:IncomeTaxExpenseBenefit" contextRef="year" unitRef="money" sign="-">3</ix:nonFraction></td></tr>
+    <tr><td>Net income</td><td><ix:nonFraction name="g:ProfitLoss" contextRef="year" unitRef="money">50</ix:nonFraction></td></tr>
+    </table></html>""",
+    )
+    assert calculate_metrics(read_filing(doc))["ebit"] == 56
+    for changed in (
+        doc.replace(b"Interest income", b"Interest income and fees"),
+        doc.replace(b'unitRef="money">8<', b'unitRef="other">8<'),
+        doc.replace(b"<tr><td>Tax", b"</table><table><tr><td>Tax"),
+    ):
+        filing = read_filing(changed)
+        assert "ebit" not in calculate_metrics(filing)
+        assert filing.facts["consolidated_net_income"] == 50
+    debt = (
+        doc.replace(b"InterestExpenseBorrowings", b"InterestExpenseDebt")
+        .replace(b"InterestAndFeeIncomeLoansAndLeases", b"OperatingIncomeLoss")
+        .replace(b"Interest income", b"Operating income")
+    )
+    assert calculate_metrics(read_filing(debt))["ebit"] == 64
+    assert "ebit" not in calculate_metrics(
+        read_filing(debt.replace(b"Interest expense", b"Interest expense on mortgages"))
+    )

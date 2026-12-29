@@ -238,6 +238,13 @@ and amortization (D&A). Net interest can be negative. For the nonoperating net
 interest tag, require a row labeled as net interest. Some filings use this tag
 for interest income alone.
 
+A borrowing-specific tag can represent the whole expense when the income
+statement labels it simply "Interest expense" and shows both tax and
+consolidated earnings. Use a loan and fee income tag as the offset only
+when the same statement labels it "Interest income" and gives a matching
+borrowing expense. Keep mixed fee income and instrument-specific amounts
+out of this calculation.
+
 If only gross interest expense is available, use it when there is no evidence
 of material omitted interest income. If interest is unavailable, use operating
 income plus operating D&A as an operating EBITDA estimate. This excludes
