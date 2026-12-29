@@ -102,9 +102,9 @@ def standalone_quarter(
     facts = {k: v for k, v in current.facts.items() if k in _BALANCES}
     if reported is not None:
         facts.update(reported.facts)
-    calculated = {}
+    calculated = cash_flow_totals(facts)
     now, before = _period_inputs(current.facts), _period_inputs(previous.facts)
-    eligible = _ADDITIVE.intersection(now, before).difference(facts)
+    eligible = _ADDITIVE.intersection(now, before).difference(facts, calculated)
     if (
         "interest_income_expense_net" in facts
         or {

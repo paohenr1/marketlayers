@@ -218,3 +218,19 @@ def test_cash_flow_components_cover_both_operations_before_subtraction():
     assert calculate_metrics(zero)["operating_cash_flow"] == 52
     reported = dict(parts, operating_cash_flow=49)
     assert "operating_cash_flow" not in calculate_metrics(reported)
+
+
+def test_direct_cash_flow_components_take_precedence_over_cumulative_totals():
+    reported = Filing(
+        FIRST.cik,
+        "2024-04-01",
+        HALF.end,
+        {
+            "continuing_operating_cash_flow": 50,
+            "discontinued_operating_cash_flow": -1,
+        },
+    )
+    q = standalone_quarter(HALF, FIRST, reported=reported)
+    assert q.facts["operating_cash_flow"] == 49
+    assert "operating_cash_flow" in q.calculated
+    assert calculate_metrics(q)["free_cash_flow"] == 41
