@@ -24,13 +24,21 @@ from marketlayers import Company
 
 apple = Company("AAPL")
 print(apple.free_cash_flow())
+print(apple.gross_margin())
+print(apple.revenue_cagr(years=3))
 ```
 
-MarketLayers downloads the latest fiscal year's 10-K and 10-Q filings plus
-newer quarters. Use `Company("AAPL", years=3)` for up to three fiscal years.
-The reader supports Inline XBRL filings. It skips amendment forms.
-`free_cash_flow()` returns the latest annual operating cash flow less capital
-purchases in dollars, or `None` if either input or the annual filing is missing.
+Creating a company makes no requests. The first two calls share the latest
+10-K and any linked annual report. Free cash flow is in dollars. Gross margin
+and growth are fractions. Revenue growth uses reported revenue at the two
+endpoints, even if the company changed its business mix. It fetches the older
+annual filing on demand. Missing inputs return `None`.
+
+Use `Company("AAPL", years=3)` for up to three fiscal years of history.
+`annual()` loads annual reports. `quarterly()` and `trailing()` also load
+10-Q filings, including newer quarters. The default is one fiscal year.
+The reader supports Inline XBRL filings and skips amendment forms.
+Lookup errors surface when you first request data.
 
 Repeat lookups reuse compressed files in `%LOCALAPPDATA%\marketlayers\sec`
 on Windows or `~/.cache/marketlayers/sec` elsewhere. Pass `cache_dir` to
