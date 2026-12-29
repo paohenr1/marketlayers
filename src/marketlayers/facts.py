@@ -439,8 +439,11 @@ def _da_source(fact, concept, contexts, usd):
     label = " ".join(row.itertext()).lower() if row is not None else ""
     if "impairment" in label or "lease expense" in label or "and other" in label:
         return None
-    if concept == "DepreciationDepletionAndAmortization" and not (
-        "depreciation" in label and "amortization" in label and "depletion" not in label
+    if concept != "DepreciationAndAmortization" and not (
+        "depreciation" in label
+        and "amortization" in label
+        and "depletion" not in label
+        and "accretion" not in label
     ):
         return None
     source = "note_da"
@@ -845,6 +848,14 @@ def _values(root, periods, locations, classes, cik, start, end, duration, instan
                 re.IGNORECASE,
             ):
                 total_revenue = True
+        if concept == "InterestIncomeExpenseNonoperatingNet":
+            row = next(fact.iterancestors("{*}tr"), None)
+            if row is None or not re.match(
+                r"(?:net interest\b|interest(?:\W+(?:income|expense))*\W+net\b)",
+                " ".join(row.itertext()).strip(),
+                re.IGNORECASE,
+            ):
+                continue
         if field == "da":
             field = _da_source(fact, concept, contexts, usd)
         if not field:

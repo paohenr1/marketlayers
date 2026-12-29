@@ -40,7 +40,7 @@ must cover the exact date range. Balance sheet amounts use the closing date only
 | Income | `revenue`, `cost_of_revenue`, `gross_profit`, `operating_income`, `parent_net_income` |
 | Per share | `basic_eps`, `diluted_eps`, `basic_shares`, `diluted_shares` |
 | Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity` |
-| Earnings | `pretax_income`, `consolidated_net_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `interest_income`, `investment_income` |
+| Earnings | `pretax_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `interest_income`, `investment_income` |
 | D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `intangible_amortization` |
 | Borrowings | `debt_current`, `short_term_borrowings`, `short_term_bank_loans`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings` |
 | Debt including leases | `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
@@ -192,11 +192,20 @@ For example, [Apple's 2024 Form 10-K](https://www.sec.gov/Archives/edgar/data/32
 reports net sales of $391,035 million and cost of sales of $210,352 million.
 The calculation `(391035 - 210352) / 391035` gives **46.2%** to one decimal place.
 
+### Income attributable to the parent
+
+When the filing omits parent income but reports both consolidated income and
+the noncontrolling share, `calculate_metrics` returns their difference as
+`parent_net_income`. A loss attributable to noncontrolling interests increases
+the parent amount. Net margin uses this result when direct parent income is absent.
+
 ### EBIT and EBITDA
 
 Start with pretax income, or derive it from consolidated net income plus income tax expense.
 Add net interest expense (interest expense less interest income) and depreciation
-and amortization (D&A). Net interest can be negative.
+and amortization (D&A). Net interest can be negative. For the nonoperating net
+interest tag, require a row labeled as net interest. Some filings use this tag
+for interest income alone.
 
 If only gross interest expense is available, use it when there is no evidence
 of material omitted interest income. If interest is unavailable, use operating
@@ -212,7 +221,8 @@ This can understate D&A and EBITDA. Exclude unrelated charges such as impairment
 when separable. A combined charge with inseparable impairment cannot serve as D&A.
 
 The reader uses the table's operating cash flow or operating income row to
-identify the statement. A tag that can include depletion needs a D&A caption.
+identify the statement. A tag that can include depletion or accretion needs a D&A caption
+that excludes both.
 A broader investment income total cannot stand in for interest income.
 
 ## Planned calculations

@@ -4,7 +4,9 @@ from decimal import Decimal
 EARNINGS_FIELDS = {
     "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest": "pretax_income",
     "IncomeTaxExpenseBenefit": "income_tax",
+    "NetIncomeLossAttributableToNoncontrollingInterest": "noncontrolling_income",
     "ProfitLoss": "consolidated_net_income",
+    "InterestIncomeExpenseNonoperatingNet": "interest_income_expense_net",
     "InterestIncomeExpenseNet": "interest_income_expense_net",
     "InterestExpenseNonoperating": "interest_expense",
     "InterestExpense": "interest_expense",
@@ -13,6 +15,8 @@ EARNINGS_FIELDS = {
     "Depreciation": "depreciation",
     "AmortizationOfIntangibleAssets": "intangible_amortization",
     "DepreciationAndAmortization": "da",
+    "DepreciationAmortizationAndAccretionNet": "da",
+    "CostDepreciationAmortizationAndDepletion": "da",
     "DepreciationDepletionAndAmortization": "da",
 }
 
@@ -28,6 +32,13 @@ class Metrics(dict[str, Decimal]):
 def earnings_metrics(facts: Mapping[str, int | Decimal]) -> Metrics:
     result = Metrics()
     estimates = result.estimates
+    if (
+        "parent_net_income" not in facts
+        and {"consolidated_net_income", "noncontrolling_income"} <= facts.keys()
+    ):
+        result["parent_net_income"] = (
+            Decimal(facts["consolidated_net_income"]) - facts["noncontrolling_income"]
+        )
     da = facts.get("cash_flow_da", facts.get("income_da"))
     if da is None:
         depreciation = facts.get("depreciation")
