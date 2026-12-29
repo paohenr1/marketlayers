@@ -477,3 +477,41 @@ def test_debt_multiple_requires_positive_full_year_earnings():
     assert "debt_to_ebitda" not in calculate_metrics(year._replace(start="2024-10-01"))
     facts["operating_income"] = -5
     assert "debt_to_ebitda" not in calculate_metrics(year)
+
+
+def test_maturities_follow_the_classified_balance_sheet():
+    def amounts(due, later, note=""):
+        face = (
+            row("Assets", "Assets", 92000)
+            + due
+            + row("Total current liabilities", "LiabilitiesCurrent", 40)
+            + later
+            + row("Total liabilities", "Liabilities", 110)
+        )
+        doc = FILING.replace(b"</html>", f"<table>{face}</table>{note}</html>".encode())
+        return calculate_metrics(read_facts(doc, **PERIOD))
+
+    current = row("Debt", "DebtCurrent", 12)
+    long = row("Debt", "LongTermDebt", 65)
+    assert amounts(current, long)["total_debt"] == 77
+    assert "total_debt" not in amounts(current + long, "")
+    assert "total_debt" not in amounts(current, "", long)
+    assert "total_debt" not in amounts(
+        current, long.replace("Debt<", "Debt including current maturities<")
+    )
+    assert "total_debt" not in amounts(
+        current, long.replace('contextRef="closing"', 'contextRef="year"')
+    )
+    notes = row("Notes payable and other borrowings, current", "NotesPayableCurrent", 9)
+    loans = row(
+        "Notes payable and other borrowings, non-current", "LongTermNotesAndLoans", 60
+    )
+    assert amounts(notes, loans)["total_debt"] == 69
+    convertible = row("Long-term debt, net", "ConvertibleLongTermNotesPayable", 45)
+    estimate = amounts("", convertible)
+    assert estimate["total_debt"] == 45 and "total_debt" in estimate.estimates
+    paired = row("Secured long-term debt", "SecuredLongTermDebt", 51) + row(
+        "Other long-term debt", "OtherLongTermDebtNoncurrent", 14
+    )
+    assert amounts("", paired, long)["long_term_debt"] == 65
+    assert "total_debt" not in amounts("", paired, long.replace(">65<", ">66<"))
