@@ -1,15 +1,39 @@
+import itertools
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import NamedTuple
 
-from .facts import _DURATION, _INSTANT, _PER_SHARE, _PLANT, _PROPERTY, Filing
+from .earnings import OPERATING_COSTS, OTHER_ITEMS, Metrics
+from .facts import (
+    _DURATION,
+    _INSTANT,
+    _PER_SHARE,
+    _PLANT,
+    _PROPERTY,
+    Filing,
+    _year_apart,
+)
+from .ratios import calculate_metrics
 
-_ADDITIVE = (set(_DURATION.values()) - set(_PER_SHARE.values()) - {"da"}) | {
+_ADDITIVE = (
+    set(_DURATION.values()) - set(_PER_SHARE.values()) - {"da", "statutory_tax_rate"}
+) | {
+    *OPERATING_COSTS.values(),
+    *OTHER_ITEMS.values(),
+    "total_expenses",
     *_PLANT.values(),
     *_PROPERTY.values(),
     "cash_flow_da",
     "income_da",
     "note_da",
+}
+_PURCHASES = {
+    "ppe_purchases",
+    "productive_asset_purchases",
+    "utility_plant",
+    "nonutility_plant",
+    "capital_improvements",
+    "property_purchases",
 }
 _BALANCES = set(_INSTANT.values()) | {
     "other_current_leases",
@@ -23,7 +47,7 @@ _BALANCES = set(_INSTANT.values()) | {
 }
 
 
-class Quarter(NamedTuple):
+class Period(NamedTuple):
     cik: str
     start: str
     end: str
@@ -34,7 +58,7 @@ class Quarter(NamedTuple):
 
 def standalone_quarter(
     current: Filing, previous: Filing, *, reported: Filing | None = None
-) -> Quarter:
+) -> Period:
     """Combine comparable cumulative filings, preferring directly reported quarterly values."""
     start = date.fromisoformat(previous.end) + timedelta(days=1)
     days = (date.fromisoformat(current.end) - start).days + 1
@@ -62,14 +86,7 @@ def standalone_quarter(
     ):
         amount = current.facts[key]
         prior = previous.facts[key]
-        if key in {
-            "ppe_purchases",
-            "productive_asset_purchases",
-            "utility_plant",
-            "nonutility_plant",
-            "capital_improvements",
-            "property_purchases",
-        } and (amount * prior < 0 or abs(amount) < abs(prior)):
+        if key in _PURCHASES and (amount * prior < 0 or abs(amount) < abs(prior)):
             continue
         calculated[key] = amount - prior
 
@@ -81,4 +98,114 @@ def standalone_quarter(
         if key in current.facts and key in previous.facts:
             calculated[key] = current.facts[key] - previous.facts[key]
             estimates[key] = "difference of cumulative EPS"
-    return Quarter(*period, facts | calculated, frozenset(calculated), estimates)
+    return Period(*period, facts | calculated, frozenset(calculated), estimates)
+
+
+def compound_growth(
+    current: int | Decimal, previous: int | Decimal, years: int
+) -> Decimal:
+    """Annualized growth over a whole number of years, with positive endpoints."""
+    if type(years) is not int or years < 1 or current <= 0 or previous <= 0:
+        raise ValueError("Expected positive amounts and a positive whole year count")
+    return (Decimal(current) / previous) ** (Decimal(1) / years) - 1
+
+
+def growth(current: Filing | Period, previous: Filing | Period) -> Metrics:
+    """Return year-over-year changes as fractions of absolute prior amounts."""
+    if (
+        current.cik != previous.cik
+        or not _year_apart(current.start, previous.start)
+        or not _year_apart(current.end, previous.end)
+    ):
+        raise ValueError("Expected matching year-over-year periods for one issuer")
+    result = Metrics()
+    now, before = calculate_metrics(current.facts), calculate_metrics(previous.facts)
+    for period, values in ((current, now), (previous, before)):
+        if "revenue" in period.facts and "cost_of_revenue" in period.facts:
+            values["gross_profit"] = (
+                period.facts["revenue"] - period.facts["cost_of_revenue"]
+            )
+    for key in (
+        "revenue",
+        "gross_profit",
+        "operating_income",
+        "parent_net_income",
+        "basic_eps",
+        "diluted_eps",
+        "ebit",
+        "ebitda",
+        "operating_cash_flow",
+        "free_cash_flow",
+    ):
+        a = current.facts.get(key, now.get(key))
+        b = previous.facts.get(key, before.get(key))
+        if a is None or not b:
+            continue
+        field = key + "_growth"
+        result[field] = (Decimal(a) - b) / abs(b)
+        if any(
+            key in item.estimates
+            for item in (now, before, current, previous)
+            if isinstance(item, (Metrics, Period))
+        ):
+            result.estimates[field] = "estimated input"
+    return result
+
+
+def trailing_year(*periods: Filing | Period) -> Period:
+    """Use one annual, prior YTD/annual/current YTD, or four consecutive quarters."""
+    if len(periods) not in (1, 3, 4) or len({p.cik for p in periods}) != 1:
+        raise ValueError(
+            "Expected one annual, three cumulative inputs or four quarters for one issuer"
+        )
+    last = periods[-1]
+    start = periods[0].start
+
+    def days(p):
+        return (date.fromisoformat(p.end) - date.fromisoformat(p.start)).days + 1
+
+    if len(periods) == 3:
+        prior, annual, current = periods
+        if (
+            annual.start != prior.start
+            or not 364 <= days(annual) <= 371
+            or not 84 <= days(prior) <= 294
+            or not 84 <= days(current) <= 294
+            or not _year_apart(current.end, prior.end)
+            or date.fromisoformat(annual.end) + timedelta(days=1)
+            != date.fromisoformat(current.start)
+        ):
+            raise ValueError(
+                "Expected matching year-to-date periods and intervening fiscal year-end"
+            )
+        start = (date.fromisoformat(prior.end) + timedelta(days=1)).isoformat()
+    elif len(periods) == 4 and (
+        any(not 84 <= days(p) <= 112 for p in periods)
+        or any(
+            date.fromisoformat(a.end) + timedelta(days=1) != date.fromisoformat(b.start)
+            for a, b in itertools.pairwise(periods)
+        )
+    ):
+        raise ValueError("Expected consecutive quarters")
+    if (
+        not 364
+        <= (date.fromisoformat(last.end) - date.fromisoformat(start)).days + 1
+        <= 371
+    ):
+        raise ValueError("Expected a full fiscal year")
+    if len(periods) == 1:
+        return last if isinstance(last, Period) else Period(*last, frozenset(), {})
+    common = _ADDITIVE.intersection(*(p.facts for p in periods))
+    for key in common & _PURCHASES:
+        amounts = [p.facts[key] for p in periods]
+        if min(amounts) < 0 < max(amounts) or (
+            len(amounts) == 3 and abs(amounts[1]) < abs(amounts[0])
+        ):
+            common.remove(key)
+    facts = {k: v for k, v in last.facts.items() if k in _BALANCES}
+    for key in sorted(common):
+        if len(periods) == 3:
+            facts[key] = annual.facts[key] - prior.facts[key] + current.facts[key]
+        else:
+            facts[key] = sum(p.facts[key] for p in periods)
+    return Period(last.cik, start, last.end, facts, frozenset(common), {})
