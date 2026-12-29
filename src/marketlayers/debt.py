@@ -1,0 +1,120 @@
+from collections.abc import Mapping
+from decimal import Decimal
+
+DEBT_FIELDS = {
+    "LongTermDebtMaturitiesRepaymentsOfPrincipalInNextRollingTwelveMonths": "scheduled_maturities",
+    "DebtCurrent": "debt_current",
+    "ShortTermBorrowings": "short_term_borrowings",
+    "ShortTermBankLoansAndNotesPayable": "short_term_bank_loans",
+    "CommercialPaper": "commercial_paper",
+    "LongTermDebtCurrent": "current_maturities",
+    "LongTermDebtNoncurrent": "debt_noncurrent",
+    "LongTermDebt": "long_term_borrowings",
+    "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities": "debt_including_maturities",
+    "LongTermDebtAndCapitalLeaseObligations": "debt_and_leases",
+    "LongTermDebtAndCapitalLeaseObligationsCurrent": "current_maturities_with_leases",
+    "LongTermDebtAndCapitalLeaseObligationsNoncurrent": "noncurrent_debt_with_leases",
+    "FinanceLeaseLiability": "finance_leases",
+    "FinanceLeaseLiabilityCurrent": "current_finance_leases",
+    "FinanceLeaseLiabilityNoncurrent": "noncurrent_finance_leases",
+}
+
+
+def debt_metrics(facts: Mapping[str, int | Decimal]) -> dict[str, Decimal]:
+    short = facts.get("short_term_borrowings")
+    if short is None and (
+        "short_term_bank_loans" in facts or "commercial_paper" in facts
+    ):
+        short = facts.get("short_term_bank_loans", 0) + facts.get("commercial_paper", 0)
+    due = facts.get("current_maturities_with_leases", facts.get("current_maturities"))
+    if due is None and "debt_including_maturities" in facts:
+        due = facts.get("scheduled_maturities")
+    current = facts.get("debt_current")
+    if current is None and (due is not None or short is not None):
+        current = (short or 0) + (due or 0)
+    long = facts.get("noncurrent_debt_with_leases", facts.get("debt_noncurrent"))
+    combined = facts.get("debt_and_leases")
+    borrowings = facts.get("long_term_borrowings")
+    lease_due = facts.get("current_finance_leases")
+    lease_long = facts.get("noncurrent_finance_leases")
+    leases = facts.get("finance_leases")
+    if (
+        lease_due is not None
+        and lease_long is not None
+        and leases is not None
+        and lease_due + lease_long != leases
+    ):
+        return {}
+    if "combined_current" in facts or "combined_noncurrent" in facts:
+        if (
+            current is None
+            or borrowings is None
+            or lease_due is None
+            or lease_long is None
+        ):
+            return {}
+        if (
+            current + lease_due != facts.get("combined_current")
+            or borrowings + lease_long != facts.get("combined_noncurrent")
+            or long not in (None, borrowings)
+        ):
+            return {}
+        current, long = facts["combined_current"], facts["combined_noncurrent"]
+    elif "other_current_leases" in facts or "other_noncurrent_leases" in facts:
+        first = facts.get("other_current_leases")
+        last = facts.get("other_noncurrent_leases")
+        if (
+            first is None
+            or last is None
+            or (leases is not None and first + last != leases)
+            or "debt_noncurrent" not in facts
+            or "noncurrent_debt_with_leases" in facts
+            or "current_maturities_with_leases" in facts
+            or combined is not None
+        ):
+            return {}
+        current = (current or 0) + first
+        long += last
+    elif combined is not None:
+        if long not in (None, combined):
+            return {}
+        inclusive = facts.get("debt_including_maturities")
+        if (
+            inclusive is None
+            and "current_maturities_with_leases" not in facts
+            and long is None
+        ):
+            inclusive = borrowings
+        if inclusive is not None and due is not None and inclusive != combined + due:
+            return {}
+        long = combined
+    elif (lease_due or lease_long or leases) and not (
+        "noncurrent_debt_with_leases" in facts
+        and "current_maturities_with_leases" in facts
+    ):
+        return {}
+
+    result = {}
+    if current is not None:
+        result["current_debt"] = Decimal(current)
+    if long is not None:
+        result["long_term_debt"] = Decimal(long)
+        total = Decimal(long) + (current or 0)
+    elif "debt_including_maturities" in facts and "debt_current" not in facts:
+        total = Decimal(facts["debt_including_maturities"]) + (short or 0)
+        if due is None:
+            result.pop("current_debt", None)
+        elif 0 <= due <= facts["debt_including_maturities"]:
+            result["long_term_debt"] = Decimal(facts["debt_including_maturities"]) - due
+        else:
+            return {}
+    else:
+        return result
+    result["total_debt"] = total
+    if "cash_and_equivalents" in facts:
+        result["net_debt"] = total - facts["cash_and_equivalents"]
+    if facts.get("parent_equity"):
+        result["debt_to_equity"] = total / facts["parent_equity"]
+    if facts.get("total_assets"):
+        result["debt_to_assets"] = total / facts["total_assets"]
+    return result
