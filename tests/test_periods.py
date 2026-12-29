@@ -29,7 +29,10 @@ def test_growth_uses_comparative_and_signed_change():
     assert growth(current, previous)["revenue_growth"] == Decimal("0.2005")
     previous.facts.update(operating_cash_flow=-100, operating_income=0)
     current.facts.update(operating_cash_flow=-50, operating_income=12)
+    previous.facts["cost_of_revenue"] = 800_000_000
+    current.facts.update(gross_profit=0, cost_of_revenue=800_000_000)
     changes = growth(current, previous)
+    assert changes["gross_profit_growth"] == -1
     assert changes["operating_cash_flow_growth"] == Decimal(".5")
     assert "operating_income_growth" not in changes
     with pytest.raises(ValueError):

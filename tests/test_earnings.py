@@ -309,23 +309,27 @@ def test_statement_interest_requires_complete_labels_and_matching_earnings():
     )
 
 
-def test_interest_income_reconciles_to_earnings_or_financing_note():
-    def line(tag, amount, label=""):
-        return f'<tr><td>{label}</td><td><ix:nonFraction name="g:{tag}" contextRef="year" unitRef="money">{amount}</ix:nonFraction></td></tr>'.encode()
+def statement(*tables):
+    body = b"".join(b"<table>" + rows + b"</table>" for rows in tables)
+    return COVER.replace(b"</html>", body + b"</html>")
 
-    pretax = line(
+
+def row(tag, amount, label=""):
+    return f'<tr><td>{label}</td><td><ix:nonFraction name="g:{tag}" contextRef="year" unitRef="money">{amount}</ix:nonFraction></td></tr>'.encode()
+
+
+def test_interest_income_reconciles_to_earnings_or_financing_note():
+    def filing(rows):
+        return read_filing(statement(rows))
+
+    pretax = row(
         "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
         90,
     )
-    expense = line("InterestExpense", 15, "Interest expense")
-    income = line("InterestAndOtherIncome", 5, "Interest income")
+    expense = row("InterestExpense", 15, "Interest expense")
+    income = row("InterestAndOtherIncome", 5, "Interest income")
 
-    def filing(rows):
-        return read_filing(
-            COVER.replace(b"</html>", b"<table>" + rows + b"</table></html>")
-        )
-
-    face = line("OperatingIncomeLoss", 100) + income + expense + pretax
+    face = row("OperatingIncomeLoss", 100) + income + expense + pretax
     note = (
         pretax
         + b"</table><table>"
@@ -334,10 +338,10 @@ def test_interest_income_reconciles_to_earnings_or_financing_note():
             b"InterestIncomeDepositsWithFinancialInstitutions",
         )
         + expense
-        + line("OtherFinancialIncomeExpenseNet", 3, "Other financial income (expense)")
+        + row("OtherFinancialIncomeExpenseNet", 3, "Other financial income (expense)")
         .replace(b"g:OtherFinancial", b"e:OtherFinancial")
         .replace(b"<tr>", b'<tr xmlns:e="https://example.org/">')
-        + line("OtherNonoperatingIncomeExpense", 7).replace(
+        + row("OtherNonoperatingIncomeExpense", 7).replace(
             b'unitRef="money"', b'unitRef="money" sign="-"'
         )
     )
@@ -349,7 +353,7 @@ def test_interest_income_reconciles_to_earnings_or_financing_note():
     assert net.facts["interest_income_expense_net"] == -15
     assert "interest_expense" not in net.facts
     assert "ebit" not in calculate_metrics(net).estimates
-    reversed_sign = line("InterestIncomeExpenseNet", 15, "Interest expense-net")
+    reversed_sign = row("InterestIncomeExpenseNet", 15, "Interest expense-net")
     assert "ebit" not in calculate_metrics(filing(pretax + reversed_sign))
     assert (
         calculate_metrics(
@@ -373,9 +377,6 @@ def test_interest_income_reconciles_to_earnings_or_financing_note():
 
 
 def test_interest_note_matches_the_income_statement_and_reconciles():
-    def row(tag, amount, label=""):
-        return f'<tr><td>{label}</td><td><ix:nonFraction name="g:{tag}" contextRef="year" unitRef="money">{amount}</ix:nonFraction></td></tr>'.encode()
-
     total = row("OtherNonoperatingIncomeExpense", 12, "Other income, net")
     face = (
         row("InterestExpense", 20, "Interest expense")
@@ -390,14 +391,7 @@ def test_interest_note_matches_the_income_statement_and_reconciles():
     )
 
     def review(rows):
-        return calculate_metrics(
-            read_filing(
-                COVER.replace(
-                    b"</html>",
-                    b"<table>" + face + b"</table><table>" + rows + b"</table></html>",
-                )
-            )
-        )
+        return calculate_metrics(read_filing(statement(face, rows)))
 
     assert review(note)["ebit"] == 92
     for changed in (
@@ -411,9 +405,6 @@ def test_interest_note_matches_the_income_statement_and_reconciles():
 
 
 def test_interest_inside_operating_expenses_does_not_proxy_for_net_interest():
-    def row(tag, amount):
-        return f'<tr><td><ix:nonFraction name="g:{tag}" contextRef="year" unitRef="money">{amount}</ix:nonFraction></td></tr>'.encode()
-
     revenue = row("OtherIncome", 40) + row("Revenues", 200)
     expense = row("InterestExpense", 25)
     total = row("CostsAndExpenses", 100)
@@ -421,9 +412,7 @@ def test_interest_inside_operating_expenses_does_not_proxy_for_net_interest():
 
     def filing(rows):
         return read_filing(
-            COVER.replace(
-                b"</html>", b"<table>" + rows + tax + b"</table></html>"
-            ).replace(
+            statement(rows + tax).replace(
                 b"g:RevenueFromContractWithCustomerExcludingAssessedTax", b"g:Unrelated"
             )
         )
@@ -548,16 +537,18 @@ def test_amortization_components_explain_mixed_total():
 
 
 def test_mixed_investment_row_prevents_gross_interest_addback():
-    doc = COVER.replace(
-        b"</html>",
-        b"""
-    <table>
-    <tr><td>Operating income</td><td><ix:nonFraction name="g:OperatingIncomeLoss" contextRef="year" unitRef="money">80</ix:nonFraction></td></tr>
-    <tr><td>Interest expense</td><td><ix:nonFraction name="g:InterestExpense" contextRef="year" unitRef="money">5</ix:nonFraction></td></tr>
-    <tr><td>Investment income (expense) and other</td><td><ix:nonFraction name="g:OtherNonoperatingIncomeExpense" contextRef="year" unitRef="money">9</ix:nonFraction></td></tr>
-    <tr><td>Income before tax</td><td><ix:nonFraction name="g:IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest" contextRef="year" unitRef="money">84</ix:nonFraction></td></tr>
-    <tr><td>Depreciation and amortization</td><td><ix:nonFraction name="g:DepreciationAndAmortization" contextRef="year" unitRef="money">10</ix:nonFraction></td></tr>
-    </table></html>""",
+    doc = statement(
+        row("OperatingIncomeLoss", 80, "Operating income")
+        + row("InterestExpense", 5, "Interest expense")
+        + row(
+            "OtherNonoperatingIncomeExpense", 9, "Investment income (expense) and other"
+        )
+        + row(
+            "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+            84,
+            "Income before tax",
+        )
+        + row("DepreciationAndAmortization", 10, "Depreciation and amortization")
     )
     result = calculate_metrics(read_filing(doc))
     assert "ebit" not in result and result["ebitda"] == 90
@@ -569,21 +560,17 @@ def test_mixed_investment_row_prevents_gross_interest_addback():
 
 
 def test_operating_interest_is_already_in_bank_revenue():
-    body = b"""
-    <table><tr><td>Net interest income</td>
-    <td><ix:nonFraction name="g:InterestIncomeExpenseNet" contextRef="year" unitRef="money">46</ix:nonFraction></td></tr>
-    <tr><td>Noninterest income</td><td><ix:nonFraction name="g:NoninterestIncome" contextRef="year" unitRef="money">25</ix:nonFraction></td></tr>
-    <tr><td>Income tax</td><td><ix:nonFraction name="g:IncomeTaxExpenseBenefit" contextRef="year" unitRef="money">2</ix:nonFraction></td></tr>
-    <tr><td>Net income</td><td><ix:nonFraction name="g:NetIncomeLoss" contextRef="year" unitRef="money">7</ix:nonFraction></td></tr>
-    </table>"""
-    doc = COVER.replace(
-        b"RevenueFromContractWithCustomerExcludingAssessedTax", b"Other"
-    ).replace(b"</html>", body + b"</html>")
+    doc = statement(
+        row("InterestIncomeExpenseNet", 46, "Net interest income")
+        + row("NoninterestIncome", 25, "Noninterest income")
+        + row("IncomeTaxExpenseBenefit", 2, "Income tax")
+        + row("NetIncomeLoss", 7, "Net income")
+    ).replace(b"RevenueFromContractWithCustomerExcludingAssessedTax", b"Other")
     f = read_filing(doc)
     m = calculate_metrics(dict(f.facts, pretax_income=9))
     assert m["revenue"] == 71 and m["net_margin"] == Decimal(7) / 71
     assert "ebit" not in m
-    total = b'<tr><td>Total net revenue</td><td><ix:nonFraction name="g:RevenuesNetOfInterestExpense" contextRef="year" unitRef="money">71</ix:nonFraction></td></tr>'
+    total = row("RevenuesNetOfInterestExpense", 71, "Total net revenue")
     reported = doc.replace(b"</table>", total + b"</table>")
     assert read_filing(reported).facts["revenue"] == 71
     with pytest.raises(ValueError, match="revenue"):
@@ -605,17 +592,11 @@ def test_interest_income_in_other_income_offsets_expense_only_once():
 
 
 def test_gross_broker_revenues_reconcile_to_net_before_calculation():
-    doc = COVER.replace(
-        b"RevenueFromContractWithCustomerExcludingAssessedTax", b"Other"
-    ).replace(
-        b"</html>",
-        b"""
-    <table>
-    <tr><td>Total revenues</td><td><ix:nonFraction name="g:Revenues" contextRef="year" unitRef="money">127</ix:nonFraction></td></tr>
-    <tr><td>Interest expense</td><td><ix:nonFraction name="g:InterestExpenseOperating" contextRef="year" unitRef="money">12</ix:nonFraction></td></tr>
-    <tr><td>Net revenues</td><td><ix:nonFraction name="g:RevenuesNetOfInterestExpense" contextRef="year" unitRef="money">115</ix:nonFraction></td></tr>
-    </table></html>""",
-    )
+    doc = statement(
+        row("Revenues", 127, "Total revenues")
+        + row("InterestExpenseOperating", 12, "Interest expense")
+        + row("RevenuesNetOfInterestExpense", 115, "Net revenues")
+    ).replace(b"RevenueFromContractWithCustomerExcludingAssessedTax", b"Other")
     assert read_filing(doc).facts["revenue"] == 115
     assert (
         read_filing(doc.replace(b"InterestExpenseOperating", b"InterestExpense")).facts[

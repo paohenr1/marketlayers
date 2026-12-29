@@ -12,7 +12,11 @@ def _tax(facts):
     tax = facts.get("income_tax")
     if tax is None:
         return None
-    base = facts.get("pretax_before_affiliates", pretax_income(facts))
+    base = (
+        facts["pretax_before_affiliates"]
+        if "pretax_before_affiliates" in facts
+        else pretax_income(facts)
+    )
     if base and 0 <= tax <= base:
         return Decimal(tax) / base
     return None
