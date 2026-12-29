@@ -445,3 +445,46 @@ def test_segment_da_total_needs_explicit_scope():
         assert "depreciation_and_amortization" not in calculate_metrics(
             read_filing(change)
         )
+
+
+def test_amortization_components_explain_mixed_total():
+    rows = b""
+    doc = COVER
+    for ref, member, amount in [
+        (b"sw", b"ComputerSoftwareIntangibleAssetMember", 4),
+        (b"other", b"OtherIntangibleAssetsMember", 7),
+    ]:
+        context = b"""
+        <x:context id="%s"><x:entity><x:identifier scheme="http://www.sec.gov/CIK">0000000123</x:identifier>
+        <x:segment><d:explicitMember xmlns:d="http://xbrl.org/2006/xbrldi" dimension="g:FiniteLivedIntangibleAssetsByMajorClassAxis">g:%s</d:explicitMember></x:segment></x:entity>
+        <x:period><x:startDate>2023-01-01</x:startDate><x:endDate>2023-12-31</x:endDate></x:period></x:context>""" % (
+            ref,
+            member,
+        )
+        doc = doc.replace(b"</html>", context + b"</html>")
+        rows += (
+            b'<tr><td>Amortization</td><td><ix:nonFraction name="g:AmortizationOfIntangibleAssets" contextRef="%s" unitRef="money">%d</ix:nonFraction></td></tr>'
+            % (ref, amount)
+        )
+    doc = doc.replace(
+        b"</html>",
+        b"""<table><tr><td>Depreciation</td><td><ix:nonFraction name="g:Depreciation" contextRef="year" unitRef="money">12</ix:nonFraction></td></tr>"""
+        + rows
+        + b"""
+    <tr><td>Total - Depreciation, amortization and impairment</td><td><ix:nonFraction name="g:DepreciationDepletionAndAmortization" contextRef="year" unitRef="money">23</ix:nonFraction></td></tr></table></html>""",
+    )
+    result = calculate_metrics(read_filing(doc))
+    assert result["depreciation_and_amortization"] == 23
+    assert "depreciation_and_amortization" not in result.estimates
+    for changed in (
+        doc.replace(b">23<", b">24<"),
+        doc.replace(
+            b"OtherIntangibleAssetsMember", b"ComputerSoftwareIntangibleAssetMember"
+        ),
+        doc.replace(b'contextRef="sw"', b'contextRef="closing"'),
+    ):
+        estimate = calculate_metrics(read_filing(changed))
+        assert estimate["depreciation_and_amortization"] == 12
+        assert (
+            estimate.estimates["depreciation_and_amortization"] == "depreciation only"
+        )

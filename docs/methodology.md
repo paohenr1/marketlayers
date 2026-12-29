@@ -307,6 +307,11 @@ one displayed unit of rounding when the rows share a reporting precision
 and the lease amount exceeds that unit. The calculation excludes depletion
 and accretion even if the issuer includes them in its own EBITDA.
 
+If a table combines D&A with impairment, accept the amortization of software
+and other identified intangible assets when those two amounts and
+depreciation fully explain the total. Otherwise keep the depreciation-only
+estimate when available.
+
 A broader investment income total cannot stand in for interest income.
 
 ## Calculation choices

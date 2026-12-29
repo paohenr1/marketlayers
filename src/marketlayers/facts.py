@@ -303,6 +303,16 @@ def _parse(document, annual_report=None):
                         and label in ("ProductMember", "ServiceMember")
                     )
                     or (
+                        axis == "FiniteLivedIntangibleAssetsByMajorClassAxis"
+                        and _GAAP.fullmatch(ns)
+                        and ns == domain
+                        and label
+                        in (
+                            "ComputerSoftwareIntangibleAssetMember",
+                            "OtherIntangibleAssetsMember",
+                        )
+                    )
+                    or (
                         axis == "ComponentOfOtherNonoperatingIncomeExpenseAxis"
                         and ns.startswith(("https://", "http://"))
                         and domain
@@ -837,6 +847,33 @@ def _separate_lease_depreciation(fact):
     return _reconciles(
         amounts, total, places, amounts["FinanceLeaseRightOfUseAssetAmortization"]
     )
+
+
+def _split_amortization(total, contexts, members, usd):
+    table = next(total.iterancestors("{*}table"), None)
+    if table is None:
+        return None
+    parts = {}
+    for item in table.iter(_IX + "nonFraction"):
+        ref = item.get("contextRef")
+        if item.get("unitRef") not in usd:
+            continue
+        ns, tag = _name(item, item.get("name", ""))
+        if not _GAAP.fullmatch(ns):
+            continue
+        if ref in members and tag == "AmortizationOfIntangibleAssets":
+            key = members[ref]
+        elif contexts.get(ref) is _DURATION and tag == "Depreciation":
+            key = "depreciation"
+        else:
+            continue
+        amount = _amount(item, key)
+        if amount < 0 or key in parts:
+            return None
+        parts[key] = amount
+    if len(parts) == 3 and sum(parts.values()) == _amount(total, "da"):
+        return sum(parts.values()) - parts["depreciation"]
+    return None
 
 
 def _da_source(fact, concept, contexts, usd):
@@ -1405,17 +1442,18 @@ def _values(
     values = {}
     share_rows = {}
     class_items = []
-    sales_members, interest_members = {}, {}
+    sales_members, interest_members, amortization_members = {}, {}, {}
+    groups = {
+        "ProductOrServiceAxis": sales_members,
+        "ComponentOfOtherNonoperatingIncomeExpenseAxis": interest_members,
+        "FiniteLivedIntangibleAssetsByMajorClassAxis": amortization_members,
+    }
     for ref, scope in other_members.items():
         if scope[:3] == (cik, start, end):
-            group = (
-                sales_members
-                if scope[3] == "ProductOrServiceAxis"
-                else interest_members
-            )
-            group[ref] = scope[4]
+            groups[scope[3]][ref] = scope[4]
     sales_tables = {}
     da_tables = {}
+    amortizations = set()
     cumulative = {
         ref: first
         for ref, (issuer, first, last) in periods.items()
@@ -1649,6 +1687,13 @@ def _values(
         ):
             continue
         if field == "da":
+            if (
+                amortization_members
+                and _row_words(fact) == "total depreciation amortization and impairment"
+            ):
+                amount = _split_amortization(fact, contexts, amortization_members, usd)
+                if amount is not None:
+                    amortizations.add(amount)
             field = _da_source(fact, concept, contexts, usd)
         if not field:
             continue
@@ -1684,6 +1729,8 @@ def _values(
         precision[field] = places, concept
         values[field] = value
 
+    if len(amortizations) == 1:
+        values.setdefault("intangible_amortization", amortizations.pop())
     amortization = values.pop("combined_amortization", None)
     if amortization is not None and any(len(rows) == 3 for rows in da_tables.values()):
         combined = values["depreciation"] + amortization
