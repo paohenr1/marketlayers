@@ -70,7 +70,9 @@ amounts in the requested fields.
 
 The readers accept plain numbers and dot-decimal formats from the 2015,
 2020 and 2022 Inline XBRL registries. An explicit fixed-zero tag must also
-display a zero, a dash or a supported word for zero. For repeated amounts
+display a zero, a dash or a supported word for zero. For the SEC
+[`numwordsen` transformation](https://www.sec.gov/files/info/edgar/specifications/edgarfm-vol2-v58.pdf#page=194),
+the reader accepts only "no" and "none" as zero. For repeated amounts
 with different precision, the more precise figure must round to the other.
 
 In joint filings, the cover identifies the primary registrant. The reader
@@ -321,15 +323,32 @@ divided by positive diluted EPS. Estimate zero dividends only when complete cash
 flow and equity statements show no indication of dividends. A payout can exceed
 100%. The ratio is unavailable for zero or negative earnings.
 
-### 7. Growth and trailing twelve months
+## Growth and trailing twelve months
+
+`current, prior = read_comparatives(document)` reads matching periods
+from one filing. Pass `quarter=True` for directly reported quarters.
+The dates at both ends must be 364 to 371 days apart. Both periods use the
+same listed class from the current cover for class-specific EPS.
+
+Call `growth(current, prior)` for year-over-year changes in revenue, gross
+profit, operating income, parent income, basic and diluted EPS, EBIT, EBITDA,
+operating cash flow and free cash flow. Keys end in `_growth`. The result
+flags changes based on estimates in `.estimates`.
 
 For earnings and cash flow growth, divide the change by the absolute prior
 amount. A loss narrowing from $100 million to $50 million gives **+50%** growth.
 A zero base makes growth unavailable. Compound annual growth requires positive
 starting and ending values.
 
-For trailing twelve months, use the annual figure at fiscal year-end. Otherwise
-use the compatible inputs already available. Sum four consecutive quarters or
-add current year-to-date results to the last full year and subtract the prior
-year's corresponding year-to-date results. Calculate margins from the totals
-and use the latest balance sheet for period-end amounts.
+Use `compound_growth(current, previous, years)` with a positive whole year count.
+
+Use `trailing_year(annual)` at fiscal year-end. For interim periods, pass
+four consecutive quarters in chronological order or use
+`trailing_year(prior, annual, current)` with matching year-to-date periods.
+The latter adds current results to the intervening full year and subtracts
+the prior comparison. Supply periods on the same accounting basis.
+
+Both `standalone_quarter` and `trailing_year` return a `Period`. Pass
+`period.facts` to `calculate_metrics` to calculate margins from totals.
+Trailing calculations keep the latest closing balances and sum only additive
+facts available across all inputs. They never sum EPS or average shares.

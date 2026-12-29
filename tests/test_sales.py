@@ -2,7 +2,13 @@ from decimal import Decimal
 
 import pytest
 
-from marketlayers import gross_margin, read_facts, read_filing, read_sales
+from marketlayers import (
+    gross_margin,
+    read_comparatives,
+    read_facts,
+    read_filing,
+    read_sales,
+)
 
 FILING = b"""
 <html xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"
@@ -299,6 +305,17 @@ def test_eps_follows_the_only_listed_class():
     )
     doc = COVER.replace(b"</html>", extra + b"</html>")
     assert read_filing(doc).facts["basic_eps"] == Decimal("2.31")
+    previous = context.replace(b'"year"', b'"previous"').replace(b"2023-", b"2022-")
+    shares = previous.replace(b'"previous"', b'"priorclass"').replace(
+        b"</x:entity>", member + b"</x:entity>"
+    )
+    prior_eps = b'<ix:nonFraction name="g:EarningsPerShareBasic" unitRef="per" contextRef="priorclass">2.10</ix:nonFraction>'
+    both = doc.replace(b"</html>", previous + shares + prior_eps + b"</html>")
+    assert read_comparatives(both)[1].facts["basic_eps"] == Decimal("2.10")
+    assert (
+        "basic_eps"
+        not in read_comparatives(both.replace(b"Class B", b"Class A"))[1].facts
+    )
     assert (
         read_filing(doc.replace(b"Class B", b"Class C")).facts
         == read_filing(COVER).facts

@@ -118,6 +118,10 @@ def _amount(fact, field):
     if "format" in fact.attrib:
         namespace, transform = _name(fact, fact.get("format"))
         if (
+            (namespace, transform)
+            == ("http://www.sec.gov/inlineXBRL/transformation/2015-08-31", "numwordsen")
+            and text.lower() in ("no", "none")
+        ) or (
             namespace in _TRANSFORMS
             and transform == "fixed-zero"
             and text.lower() in ("no", "none", "-", "\u2013", "\u2014", "0")
@@ -297,7 +301,38 @@ def read_filing(
     document: bytes, *, annual_report: bytes | None = None, quarter: bool = False
 ) -> Filing:
     """Read the cover period or the directly reported quarter ending on the same date."""
-    root, contexts, locations, classes = _parse(document, annual_report)
+    parsed = _parse(document, annual_report)
+    return _reported(parsed, _cover(parsed[0], parsed[1], quarter), quarter)
+
+
+def _year_apart(later, earlier):
+    return 364 <= (date.fromisoformat(later) - date.fromisoformat(earlier)).days <= 371
+
+
+def read_comparatives(
+    document: bytes, *, annual_report: bytes | None = None, quarter: bool = False
+) -> tuple[Filing, Filing]:
+    """Read the current and preceding year's matching period from one filing."""
+    parsed = _parse(document, annual_report)
+    root, contexts, _, _ = parsed
+    current = _cover(root, contexts, quarter)
+    cik, first, last = current
+    prior = {
+        (issuer, start, end)
+        for issuer, start, end in contexts.values()
+        if issuer == cik
+        and start
+        and _year_apart(last, end)
+        and _year_apart(first, start)
+    }
+    if len(prior) != 1:
+        raise ValueError("Expected a unique prior-year comparative period")
+    return _reported(parsed, current, quarter), _reported(
+        parsed, prior.pop(), quarter, last
+    )
+
+
+def _cover(root, contexts, quarter):
     joint = set()
     cover = set()
     selected = None
@@ -379,7 +414,11 @@ def read_filing(
         if len(starts) != 1:
             raise ValueError("No unique reported quarter ending on the filing date")
         selected = cik, starts.pop(), end
-    facts = _values(root, contexts, locations, classes, *selected, _DURATION, _INSTANT)
+    return selected
+
+
+def _reported(parsed, selected, quarter, cover_end=None):
+    facts = _values(*parsed, *selected, _DURATION, _INSTANT, cover_end)
     if quarter and facts.keys().isdisjoint(
         {
             "revenue",
@@ -737,7 +776,18 @@ def _unit(unit):
     return None
 
 
-def _values(root, periods, locations, classes, cik, start, end, duration, instant):
+def _values(
+    root,
+    periods,
+    locations,
+    classes,
+    cik,
+    start,
+    end,
+    duration,
+    instant,
+    cover_end=None,
+):
     contexts = {
         key: instant if first is None else duration
         for key, (issuer, first, last) in periods.items()
@@ -752,7 +802,7 @@ def _values(root, periods, locations, classes, cik, start, end, duration, instan
                 else:
                     contexts[key] = {"FinanceLeaseLiability": label}
     if classes and duration is _DURATION:
-        listed = _listed_class(root, periods, classes, cik, end)
+        listed = _listed_class(root, periods, classes, cik, cover_end or end)
         contexts.update(
             {
                 ref: _PER_SHARE
