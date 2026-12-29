@@ -60,7 +60,16 @@ def fake_sec(monkeypatch):
 def test_history_downloads_once_and_refreshes_only_the_index(tmp_path, monkeypatch):
     calls, _ = fake_sec(monkeypatch)
     company = Company("abc", cache_dir=tmp_path)
+    assert not calls and not list(tmp_path.iterdir())
     assert company.cik == "0000000123"
+    assert len(calls) == 1
+    assert company.gross_margin() is not None
+    assert [url.split("/")[-1] for url in calls[1:]] == [
+        "CIK0000000123.json",
+        "year.htm",
+    ]
+    assert company.free_cash_flow() is None
+    assert len(calls) == 3
     assert [y.end for y in company.annual()] == ["2023-12-31"]
     assert [q.facts["operating_cash_flow"] for q in company.quarterly()] == [35, 20]
     assert (
@@ -73,7 +82,7 @@ def test_history_downloads_once_and_refreshes_only_the_index(tmp_path, monkeypat
     assert not calls
     for file in tmp_path.rglob("*.gz"):
         os.utime(file, (file.stat().st_mtime - 3700,) * 2)
-    Company("ABC", cache_dir=tmp_path)
+    Company("ABC", cache_dir=tmp_path).quarterly()
     assert len(calls) == 2 and all("/submissions/" in u for u in calls)
     calls.clear()
     older = Company("ABC", years=2, cache_dir=tmp_path)
@@ -86,6 +95,7 @@ def test_history_downloads_once_and_refreshes_only_the_index(tmp_path, monkeypat
 
 def test_bad_filing_cannot_poison_cache(tmp_path, monkeypatch):
     _, documents = fake_sec(monkeypatch)
+    company = Company("ABC", cache_dir=tmp_path)
     correct = documents["year.htm"]
     for bad in (
         correct.replace(b"0000000123", b"0000000999"),
@@ -93,11 +103,9 @@ def test_bad_filing_cannot_poison_cache(tmp_path, monkeypatch):
     ):
         documents["year.htm"] = bad
         with pytest.raises(ValueError, match="match"):
-            Company("ABC", cache_dir=tmp_path)
+            company.annual()
     documents["year.htm"] = correct
-    assert (
-        Company("ABC", cache_dir=tmp_path).annual()[0].facts["revenue"] == 1_000_000_000
-    )
+    assert company.annual()[0].facts["revenue"] == 1_000_000_000
 
 
 def test_invalid_input_makes_no_filing_requests(tmp_path, monkeypatch):
@@ -109,11 +117,11 @@ def test_invalid_input_makes_no_filing_requests(tmp_path, monkeypatch):
             Company(ticker, cache_dir=tmp_path)
     assert not calls
     with pytest.raises(ValueError, match="ticker"):
-        Company("UNKNOWN", cache_dir=tmp_path)
+        Company("UNKNOWN", cache_dir=tmp_path).annual()
     assert len(calls) == 1
     monkeypatch.delenv("SEC_CONTACT_EMAIL")
     with pytest.raises(ValueError, match="SEC_CONTACT_EMAIL"):
-        Company("ABC", cache_dir=tmp_path)
+        Company("ABC", cache_dir=tmp_path).annual()
     assert len(calls) == 1
 
 
@@ -125,7 +133,13 @@ def test_cache_expires_unused_year_and_repairs_damaged_filing(tmp_path, monkeypa
         b'<ix:nonFraction name="g:NetCashProvidedByUsedInOperatingActivities"',
         b'<ix:nonFraction name="g:PaymentsToAcquirePropertyPlantAndEquipment" contextRef="year" unitRef="money">30</ix:nonFraction><ix:nonFraction name="g:NetCashProvidedByUsedInOperatingActivities"',
     )
-    assert Company("ABC", years=2, cache_dir=tmp_path).free_cash_flow() == 70
+    company = Company("ABC", years=2, cache_dir=tmp_path)
+    assert company.free_cash_flow() == 70
+    assert len(calls) == 3
+    assert company.gross_margin() is not None
+    assert len(calls) == 3
+    assert len(company.annual()) == 2
+    assert len(calls) == 5
     cached = {gzip.decompress(f.read_bytes()): f for f in tmp_path.rglob("*.gz")}
     old = cached[docs["old.htm"]]
     os.utime(old, (1_600_000_000,) * 2)
@@ -134,3 +148,45 @@ def test_cache_expires_unused_year_and_repairs_damaged_filing(tmp_path, monkeypa
     assert Company("ABC", cache_dir=tmp_path).free_cash_flow() == 70
     assert not old.exists()
     assert len(calls) == 1 and calls[0].endswith("/year.htm")
+
+
+def test_growth_fetches_only_annual_endpoints(tmp_path, monkeypatch):
+    from decimal import Decimal
+
+    calls, docs = fake_sec(monkeypatch)
+    older = docs["CIK0000000123-submissions-001.json"]
+    for field, value in zip(
+        older, ["10-K", "2021-12-31", "0000000123-22-000001", "first.htm"], strict=True
+    ):
+        older[field].append(value)
+    docs["first.htm"] = filing("2023-12-31", 640, 60).replace(b"2023-", b"2021-")
+    company = Company("ABC", cache_dir=tmp_path)
+    assert company.revenue_cagr(years=2) == Decimal("0.25")
+    assert sorted(url.split("/")[-1] for url in calls if url.endswith(".htm")) == [
+        "first.htm",
+        "year.htm",
+    ]
+    assert company.revenue_cagr(years=3) is None
+    local = Company([docs["first.htm"], docs["year.htm"]])
+    assert local.revenue_cagr(2) == Decimal("0.25")
+    assert local.revenue_cagr(1) is None
+    with pytest.raises(ValueError, match="years"):
+        company.revenue_cagr(0)
+    assert len(company.annual()) == 1
+
+
+def test_growth_needs_matching_endpoints_not_intervening_annual_filings(
+    tmp_path, monkeypatch
+):
+    from decimal import Decimal
+
+    calls, docs = fake_sec(monkeypatch)
+    older = docs["CIK0000000123-submissions-001.json"]
+    older["reportDate"][1] = "2021-12-31"
+    docs["old.htm"] = filing("2023-12-31", 640, 60).replace(b"2023-", b"2021-")
+    company = Company("ABC", cache_dir=tmp_path)
+    assert company.revenue_cagr(years=2) == Decimal("0.25")
+    assert sorted(url.split("/")[-1] for url in calls if url.endswith(".htm")) == [
+        "old.htm",
+        "year.htm",
+    ]

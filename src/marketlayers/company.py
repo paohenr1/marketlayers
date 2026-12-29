@@ -1,6 +1,7 @@
 from collections.abc import Iterable
 from datetime import date, timedelta
 from decimal import Decimal
+from functools import cached_property
 from pathlib import Path
 from typing import NamedTuple
 
@@ -18,9 +19,9 @@ from .facts import (
     _values,
     _year_apart,
 )
-from .quarters import _ADDITIVE, standalone_quarter, trailing_year
+from .quarters import _ADDITIVE, compound_growth, standalone_quarter, trailing_year
 from .ratios import calculate_metrics
-from .sec import reports
+from .sec import Filings
 
 _BASIS = {
     tag: field
@@ -182,6 +183,19 @@ def _quarters(rows, years, revised):
         previous = current
 
 
+def _ordered(history):
+    rows = {}
+    cik = None
+    for row in history:
+        current = row.filing
+        if rows and current.cik != cik:
+            raise ValueError("Expected filings from one issuer")
+        cik = current.cik
+        if rows.setdefault(current.end, row) != row:
+            raise ValueError(f"Conflicting filings ending {current.end}")
+    return tuple(rows[end] for end in sorted(rows))
+
+
 class Company:
     """Read one issuer's SEC ticker history or local filings."""
 
@@ -192,36 +206,60 @@ class Company:
         years: int = 1,
         cache_dir: str | Path | None = None,
     ):
+        if type(years) is not int or years < 1:
+            raise ValueError("years must be a positive integer")
+        self._years = years
+        self._source = None
         if isinstance(filings, str):
-            history = reports(filings, years, cache_dir, _read)
-        else:
-            if isinstance(filings, bytes):
-                raise TypeError("Pass an iterable of filing documents")
-            if years != 1 or cache_dir is not None:
-                raise ValueError("years and cache_dir apply only to ticker lookups")
-            history = map(_read, filings)
-        rows = {}
-        for row in history:
-            current = row.filing
-            if rows and current.cik != self.cik:
-                raise ValueError("Expected filings from one issuer")
-            self.cik = current.cik
-            if rows.setdefault(current.end, row) != row:
-                raise ValueError(f"Conflicting filings ending {current.end}")
-        if not rows:
+            self._source = Filings(filings, cache_dir, _read)
+            return
+        if isinstance(filings, bytes):
+            raise TypeError("Pass an iterable of filing documents")
+        if years != 1 or cache_dir is not None:
+            raise ValueError("years and cache_dir apply only to ticker lookups")
+        self._local = _ordered(map(_read, filings))
+        if not self._local:
             raise ValueError("Expected at least one filing")
 
-        ordered = [rows[end] for end in sorted(rows)]
+    @property
+    def cik(self) -> str:
+        return self._source.cik if self._source else self._local[0].filing.cik
+
+    @cached_property
+    def _history(self):
+        if not self._source:
+            return self._local
+        return _ordered(self._source.reports(self._years))
+
+    def _annual_filings(self, years, *, endpoints=False):
+        rows = (
+            _ordered(self._source.reports(years, annual_only=True, endpoints=endpoints))
+            if self._source
+            else self._local
+        )
+        return tuple(r.filing for r in rows if 364 <= _days(r.filing) <= 371)
+
+    def annual(self) -> tuple[Period, ...]:
+        """Fiscal years, oldest first."""
+        return tuple(trailing_year(f) for f in self._annual_filings(self._years))
+
+    def quarterly(self) -> tuple[Period, ...]:
+        """Standalone quarters, including available fourth quarters."""
+        rows = self._history
+        revised = {r.prior[:3]: r.prior for r in rows if r.prior}
+        return tuple(_quarters(rows, self.annual(), revised))
+
+    def trailing(self) -> tuple[Period, ...]:
+        """Full years ending at each supported reporting date."""
+        ordered = self._history
         revised = {r.prior[:3]: r.prior for r in ordered if r.prior}
         filed = {r.filing.end: r.filing for r in ordered}
-        self._annual = []
-        self._trailing = []
+        trailing = []
         for current, prior, _, _, opening in ordered:
             days = _days(current)
             if 364 <= days <= 371:
                 annual = trailing_year(current)
-                self._annual.append(annual)
-                self._trailing.append(annual)
+                trailing.append(annual)
             else:
                 end = _opening(current)
                 original = filed.get(end)
@@ -246,25 +284,41 @@ class Company:
                         filed.get(prior.end),
                     )
                     if year and prior.start == year.start:
-                        self._trailing.append(trailing_year(prior, year, current))
-        self._quarters = tuple(_quarters(ordered, self._annual, revised))
+                        trailing.append(trailing_year(prior, year, current))
+        return tuple(trailing)
 
-    def annual(self) -> tuple[Period, ...]:
-        """Fiscal years, oldest first."""
-        return tuple(self._annual)
-
-    def quarterly(self) -> tuple[Period, ...]:
-        """Standalone quarters, including available fourth quarters."""
-        return self._quarters
-
-    def trailing(self) -> tuple[Period, ...]:
-        """Full years ending at each supported reporting date."""
-        return tuple(self._trailing)
+    @cached_property
+    def _latest_metrics(self):
+        latest = self._annual_filings(1)
+        return calculate_metrics(trailing_year(latest[-1])) if latest else {}
 
     def free_cash_flow(self) -> Decimal | None:
         """Free cash flow for the latest fiscal year, if available."""
-        return (
-            calculate_metrics(self._annual[-1]).get("free_cash_flow")
-            if self._annual
-            else None
-        )
+        return self._latest_metrics.get("free_cash_flow")
+
+    def gross_margin(self) -> Decimal | None:
+        """Gross margin for the latest fiscal year, as a fraction."""
+        return self._latest_metrics.get("gross_margin")
+
+    def revenue_cagr(self, years: int) -> Decimal | None:
+        """Annualized growth between the two reported fiscal-year revenues."""
+        if type(years) is not int or years < 1:
+            raise ValueError("years must be a positive integer")
+        annual = self._annual_filings(years + 1, endpoints=True)
+        if len(annual) < 2:
+            return None
+        last = annual[-1]
+        end_date = date.fromisoformat(last.end)
+        candidates = [
+            f
+            for f in annual[:-1]
+            if 364 * years <= (end_date - date.fromisoformat(f.end)).days <= 371 * years
+        ]
+        if len(candidates) != 1:
+            return None
+        first = candidates[0]
+        start = first.facts.get("revenue")
+        end = last.facts.get("revenue")
+        if start is None or end is None or start <= 0 or end <= 0:
+            return None
+        return compound_growth(end, start, years)
