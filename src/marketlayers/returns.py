@@ -3,9 +3,9 @@ from datetime import date, timedelta
 from decimal import Decimal
 from statistics import median
 
-from .earnings import Metrics, pretax_income
+from .debt import debt_metrics
+from .earnings import Metrics, income_metrics, pretax_income
 from .facts import Filing, Period
-from .ratios import calculate_metrics
 
 
 def _tax(facts):
@@ -38,10 +38,14 @@ def returns(
             "Expected the same issuer and the immediately preceding balance sheet"
         )
     prior = opening.facts if opening else {}
+    return _return_metrics(current, prior, debt_metrics(prior), history)
+
+
+def _return_metrics(current, prior, begin, history=()):
     facts = current.facts
     result = Metrics()
-    end = calculate_metrics(facts)
-    parent = facts.get("parent_net_income", end.get("parent_net_income"))
+    derived = income_metrics(facts)
+    parent = facts.get("parent_net_income", derived.get("parent_net_income"))
     group = facts.get("consolidated_net_income")
     if group is None and parent is not None and "noncontrolling_income" in facts:
         group = parent + facts["noncontrolling_income"]
@@ -59,14 +63,16 @@ def returns(
                 result["return_on_equity"] = 2 * Decimal(earnings) / equity
             break
 
-    operating = facts.get("operating_income", end.get("operating_income"))
-    if operating is None or "total_debt" not in end:
+    operating = facts.get("operating_income", derived.get("operating_income"))
+    if operating is None:
+        return result
+    end = debt_metrics(facts)
+    if "total_debt" not in end:
         return result
     tax = _tax_rate(current, history)
     if tax is None:
         return result
     rate, source = tax
-    begin = calculate_metrics(prior)
     for key in ("consolidated_equity", "parent_equity"):
         if key in prior and key in facts and "total_debt" in begin:
             debt = (

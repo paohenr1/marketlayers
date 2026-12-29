@@ -24,7 +24,7 @@ from .facts import (
 )
 from .quarters import _ADDITIVE, compound_growth, standalone_quarter, trailing_year
 from .ratios import calculate_metrics
-from .returns import returns
+from .returns import _return_metrics, returns
 from .sec import Filings
 
 _EQUITY = {"parent_equity", "consolidated_equity"}
@@ -304,13 +304,16 @@ class Company:
         return calculate_metrics(self._latest.filing) if self._latest else {}
 
     @cached_property
+    def _opening_debt(self):
+        return debt_metrics(self._latest.opening)
+
+    @cached_property
     def _annual_returns(self):
         if not self._latest:
             return {}
-        current = self._latest.filing
-        day = _opening(current)
-        opening = Filing(current.cik, day, day, self._latest.opening)
-        return returns(current, opening)
+        return _return_metrics(
+            self._latest.filing, self._latest.opening, self._opening_debt
+        )
 
     @cached_property
     def _prior_returns(self):
@@ -356,8 +359,7 @@ class Company:
         key = "return_on_invested_capital"
         result = self._annual_returns.get(key)
         if result is not None and (
-            self._missing_equity()
-            or "total_debt" not in debt_metrics(self._latest.opening)
+            self._missing_equity() or "total_debt" not in self._opening_debt
         ):
             return self._prior_returns.get(key, result)
         return result

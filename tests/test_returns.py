@@ -46,6 +46,11 @@ def test_average_returns_match_ownership_and_period():
     assert values["return_on_equity"] == Decimal("0.2")
     assert values["return_on_invested_capital"] == Decimal(32) / 160
     assert set(values.estimates) == {"return_on_invested_capital"}
+    restricted = dict(
+        OPEN.facts, cash_including_restricted=13, restricted_cash=3, closing_price=0
+    )
+    del restricted["cash_and_equivalents"]
+    assert returns(CURRENT, OPEN._replace(facts=restricted)) == values
     for prior in (OPEN._replace(cik="456"), OPEN._replace(end="2024-12-30")):
         with pytest.raises(ValueError):
             returns(CURRENT, prior)

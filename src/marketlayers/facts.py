@@ -441,7 +441,11 @@ def _parse(document, annual_report=None):
                 period.findtext(_X + "endDate"),
             )
     usd = {key for key, kind in units.items() if kind == "usd"}
-    return root, contexts, locations, classes, other_members, units, usd
+    numbers = [
+        (f.get("contextRef"), f.get("name", ""), f)
+        for f in root.iter(_IX + "nonFraction")
+    ]
+    return root, contexts, locations, classes, other_members, units, usd, numbers
 
 
 class Period(NamedTuple):
@@ -1856,7 +1860,7 @@ def _no_common_distribution(anchors, periods, cik, start, end, usd):
 
 
 def _values(parsed, cik, start, end, duration, instant, cover_end=None):
-    root, periods, locations, classes, other_members, units, usd = parsed
+    root, periods, locations, classes, other_members, units, usd, numbers = parsed
     contexts = {
         key: instant if first is None else duration
         for key, (issuer, first, last) in periods.items()
@@ -1922,9 +1926,8 @@ def _values(parsed, cik, start, end, duration, instant, cover_end=None):
     }
     windows = {}
     splits = set()
-    for fact in root.iter(_IX + "nonFraction"):
-        ref = fact.get("contextRef")
-        if duration is _DURATION and fact.get("name", "").endswith(
+    for ref, name, fact in numbers:
+        if duration is _DURATION and name.endswith(
             ":StockholdersEquityNoteStockSplitConversionRatio1"
         ):
             event = periods.get(ref)
@@ -1934,7 +1937,7 @@ def _values(parsed, cik, start, end, duration, instant, cover_end=None):
                 and event[1]
                 and start <= event[1] <= event[2] <= end
                 and units.get(fact.get("unitRef")) == "pure"
-                and _GAAP.fullmatch(_name(fact, fact.get("name"))[0])
+                and _GAAP.fullmatch(_name(fact, name)[0])
                 and _NIL not in fact.attrib
             ):
                 splits.add((event, _amount(fact, "stock_split_ratio")))
@@ -1951,7 +1954,7 @@ def _values(parsed, cik, start, end, duration, instant, cover_end=None):
             class_items.append((fact, scope[1], scope[3]))
         if not concepts:
             if ref in cumulative:
-                ns, tag = _name(fact, fact.get("name", ""))
+                ns, tag = _name(fact, name)
                 field = _DURATION.get(tag, "") if _GAAP.fullmatch(ns) else ""
                 if "dividend" in field and "preferred" not in field:
                     cumulative.clear()
@@ -1961,16 +1964,16 @@ def _values(parsed, cik, start, end, duration, instant, cover_end=None):
                         fact.iterancestors("{*}table")
                     )
             if ref in sales_members and fact.get("unitRef") in usd:
-                ns, tag = _name(fact, fact.get("name", ""))
+                ns, tag = _name(fact, name)
                 table = next(fact.iterancestors("{*}table"), None)
                 if tag in _SALES and _GAAP.fullmatch(ns) and table is not None:
                     sales_tables.setdefault(table, []).append(
                         (sales_members[ref], tag, fact)
                     )
-            if fact.get("name", "").endswith("CommonStockDividendsPerShareDeclared"):
+            if name.endswith("CommonStockDividendsPerShareDeclared"):
                 declarations.append(fact)
             if ref in component_refs and units.get(fact.get("unitRef")) == "shares":
-                ns, tag = _name(fact, fact.get("name", ""))
+                ns, tag = _name(fact, name)
                 key = component_refs[ref].get(tag)
                 row = next(fact.iterancestors("{*}tr"), None)
                 if key and row is not None and _GAAP.fullmatch(ns):
@@ -1978,7 +1981,7 @@ def _values(parsed, cik, start, end, duration, instant, cover_end=None):
                         _amount(fact, key)
                     )
             continue
-        namespace, concept = _name(fact, fact.get("name", ""))
+        namespace, concept = _name(fact, name)
         if (
             concepts is _DURATION
             and concept in _OTHER_TOTALS
