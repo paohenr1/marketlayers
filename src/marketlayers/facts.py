@@ -1003,6 +1003,69 @@ def _unit(unit):
     return None
 
 
+def _common_class_count(items, units, start, basic, listed):
+    closing = {}
+    averages = {}
+    eps = {}
+    dividends = {}
+    table = None
+    for fact, first, member in items:
+        ns, tag = _name(fact, fact.get("name", ""))
+        if not _GAAP.fullmatch(ns):
+            continue
+        unit = units.get(fact.get("unitRef"))
+        if first is None and tag == "CommonStockSharesOutstanding":
+            row = next(fact.iterancestors("{*}tr"), None)
+            current = next(fact.iterancestors("{*}table"), None)
+            if (
+                row is None
+                or current is None
+                or (table is not None and current != table)
+            ):
+                return None
+            table = current
+            label = " ".join(" ".join(row.itertext()).lower().split())
+            letter = member.removeprefix("CommonClass").removesuffix("Member")
+            if not label.startswith(f"class {letter.lower()} common stock"):
+                return None
+            group = closing
+        elif first == start and tag == "WeightedAverageNumberOfSharesOutstandingBasic":
+            group = averages
+        elif first == start and tag == "EarningsPerShareBasic":
+            group = eps
+        elif first and first >= start and tag == "CommonStockDividendsPerShareDeclared":
+            group = dividends.setdefault(first, {})
+        else:
+            continue
+        shares = group is closing or group is averages
+        if unit != ("shares" if shares else "eps"):
+            return None
+        try:
+            amount = _amount(fact, "common_shares" if shares else "basic_eps")
+        except ValueError:
+            return None
+        if group.setdefault(member, amount) != amount:
+            return None
+    if (
+        listed not in closing
+        or len(closing) < 2
+        or closing.keys() != {member for _, first, member in items if first is None}
+        or any(value <= 0 for value in averages.values())
+        or closing.keys() != averages.keys()
+        or min(closing.values()) <= 0
+    ):
+        return None
+    if basic is not None:
+        if sum(averages.values()) != basic:
+            return None
+    elif not eps or not any(min(group.values()) > 0 for group in dividends.values()):
+        return None
+    for group in [eps, *dividends.values()]:
+        if group and (group.keys() != closing.keys() or len(set(group.values())) != 1):
+            return None
+    return sum(closing.values())
+
+
 def _converted_common_shares(total, classes, listed, cik, end, units):
     table = next(total.iterancestors("{*}table"), None)
     if table is None or units.get(total.get("unitRef")) != "shares":
@@ -1184,9 +1247,19 @@ def _values(
     precision = {}
     values = {}
     share_rows = {}
+    class_items = []
     for fact in root.iter(_IX + "nonFraction"):
         ref = fact.get("contextRef")
         concepts = contexts.get(ref)
+        scope = classes.get(ref)
+        if (
+            listed
+            and scope
+            and scope[0] == cik
+            and scope[2] == end
+            and scope[3].startswith("CommonClass")
+        ):
+            class_items.append((fact, scope[1], scope[3]))
         if not concepts:
             if fact.get("name", "").endswith("CommonStockDividendsPerShareDeclared"):
                 declarations.append(fact)
@@ -1469,6 +1542,16 @@ def _values(
                 values.update(issued_shares=issued, treasury_shares=treasury)
         elif not pairs and len(outstanding) == 1 and "treasury_shares" not in values:
             values["common_shares"] = outstanding.pop()
+    if (
+        class_items
+        and values.keys().isdisjoint({"common_shares", "converted_common_shares"})
+        and not {"issued_shares", "treasury_shares"} <= values.keys()
+    ):
+        count = _common_class_count(
+            class_items, units, start, values.get("basic_shares"), listed
+        )
+        if count:
+            values["pooled_common_shares"] = count
     for field in _PER_SHARE.values():
         if "listed_" + field in values:
             values.setdefault(field, values.pop("listed_" + field))

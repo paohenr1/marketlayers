@@ -40,6 +40,7 @@ _PURCHASES = {
 _BALANCES = set(_INSTANT.values()) | {
     "closing_price",
     "converted_common_shares",
+    "pooled_common_shares",
     "other_current_leases",
     "other_noncurrent_leases",
     "combined_current",

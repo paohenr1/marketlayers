@@ -292,3 +292,65 @@ def test_converted_common_value_excludes_preferred_and_requires_matched_total():
         assert "tangible_book_value_per_share" not in partial
         assert partial["tangible_book_value"] == 90
         assert filing.facts["total_assets"] == 92000
+
+
+def test_book_per_share_uses_closing_classes_with_shared_economics():
+    def stock(letter, count, average):
+        return f"""
+        <x:context id="end{letter}">
+        <x:entity><x:identifier scheme="http://www.sec.gov/CIK">0000000123</x:identifier>
+        <x:segment><d:explicitMember xmlns:d="http://xbrl.org/2006/xbrldi" dimension="g:StatementClassOfStockAxis">g:CommonClass{letter}Member</d:explicitMember></x:segment></x:entity>
+        <x:period><x:instant>2023-12-31</x:instant></x:period></x:context>
+        <x:context id="year{letter}">
+        <x:entity><x:identifier scheme="http://www.sec.gov/CIK">0000000123</x:identifier>
+        <x:segment><d:explicitMember xmlns:d="http://xbrl.org/2006/xbrldi" dimension="g:StatementClassOfStockAxis">g:CommonClass{letter}Member</d:explicitMember></x:segment></x:entity>
+        <x:period><x:startDate>2023-01-01</x:startDate><x:endDate>2023-12-31</x:endDate></x:period></x:context>
+        <tr><td>Class {letter} common stock, <ix:nonFraction name="g:CommonStockSharesOutstanding" contextRef="end{letter}" unitRef="stock">{count}</ix:nonFraction> shares outstanding</td></tr>
+        <ix:nonFraction name="g:WeightedAverageNumberOfSharesOutstandingBasic" contextRef="year{letter}" unitRef="stock">{average}</ix:nonFraction>
+        """.encode()
+
+    doc = COVER.replace(
+        b"</html>",
+        SHARE_UNITS
+        + b"""
+        <ix:nonNumeric xmlns:d="http://xbrl.sec.gov/dei/2023" name="d:Security12bTitle" contextRef="year">Class A Common Stock</ix:nonNumeric>
+        <ix:nonFraction name="g:StockholdersEquity" contextRef="closing" unitRef="money">90</ix:nonFraction>
+        <ix:nonFraction name="g:WeightedAverageNumberOfSharesOutstandingBasic" contextRef="year" unitRef="stock">28</ix:nonFraction>
+        <table>"""
+        + stock("A", 20, 18)
+        + stock("B", 10, 10)
+        + b"</table></html>",
+    )
+
+    def metrics(data):
+        return calculate_metrics(read_filing(data), closing_price=9)
+
+    pooled = metrics(doc)
+    assert pooled["tangible_book_value_per_share"] == 3
+    assert "classes" in pooled.estimates["tangible_book_value_per_share"]
+    assert "market_cap" not in pooled
+    separate = doc.replace(b">28<", b">29<")
+    assert "tangible_book_value_per_share" not in metrics(separate)
+    evidence = b"".join(
+        f'<ix:nonFraction name="g:{tag}" contextRef="year{letter}" unitRef="per">{amount}</ix:nonFraction>'.encode()
+        for letter in "AB"
+        for tag, amount in (
+            ("EarningsPerShareBasic", 2),
+            ("CommonStockDividendsPerShareDeclared", 1),
+        )
+    )
+    separate = doc.replace(
+        b'<ix:nonFraction name="g:WeightedAverageNumberOfSharesOutstandingBasic" contextRef="year" unitRef="stock">28</ix:nonFraction>',
+        evidence,
+    )
+    assert metrics(separate)["tangible_book_value_per_share"] == 3
+    for changed in (
+        separate.replace(b'yearB" unitRef="per">1', b'yearB" unitRef="per">0.9'),
+        doc.replace(b"Class B common", b"Class C common"),
+        doc.replace(b'endB" unitRef="stock">10', b'endB" unitRef="stock">bad'),
+        doc.replace(b"Class A Common Stock", b"Class D Common Stock"),
+        doc.replace(b'contextRef="endB"', b'contextRef="yearB"'),
+    ):
+        result = metrics(changed)
+        assert "tangible_book_value_per_share" not in result
+        assert result["tangible_book_value"] == 90
