@@ -102,10 +102,14 @@ _CASH = {
     "RestrictedCashAndCashEquivalents": "restricted_cash",
     "RestrictedCash": "restricted_cash",
 }
+_BASIS = {
+    "Assets": "total_assets",
+    "DisposalGroupIncludingDiscontinuedOperationAssetsNoncurrent": "noncurrent_disposal_assets",
+}
 _INSTANT = {
     **DEBT_FIELDS,
     **EQUITY_FIELDS,
-    "Assets": "total_assets",
+    **_BASIS,
     "AssetsCurrent": "current_assets",
     "Liabilities": "total_liabilities",
     "LiabilitiesCurrent": "current_liabilities",

@@ -86,3 +86,63 @@ def test_missing_report_cannot_create_an_empty_year():
     )
     (year,) = Company([(primary, report)]).annual()
     assert year.facts["revenue"] == 50
+
+
+def comparative(end, sales, last_sales, assets, disposal=None):
+    doc = filing(end, sales, 50)
+    period = doc[doc.index(b'<x:context id="year">') : doc.index(b"<x:unit")]
+    period = period.replace(b'"year"', b'"prior"').replace(b'"closing"', b'"opening"')
+    period = period.replace(b"<x:instant>" + end.encode(), b"<x:instant>2023-12-31")
+    actual = doc.replace(b"2023-", b"2024-")
+    rows = (
+        f'<ix:nonFraction name="g:Revenues" contextRef="prior" unitRef="money" scale="6">{last_sales}</ix:nonFraction>'
+        '<ix:nonFraction name="g:NetCashProvidedByUsedInOperatingActivities" contextRef="prior" unitRef="money">50</ix:nonFraction>'
+        f'<ix:nonFraction name="g:Assets" contextRef="opening" unitRef="money">{assets}</ix:nonFraction>'
+    )
+    if disposal:
+        rows += f'<ix:nonFraction name="g:DisposalGroupIncludingDiscontinuedOperationAssetsNoncurrent" contextRef="opening" unitRef="money">{disposal}</ix:nonFraction>'
+    return actual.replace(b"</html>", period + rows.encode() + b"</html>")
+
+
+def test_trailing_requires_a_comparable_year_after_a_divestiture():
+    original = filing("2023-12-31", 67954, 110)
+    half = comparative("2023-06-30", 18048, 16591, 97000)
+    later = comparative("2023-12-31", 39000, 35348, 97000)
+    assert [p.end for p in Company([original, half]).trailing()] == ["2023-12-31"]
+    annual, trailing, _ = Company([later, original, half]).trailing()
+    assert annual.facts["revenue"] == 67_954_000_000
+    assert (trailing.start, trailing.end) == ("2023-07-01", "2024-06-30")
+    assert trailing.facts["revenue"] == 36_805_000_000
+
+
+def test_trailing_matches_the_interim_presentation_when_total_assets_are_unchanged():
+    year = filing("2023-12-31", 1000, 110)
+    first = comparative("2023-03-31", 250, 240, 92000)
+    half = comparative("2023-06-30", 411, 427, 92000, 1500)
+    later = comparative("2023-12-31", 900, 850, 92000, 1500)
+    _, q1, q2, _ = Company([first, half, year, later]).trailing()
+    assert q1.facts["revenue"] == 1_010_000_000
+    assert q2.facts["revenue"] == 834_000_000
+
+
+def test_trailing_revisions_apply_to_the_changed_measure():
+    old = filing("2023-06-30", 500, 50)
+    year = filing("2023-12-31", 1000, 110)
+    half = comparative("2023-06-30", 411, 427, 92000)
+    later = comparative("2023-12-31", 900, 850, 92000)
+    facts = Company([old, year, half]).trailing()[-1].facts
+    assert "revenue" not in facts
+    assert facts["operating_cash_flow"] == 110
+    assert (
+        Company([old, year, half, later]).trailing()[-2].facts["revenue"] == 834_000_000
+    )
+
+
+def test_rounded_comparative_does_not_force_an_unrelated_reclassification():
+    old = filing("2023-06-30", 500.5, 50)
+    year = filing("2023-12-31", 1000, 110)
+    half = comparative("2023-06-30", 411, 500, 92000)
+    later = comparative("2023-12-31", 900, 850, 92000)
+    assert (
+        Company([old, year, half, later]).trailing()[-2].facts["revenue"] == 911_000_000
+    )
