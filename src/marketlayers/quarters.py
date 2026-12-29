@@ -23,6 +23,7 @@ _ADDITIVE = (
     "total_expenses",
     *_PLANT.values(),
     *_PROPERTY.values(),
+    "estimated_common_dividends_paid",
     "cash_flow_da",
     "income_da",
     "note_da",

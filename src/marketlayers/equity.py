@@ -1,7 +1,5 @@
 from decimal import Decimal
 
-from .earnings import Metrics
-
 EQUITY_FIELDS = {
     "CommonStockSharesOutstanding": "common_shares",
     "CommonStockSharesIssued": "issued_shares",
@@ -21,8 +19,70 @@ EQUITY_FIELDS = {
 }
 
 
-def equity_metrics(facts):
-    result = Metrics()
+DIVIDEND_FIELDS = {
+    "NetIncomeLossAvailableToCommonStockholdersBasic": "common_income",
+    "PaymentsOfDividendsCommonStock": "common_dividends_paid",
+    "PaymentsOfDividends": "dividends_paid",
+    "PaymentsOfOrdinaryDividends": "ordinary_dividends_paid",
+    "PaymentsOfDividendsPreferredStockAndPreferenceStock": "preferred_dividends_paid",
+    "PreferredStockDividendsIncomeStatementImpact": "preferred_income_claim",
+    "DividendsPreferredStock": "preferred_dividends",
+    "DividendsCommonStock": "common_dividends_declared",
+    "DividendsCommonStockCash": "common_cash_dividends_declared",
+}
+
+
+def _payout(facts, result):
+    claim = facts.get("preferred_income_claim", facts.get("preferred_dividends"))
+    income = facts.get("common_income")
+    reasons = []
+    if income is None:
+        income = facts.get("parent_net_income", result.get("parent_net_income"))
+        if income is None and "consolidated_net_income" in facts:
+            income = facts["consolidated_net_income"]
+            reasons.append("consolidated income")
+        if income is not None:
+            income -= claim or 0
+    if income is not None and income <= 0:
+        return
+
+    paid = facts.get("common_dividends_paid")
+    if paid is None:
+        paid = facts.get("dividends_paid", facts.get("ordinary_dividends_paid"))
+        if paid is not None:
+            preferred = facts.get("preferred_dividends_paid")
+            if preferred is None and claim:
+                preferred = claim
+                reasons.append("preferred earnings deduction used for cash payments")
+            elif preferred is None and facts.get("preferred_equity"):
+                reasons.append("undivided dividend payments")
+            paid -= preferred or 0
+        else:
+            paid = facts.get(
+                "common_cash_dividends_declared", facts.get("common_dividends_declared")
+            )
+            reasons.append("declared dividends")
+
+    if paid is None and "estimated_common_dividends_paid" in facts:
+        paid = facts["estimated_common_dividends_paid"]
+        reasons = ["no common distribution in cash flow or equity statement"]
+    if paid is None or income is None:
+        paid = facts.get(
+            "dividend_per_share",
+            facts.get(
+                "declared_dividend_per_share", facts.get("summed_dividend_per_share")
+            ),
+        )
+        income = facts.get("diluted_eps")
+        reasons = ["per-share basis"]
+    if paid is not None and paid >= 0 and income and income > 0:
+        result["dividend_payout_ratio"] = Decimal(paid) / income
+        if reasons:
+            result.estimates["dividend_payout_ratio"] = ", ".join(reasons)
+
+
+def add_equity_metrics(facts, result):
+    _payout(facts, result)
     shares = facts.get("common_shares")
     if shares is None and "issued_shares" in facts and "treasury_shares" in facts:
         shares = Decimal(facts["issued_shares"]) - facts["treasury_shares"]
@@ -41,7 +101,7 @@ def equity_metrics(facts):
         ):
             equity = facts["consolidated_equity"] - facts["noncontrolling_equity"]
         if equity is None:
-            return result
+            return
         missing = []
         for key in ("preferred_equity", "goodwill"):
             if key not in facts:
@@ -77,4 +137,3 @@ def equity_metrics(facts):
             result.estimates["tangible_book_value_per_share"] = result.estimates[
                 "tangible_book_value"
             ]
-    return result

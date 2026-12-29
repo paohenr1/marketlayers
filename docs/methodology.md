@@ -39,6 +39,8 @@ must cover the exact date range. Balance sheet amounts use the closing date only
 | --- | --- |
 | Income | `revenue`, `cost_of_revenue`, `gross_profit`, `operating_income`, `parent_net_income` |
 | Per share | `basic_eps`, `diluted_eps`, `basic_shares`, `diluted_shares` |
+| Dividends | `common_income`, `common_dividends_paid`, `dividends_paid`, `ordinary_dividends_paid`, `preferred_dividends_paid`, `preferred_income_claim`, `preferred_dividends`, `common_dividends_declared`, `common_cash_dividends_declared`, `dividend_per_share`, `declared_dividend_per_share` |
+| Equity | `common_shares`, `issued_shares`, `treasury_shares`, `preferred_equity`, `noncontrolling_equity`, `goodwill`, `other_intangibles`, `finite_intangibles`, `indefinite_intangibles`, `crypto_assets`, `licenses`, `trademarks`, `residual_intangibles` |
 | Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity`, `consolidated_equity` |
 | Earnings | `pretax_income`, `pretax_before_affiliates`, `statutory_tax_rate`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `interest_income`, `investment_income` |
 | D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `intangible_amortization` |
@@ -358,14 +360,24 @@ a reported net or indefinite-lived total. Negative book values are valid.
 
 ### Dividend payout ratio
 
-Divide common dividends paid by positive earnings available to common shareholders.
-If needed, use parent income, then consolidated income. Accept combined dividends
-and dividend equivalents, deducting identified preferred dividends once.
+The `dividend_payout_ratio` is common dividends paid divided by positive
+earnings available to common shareholders. It can exceed 100%. A loss or
+zero earnings leaves the ratio undefined.
 
-If payments are unavailable, use dividends declared, then dividends per share
-divided by positive diluted EPS. Estimate zero dividends only when complete cash
-flow and equity statements show no indication of dividends. A payout can exceed
-100%. The ratio is unavailable for zero or negative earnings.
+Prefer cash paid to common shareholders, including dividend equivalents.
+Subtract preferred payments only from combined payments. For earnings, prefer
+reported common income, then parent income less preferred claims, then a
+consolidated estimate. Preferred claims and cash payments can differ.
+Using claims to approximate cash paid or retaining an unsplit amount when
+preferred equity is present makes the payout an estimate.
+
+If payments are unavailable, estimate the ratio from common dividends declared
+or divide dividends per share by positive diluted EPS. The reader can sum
+consecutive quarterly declarations covering the exact period in
+`summed_dividend_per_share`. It sets `estimated_common_dividends_paid` to zero
+only when both the cash flow and equity statements cover the period and
+indicate no common distribution. Both fallbacks appear in the ratio's
+`.estimates` entry.
 
 ## Growth and trailing twelve months
 

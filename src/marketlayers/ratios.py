@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from .debt import debt_metrics
 from .earnings import Metrics, earnings_metrics
-from .equity import equity_metrics
+from .equity import add_equity_metrics
 
 
 def gross_margin(revenue: int | Decimal, cost_of_revenue: int | Decimal) -> Decimal:
@@ -19,9 +19,7 @@ def calculate_metrics(
 ) -> Metrics:
     """Calculate available metrics for one period. Supply CapEx to override reported purchases."""
     result = earnings_metrics(facts)
-    equity = equity_metrics(facts)
-    result.update(equity)
-    result.estimates.update(equity.estimates)
+    add_equity_metrics(facts, result)
     cash = facts.get("cash_including_restricted")
     restricted = facts.get("restricted_cash")
     if (
