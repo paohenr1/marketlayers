@@ -106,6 +106,7 @@ _INSTANT = {
     **DEBT_FIELDS,
     **EQUITY_FIELDS,
     "Assets": "total_assets",
+    "Deposits": "deposits",
     "AssetsCurrent": "current_assets",
     "Liabilities": "total_liabilities",
     "LiabilitiesCurrent": "current_liabilities",
@@ -1306,7 +1307,11 @@ def _unclassified_borrowings(tables, values, contexts, usd):
     includes_lease = bool(combined.intersection(face))
     if "finance_leases" in values:
         separate = bool(locations.intersection(face.items()))
-        if separate == includes_lease:
+        if separate == includes_lease or (
+            includes_lease
+            and values["finance_leases"]
+            > sum(face[k] for k in combined.intersection(face))
+        ):
             return
         if separate:
             total += values["finance_leases"]

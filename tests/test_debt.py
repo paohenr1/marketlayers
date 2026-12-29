@@ -383,11 +383,12 @@ def test_financial_funding_uses_the_reconciled_liability_section():
     doc = FILING.replace(
         b"</html>", f"<table>{rows}</table><table>{note}</table></html>".encode()
     )
-    m = calculate_metrics(read_facts(doc, **PERIOD))
-    assert m["total_debt"] == 25 and "long_term_debt" not in m
-    assert "total_debt" not in calculate_metrics(
-        read_facts(doc.replace(b">14<", b">15<"), **PERIOD)
-    )
+    for sample in (doc, doc.replace(note.encode(), b"")):
+        m = calculate_metrics(read_facts(sample, **PERIOD))
+        assert m["total_debt"] == 25 and "long_term_debt" not in m
+        assert "total_debt" not in calculate_metrics(
+            read_facts(sample.replace(b">14<", b">15<"), **PERIOD)
+        )
 
 
 def test_broader_cash_tags_require_a_clear_balance_or_restricted_amount():

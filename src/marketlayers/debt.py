@@ -23,6 +23,8 @@ DEBT_FIELDS = {
 def debt_metrics(facts: Mapping[str, int | Decimal]) -> dict[str, Decimal]:
     if "unclassified_borrowings" in facts:
         return _totals(facts, {}, Decimal(facts["unclassified_borrowings"]))
+    if "deposits" in facts and "current_liabilities" not in facts:
+        return {}
     short = facts.get("short_term_borrowings")
     if short is None and (
         "short_term_bank_loans" in facts or "commercial_paper" in facts
