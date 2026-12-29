@@ -5,14 +5,16 @@ from functools import cached_property
 from pathlib import Path
 from typing import NamedTuple
 
-from .debt import DEBT_FIELDS
+from .debt import DEBT_FIELDS, debt_metrics
 from .facts import (
     _INSTANT,
     _PER_SHARE,
     _QUARTER_TOTALS,
     Filing,
     Period,
+    _annual,
     _cover,
+    _days,
     _parse,
     _prior_period,
     _quarter_period,
@@ -56,11 +58,11 @@ def _read(item):
     previous = _reported(parsed, prior, False, current.end) if prior else None
     day = _opening(current)
     if _days(current) < 364:
-        opening = _values(*parsed, current.cik, day, day, {}, _BASIS)
+        opening = _values(parsed, current.cik, day, day, {}, _BASIS)
     elif previous and previous.end == day:
         opening = previous.facts
     else:
-        opening = _values(*parsed, current.cik, day, day, {}, _INSTANT)
+        opening = _values(parsed, current.cik, day, day, {}, _INSTANT)
     direct = _quarter(parsed, current, current.end)
     comparative = _quarter(parsed, previous, current.end) if previous else None
     return _Report(current, previous, direct, comparative, opening)
@@ -124,10 +126,6 @@ def _comparable_year(original, revised, opening, prior, earlier):
     return original._replace(facts=facts)
 
 
-def _days(period):
-    return (date.fromisoformat(period.end) - date.fromisoformat(period.start)).days + 1
-
-
 def _revise(original, later, fields):
     if not later or not fields:
         return original
@@ -145,10 +143,13 @@ def _revise(original, later, fields):
     return original._replace(facts=facts)
 
 
-def _quarters(rows, years, revised):
+def _quarters(rows, revised):
     direct = {r.prior_quarter[:3]: r.prior_quarter for r in rows if r.prior_quarter}
     fields = {}
-    for year in years:
+    for row in rows:
+        year = row.filing
+        if not _annual(year):
+            continue
         comparison = revised.get(year[:3])
         if comparison:
             fields[year.start] = {
@@ -244,33 +245,32 @@ class Company:
             if self._source
             else self._local
         )
-        return tuple(r for r in rows if 364 <= _days(r.filing) <= 371)
+        return tuple(r for r in rows if _annual(r.filing))
 
     def annual(self) -> tuple[Period, ...]:
         """Fiscal years, oldest first."""
         return tuple(trailing_year(r.filing) for r in self._annual_reports(self._years))
 
+    @cached_property
+    def _comparatives(self):
+        return {r.prior[:3]: r.prior for r in self._history if r.prior}
+
     def quarterly(self) -> tuple[Period, ...]:
         """Standalone quarters, including available fourth quarters."""
-        rows = self._history
-        revised = {r.prior[:3]: r.prior for r in rows if r.prior}
-        return tuple(_quarters(rows, self.annual(), revised))
+        return tuple(_quarters(self._history, self._comparatives))
 
     def trailing(self) -> tuple[Period, ...]:
         """Full years ending at each supported reporting date."""
         ordered = self._history
-        revised = {r.prior[:3]: r.prior for r in ordered if r.prior}
         filed = {r.filing.end: r.filing for r in ordered}
         trailing = []
         for current, prior, _, _, opening in ordered:
-            days = _days(current)
-            if 364 <= days <= 371:
-                annual = trailing_year(current)
-                trailing.append(annual)
+            if _annual(current):
+                trailing.append(trailing_year(current))
             else:
                 end = _opening(current)
                 original = filed.get(end)
-                if original and not 364 <= _days(original) <= 371:
+                if original and not _annual(original):
                     original = None
                 if prior is None and _matches(original, opening):
                     prior = next(
@@ -285,7 +285,7 @@ class Company:
                 if prior:
                     year = _comparable_year(
                         original,
-                        revised.get((current.cik, prior.start, end)),
+                        self._comparatives.get((current.cik, prior.start, end)),
                         opening,
                         prior,
                         filed.get(prior.end),
@@ -301,11 +301,7 @@ class Company:
 
     @cached_property
     def _latest_metrics(self):
-        return (
-            calculate_metrics(trailing_year(self._latest.filing))
-            if self._latest
-            else {}
-        )
+        return calculate_metrics(self._latest.filing) if self._latest else {}
 
     @cached_property
     def _annual_returns(self):
@@ -361,7 +357,7 @@ class Company:
         result = self._annual_returns.get(key)
         if result is not None and (
             self._missing_equity()
-            or "total_debt" not in calculate_metrics(self._latest.opening)
+            or "total_debt" not in debt_metrics(self._latest.opening)
         ):
             return self._prior_returns.get(key, result)
         return result

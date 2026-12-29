@@ -1,11 +1,10 @@
 from collections.abc import Mapping
-from datetime import date
 from decimal import Decimal
 
 from .debt import debt_metrics
 from .earnings import Metrics, earnings_metrics
 from .equity import add_equity_metrics, add_valuation
-from .facts import _ACTIVITIES, Filing, Period, _capital_components
+from .facts import _ACTIVITIES, Filing, Period, _annual, _capital_components
 
 
 def gross_margin(revenue: int | Decimal, cost_of_revenue: int | Decimal) -> Decimal:
@@ -36,10 +35,7 @@ def calculate_metrics(
     """Use a dated filing or period for annual leverage. Prices must match closing shares."""
     annual = False
     if isinstance(facts, (Filing, Period)):
-        days = (
-            date.fromisoformat(facts.end) - date.fromisoformat(facts.start)
-        ).days + 1
-        annual = 364 <= days <= 371
+        annual = _annual(facts)
         facts = facts.facts
     result = earnings_metrics(facts)
     cash = facts.get("cash_including_restricted")
