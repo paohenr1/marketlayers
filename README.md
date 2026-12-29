@@ -26,6 +26,7 @@ apple = Company("AAPL")
 print(apple.free_cash_flow())
 print(apple.gross_margin())
 print(apple.revenue_cagr(years=3))
+print(apple.roic(), apple.roe(), apple.roa())
 ```
 
 Creating a company makes no requests. The first two calls share the latest
@@ -33,6 +34,13 @@ Creating a company makes no requests. The first two calls share the latest
 and growth are fractions. Revenue growth uses reported revenue at the two
 endpoints, even if the company changed its business mix. It fetches the older
 annual filing on demand. Missing inputs return `None`.
+
+Annual returns are fractions. `roe()` and `roa()` use average equity and
+average assets. `roic()` estimates after-tax operating income divided by
+average invested capital, subtracting cash when available at both dates.
+The methods use the opening balance sheet in the latest 10-K first.
+If needed, they look for the preceding 10-K. When average capital is
+unavailable, `roic()` can use closing debt plus equity.
 
 Use `Company("AAPL", years=3)` for up to three fiscal years of history.
 `annual()` loads annual reports. `quarterly()` and `trailing()` also load

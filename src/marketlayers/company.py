@@ -5,6 +5,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import NamedTuple
 
+from .debt import DEBT_FIELDS
 from .facts import (
     _INSTANT,
     _PER_SHARE,
@@ -21,8 +22,11 @@ from .facts import (
 )
 from .quarters import _ADDITIVE, compound_growth, standalone_quarter, trailing_year
 from .ratios import calculate_metrics
+from .returns import returns
 from .sec import Filings
 
+_EQUITY = {"parent_equity", "consolidated_equity"}
+_CAPITAL = _EQUITY | {"cash_and_equivalents", *DEBT_FIELDS.values()}
 _BASIS = {
     tag: field
     for tag, field in _INSTANT.items()
@@ -50,10 +54,13 @@ def _read(item):
         )
     prior = _prior_period(contexts, selected)
     previous = _reported(parsed, prior, False, current.end) if prior else None
-    opening = {}
+    day = _opening(current)
     if _days(current) < 364:
-        day = _opening(current)
         opening = _values(*parsed, current.cik, day, day, {}, _BASIS)
+    elif previous and previous.end == day:
+        opening = previous.facts
+    else:
+        opening = _values(*parsed, current.cik, day, day, {}, _INSTANT)
     direct = _quarter(parsed, current, current.end)
     comparative = _quarter(parsed, previous, current.end) if previous else None
     return _Report(current, previous, direct, comparative, opening)
@@ -231,17 +238,17 @@ class Company:
             return self._local
         return _ordered(self._source.reports(self._years))
 
-    def _annual_filings(self, years, *, endpoints=False):
+    def _annual_reports(self, years, *, endpoints=False):
         rows = (
             _ordered(self._source.reports(years, annual_only=True, endpoints=endpoints))
             if self._source
             else self._local
         )
-        return tuple(r.filing for r in rows if 364 <= _days(r.filing) <= 371)
+        return tuple(r for r in rows if 364 <= _days(r.filing) <= 371)
 
     def annual(self) -> tuple[Period, ...]:
         """Fiscal years, oldest first."""
-        return tuple(trailing_year(f) for f in self._annual_filings(self._years))
+        return tuple(trailing_year(r.filing) for r in self._annual_reports(self._years))
 
     def quarterly(self) -> tuple[Period, ...]:
         """Standalone quarters, including available fourth quarters."""
@@ -288,9 +295,76 @@ class Company:
         return tuple(trailing)
 
     @cached_property
+    def _latest(self):
+        reports = self._annual_reports(1)
+        return reports[-1] if reports else None
+
+    @cached_property
     def _latest_metrics(self):
-        latest = self._annual_filings(1)
-        return calculate_metrics(trailing_year(latest[-1])) if latest else {}
+        return (
+            calculate_metrics(trailing_year(self._latest.filing))
+            if self._latest
+            else {}
+        )
+
+    @cached_property
+    def _annual_returns(self):
+        if not self._latest:
+            return {}
+        current = self._latest.filing
+        day = _opening(current)
+        opening = Filing(current.cik, day, day, self._latest.opening)
+        return returns(current, opening)
+
+    @cached_property
+    def _prior_returns(self):
+        current = self._latest.filing
+        day = _opening(current)
+        for report in self._annual_reports(2):
+            prior = report.filing
+            if prior.end == day and _matches(prior, self._latest.opening):
+                values = returns(current, prior)
+                opening = self._latest.opening
+                if any(
+                    _changed(opening[k], prior.facts[k])
+                    for k in _CAPITAL & opening.keys() & prior.facts.keys()
+                ):
+                    values.pop("return_on_invested_capital", None)
+                return values
+        return {}
+
+    def roa(self) -> Decimal | None:
+        """Latest annual return on average assets."""
+        key = "return_on_assets"
+        if (
+            self._latest
+            and "total_assets" not in self._latest.opening
+            and "total_assets" in self._latest.filing.facts
+        ):
+            return self._prior_returns.get(key)
+        return self._annual_returns.get(key)
+
+    def roe(self) -> Decimal | None:
+        """Latest annual return on average equity."""
+        key = "return_on_equity"
+        if self._latest and key not in self._annual_returns and self._missing_equity():
+            return self._prior_returns.get(key)
+        return self._annual_returns.get(key)
+
+    def _missing_equity(self):
+        keys = _EQUITY & self._latest.filing.facts.keys()
+        return bool(keys) and keys.isdisjoint(self._latest.opening)
+
+    def roic(self) -> Decimal | None:
+        """Latest annual return on invested capital, estimated after tax."""
+        key = "return_on_invested_capital"
+        result = self._annual_returns.get(key)
+        if result is not None and (
+            self._missing_equity()
+            or "total_debt" not in calculate_metrics(self._latest.opening)
+        ):
+            return self._prior_returns.get(key, result)
+        return result
 
     def free_cash_flow(self) -> Decimal | None:
         """Free cash flow for the latest fiscal year, if available."""
@@ -304,7 +378,7 @@ class Company:
         """Annualized growth between the two reported fiscal-year revenues."""
         if type(years) is not int or years < 1:
             raise ValueError("years must be a positive integer")
-        annual = self._annual_filings(years + 1, endpoints=True)
+        annual = [r.filing for r in self._annual_reports(years + 1, endpoints=True)]
         if len(annual) < 2:
             return None
         last = annual[-1]
