@@ -1533,6 +1533,7 @@ def _values(
     noncurrent_rows = {}
     lease_locations = {}
     precision = {}
+    eps_scales = {}
     values = {}
     share_rows = {}
     class_items = []
@@ -1863,7 +1864,25 @@ def _values(
             and all(prev is None or prev < places for _, prev in seen)
         ):
             values[field] = value
+            if field in {"basic_eps", "diluted_eps"}:
+                eps_scales[field] = int(fact.get("scale", "0"))
         seen[concept, places] = value
+
+    for field, scale in eps_scales.items():
+        if scale <= 0 or not values[field]:
+            continue
+        shares = values.get(field.replace("_eps", "_shares"))
+        income = values.get("parent_net_income")
+        if not shares or shares < 0 or income is None:
+            del values[field]
+            continue
+        per_share = income / shares
+        printed = values[field].scaleb(-scale)
+        half = Decimal("0.5").scaleb(printed.as_tuple().exponent)
+        if abs(printed - per_share) <= half:
+            values[field] = printed
+        elif abs(values[field] - per_share) > half:
+            del values[field]
 
     separate = values.pop("separate_interest_income", None)
     if separate is not None:
