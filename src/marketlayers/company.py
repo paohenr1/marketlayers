@@ -74,7 +74,16 @@ def _comparable_year(original, revised, opening, prior, earlier):
     if not _matches(revised, opening):
         revised = None
     if not earlier:
-        return revised or original
+        if not revised:
+            return original
+        # Neither presentation is distinguishable from the opening balance;
+        # only measures that agree are supported without a prior filing.
+        facts = {
+            k: v
+            for k, v in original.facts.items()
+            if k in revised.facts and not _changed(v, revised.facts[k])
+        }
+        return original._replace(facts=facts)
     changes = {
         k
         for k in prior.facts.keys() & earlier.facts.keys()

@@ -146,3 +146,12 @@ def test_rounded_comparative_does_not_force_an_unrelated_reclassification():
     assert (
         Company([old, year, half, later]).trailing()[-2].facts["revenue"] == 911_000_000
     )
+
+
+def test_trailing_withholds_ambiguous_annual_amounts_without_prior_comparison():
+    year = filing("2023-12-31", 1000, 50)
+    half = comparative("2023-06-30", 411, 427, 92000)
+    later = comparative("2023-12-31", 900, 850, 92000)
+    facts = Company([year, half, later]).trailing()[1].facts
+    assert "revenue" not in facts
+    assert facts["operating_cash_flow"] == 50
