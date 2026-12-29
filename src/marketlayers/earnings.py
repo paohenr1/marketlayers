@@ -128,7 +128,11 @@ def earnings_metrics(facts: Mapping[str, int | Decimal]) -> Metrics:
     if pretax is not None:
         if net is not None:
             result["ebit"] = Decimal(pretax) - net
-        elif expense is not None and not facts.get("investment_income"):
+        elif (
+            expense is not None
+            and not facts.get("investment_income")
+            and not facts.get("investment_income_and_other")
+        ):
             result["ebit"] = Decimal(pretax) + expense
             estimates["ebit"] = "gross interest expense only"
 
