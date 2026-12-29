@@ -394,11 +394,14 @@ market capitalization available.
 ### Tangible book value
 
 Prefer reported tangible common book value. Otherwise deduct preferred equity,
-goodwill and other net intangibles from parent equity. Skip deductions already
+goodwill and other net intangibles from parent equity. If only consolidated
+equity is available, first deduct noncontrolling equity. Skip deductions already
 reflected in the starting amount. Treat undisclosed deductions as zero for this
 estimate, which can overstate tangible book value. Divide by period-end common
 shares outstanding for the per-share figure. If the filing omits the total,
-subtract treasury shares from issued shares at the same date. Weighted-average
+subtract treasury shares from issued shares at the same date. When the filing
+reconciles common classes to the listed class, use those converted common
+shares and mark the per-share figure as estimated. Weighted-average
 shares used for EPS do not represent closing shares.
 
 Use net intangibles before adding individual components. For example, deduct

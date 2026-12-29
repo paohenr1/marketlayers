@@ -1,5 +1,7 @@
 from decimal import Decimal
 
+_CONVERTED = "common classes converted to listed shares"
+
 EQUITY_FIELDS = {
     "CommonStockSharesOutstanding": "common_shares",
     "CommonStockSharesIssued": "issued_shares",
@@ -94,15 +96,15 @@ def add_equity_metrics(facts, result):
     book = facts.get("tangible_common_equity")
     if book is None:
         equity = facts.get("parent_equity")
-        if (
-            equity is None
-            and "consolidated_equity" in facts
-            and "noncontrolling_equity" in facts
-        ):
-            equity = facts["consolidated_equity"] - facts["noncontrolling_equity"]
-        if equity is None:
-            return
         missing = []
+        if equity is None:
+            if "consolidated_equity" not in facts:
+                return
+            if "noncontrolling_equity" not in facts:
+                missing.append("noncontrolling equity")
+            equity = facts["consolidated_equity"] - facts.get(
+                "noncontrolling_equity", 0
+            )
         for key in ("preferred_equity", "goodwill"):
             if key not in facts:
                 missing.append(key)
@@ -131,12 +133,14 @@ def add_equity_metrics(facts, result):
                 missing
             ).replace("_", " ")
     result["tangible_book_value"] = Decimal(book)
+    reasons = [result.estimates.get("tangible_book_value")]
+    if "converted_common_shares" in facts:
+        shares = facts["converted_common_shares"]
+        reasons.append(_CONVERTED)
     if shares is not None and shares > 0:
         result["tangible_book_value_per_share"] = Decimal(book) / shares
-        if "tangible_book_value" in result.estimates:
-            result.estimates["tangible_book_value_per_share"] = result.estimates[
-                "tangible_book_value"
-            ]
+        if reason := ", ".join(filter(None, reasons)):
+            result.estimates["tangible_book_value_per_share"] = reason
 
 
 def add_valuation(facts, result, closing_price):
@@ -155,7 +159,7 @@ def add_valuation(facts, result, closing_price):
         return
     result["market_cap"] = price * shares
     if "converted_common_shares" in facts:
-        result.estimates["market_cap"] = "common classes converted to listed shares"
+        result.estimates["market_cap"] = _CONVERTED
     if "net_debt" in result:
         claims = facts.get("preferred_equity", 0) + facts.get(
             "noncontrolling_equity", 0
