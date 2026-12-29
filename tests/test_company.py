@@ -1,7 +1,7 @@
 from decimal import Decimal
 
 import pytest
-from test_sales import COVER
+from test_sales import COVER, SHARE_UNITS, _short_context
 
 from marketlayers import Company, calculate_metrics
 
@@ -55,6 +55,30 @@ def test_company_aligns_periods_and_prefers_reported_quarters():
     assert "revenue" in quarters[3].calculated
     assert [p.facts["operating_cash_flow"] for p in company.trailing()] == [114, 120]
     assert company.quarterly() == quarters
+
+
+def test_reported_fourth_quarter_supplements_the_annual_difference():
+    nine = filing("2023-09-30", 400, 67)
+    year = filing("2023-12-31", 600, 114)
+    tagged = (
+        _short_context()
+        + SHARE_UNITS
+        + b'<ix:nonFraction name="g:EarningsPerShareDiluted" unitRef="per" contextRef="short">1.67</ix:nonFraction>'
+    )
+    annual = year.replace(b"</html>", tagged + b"</html>")
+    (direct,) = Company([annual]).quarterly()
+    assert (direct.start, direct.end) == ("2023-10-01", "2023-12-31")
+    assert direct.facts["diluted_eps"] == Decimal("1.67")
+    assert "revenue" not in direct.facts
+    (complete,) = Company([nine, annual]).quarterly()
+    assert complete.facts["diluted_eps"] == Decimal("1.67")
+    assert "diluted_eps" not in complete.calculated
+    assert complete.facts["operating_cash_flow"] == 47
+    note = annual.replace(
+        b"g:EarningsPerShareDiluted", b"g:IncomeTaxExpenseBenefit"
+    ).replace(b'unitRef="per"', b'unitRef="money"')
+    assert not Company([note]).quarterly()
+    assert "income_tax" not in Company([nine, note]).quarterly()[0].facts
 
 
 def test_missing_predecessor_preserves_direct_quarter():

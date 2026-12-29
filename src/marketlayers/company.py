@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from .facts import (
     _INSTANT,
+    _QUARTER_TOTALS,
     Period,
     _cover,
     _parse,
@@ -34,14 +35,16 @@ def _read(item):
         )
     prior = _prior_period(contexts, selected)
     previous = _reported(parsed, prior, False, current.end) if prior else None
-    direct = None
     opening = {}
     if _days(current) < 364:
         day = _opening(current)
         opening = _values(*parsed, current.cik, day, day, {}, _BASIS)
-        period = _quarter_period(contexts, selected)
-        if period:
-            direct = current if period == selected else _reported(parsed, period, True)
+    period = _quarter_period(contexts, selected)
+    direct = current if period == selected else None
+    if period and period != selected:
+        candidate = _reported(parsed, period, False)
+        if not _QUARTER_TOTALS.isdisjoint(candidate.facts):
+            direct = candidate
     return current, previous, direct, opening
 
 
@@ -76,8 +79,6 @@ def _comparable_year(original, revised, opening, prior, earlier):
     if not earlier:
         if not revised:
             return original
-        # Neither presentation is distinguishable from the opening balance;
-        # only measures that agree are supported without a prior filing.
         facts = {
             k: v
             for k, v in original.facts.items()

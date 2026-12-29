@@ -586,19 +586,20 @@ def _quarter_period(contexts, selected):
     return (cik, starts.pop(), end) if len(starts) == 1 else None
 
 
+_QUARTER_TOTALS = {
+    "revenue",
+    "parent_net_income",
+    "consolidated_net_income",
+    "basic_eps",
+    "diluted_eps",
+    "operating_income",
+    "operating_cash_flow",
+}
+
+
 def _reported(parsed, selected, quarter, cover_end=None):
     facts = _values(*parsed, *selected, _DURATION, _INSTANT, cover_end)
-    if quarter and facts.keys().isdisjoint(
-        {
-            "revenue",
-            "parent_net_income",
-            "consolidated_net_income",
-            "basic_eps",
-            "diluted_eps",
-            "operating_income",
-            "operating_cash_flow",
-        }
-    ):
+    if quarter and _QUARTER_TOTALS.isdisjoint(facts):
         raise ValueError("No directly reported quarterly income or cash flow")
     return Filing(*selected, facts)
 

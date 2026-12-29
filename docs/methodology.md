@@ -394,8 +394,9 @@ a replacement statement.
 
 `annual()`, `quarterly()` and `trailing()` return tuples of `Period` values
 in date order. A reported quarter can still contribute sales or EPS without
-the preceding cash flow statement. A fourth quarter needs the corresponding
-nine-month statement. For trailing totals the reader uses a prior annual
+the preceding cash flow statement. The reader uses directly reported fourth-quarter
+figures from the annual filing. Calculating any missing fourth-quarter flows
+requires the corresponding nine-month statement. For trailing totals the reader uses a prior annual
 filing or an annual comparative column and the matching year-to-date periods.
 The interim filing's opening assets and discontinued operations help match the
 annual presentation. If a comparative amount changed beyond rounding, the
