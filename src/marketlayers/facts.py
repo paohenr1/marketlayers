@@ -36,7 +36,23 @@ _SALES = {
 }
 
 
+_PER_SHARE = {
+    "EarningsPerShareBasic": "basic_eps",
+    "EarningsPerShareDiluted": "diluted_eps",
+    "WeightedAverageNumberOfSharesOutstandingBasic": "basic_shares",
+    "WeightedAverageNumberOfDilutedSharesOutstanding": "diluted_shares",
+}
+_PROPERTY = {
+    "PaymentsToAcquireCommercialRealEstate": "property_purchases",
+    "PaymentsForCapitalImprovements": "capital_improvements",
+    "PaymentsForDepositsOnRealEstateAcquisitions": "property_deposits",
+}
+_PLANT = {
+    "PlantAndEquipmentExpendituresUtility": "utility_plant",
+    "PlantAndEquipmentExpendituresNonUtility": "nonutility_plant",
+}
 _DURATION = {
+    **_PER_SHARE,
     **_SALES,
     **EARNINGS_FIELDS,
     "GrossProfit": "gross_profit",
@@ -46,6 +62,13 @@ _DURATION = {
     "NetCashProvidedByUsedInInvestingActivities": "investing_cash_flow",
     "NetCashProvidedByUsedInFinancingActivities": "financing_cash_flow",
     "PaymentsToAcquirePropertyPlantAndEquipment": "ppe_purchases",
+    "PaymentsToAcquireProductiveAssets": "productive_asset_purchases",
+}
+_CASH = {
+    "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents": "cash_including_restricted",
+    "CashCashEquivalentsAndShortTermInvestments": "cash_and_investments",
+    "RestrictedCashAndCashEquivalents": "restricted_cash",
+    "RestrictedCash": "restricted_cash",
 }
 _INSTANT = {
     **DEBT_FIELDS,
@@ -70,17 +93,28 @@ def _name(node, value):
 
 def _amount(fact, field):
     text = "".join(fact.itertext()).strip()
-    if _NIL in fact.attrib or any(
-        child.tag not in ("span", "{http://www.w3.org/1999/xhtml}span")
-        and not (
-            child.tag == _IX + "nonFraction"
-            and child.get("name") == fact.get("name")
-            and child.get("format") == fact.get("format")
-            and _NIL not in child.attrib
-        )
-        for child in fact.iterdescendants()
-    ):
+    if _NIL in fact.attrib:
         raise ValueError("Expected a plain numeric fact")
+    for child in fact.iterdescendants():
+        if child.tag in ("span", "{http://www.w3.org/1999/xhtml}span"):
+            continue
+        if (
+            child.tag != _IX + "nonFraction"
+            or _NIL in child.attrib
+            or child.get("format") != fact.get("format")
+        ):
+            raise ValueError("Expected a plain numeric fact")
+        if child.get("name") == fact.get("name"):
+            continue
+        namespace, tag = _name(child, child.get("name", ""))
+        if not (
+            _GAAP.fullmatch(namespace)
+            and tag in _PER_SHARE
+            and field.endswith(("_eps", "_shares"))
+            and child.get("unitRef") == fact.get("unitRef")
+            and "".join(child.itertext()).strip() == text
+        ):
+            raise ValueError("Expected a plain numeric fact")
     if "format" in fact.attrib:
         namespace, transform = _name(fact, fact.get("format"))
         if (
@@ -96,6 +130,8 @@ def _amount(fact, field):
             raise ValueError("Unsupported numeric format")
         if re.fullmatch(r"[0-9]{1,3}(,[0-9]{3})+(\.[0-9]+)?", text):
             text = text.replace(",", "")
+    if text.startswith("."):
+        text = "0" + text
     if not re.fullmatch(r"[0-9]+(\.[0-9]+)?", text) or fact.get("sign", "") not in (
         "",
         "-",
@@ -116,7 +152,7 @@ def _amount(fact, field):
 def read_facts(
     document: bytes, *, cik: str, start: str, end: str
 ) -> dict[str, Decimal]:
-    """Return available US GAAP dollar amounts for a period and its closing date."""
+    """Return available US GAAP amounts for a period and its closing date."""
     return _read(document, cik, start, end, _DURATION, _INSTANT)
 
 
@@ -173,6 +209,7 @@ def _parse(document, annual_report=None):
 
     contexts = {}
     locations = {}
+    classes = {}
     for ctx in root.iter(_X + "context"):
         issuer = ctx.find(f"{_X}entity/{_X}identifier")
         period = ctx.find(_X + "period")
@@ -193,6 +230,31 @@ def _parse(document, annual_report=None):
                 ns, axis = _name(member, member.get("dimension", ""))
                 domain, label = _name(member, (member.text or "").strip())
                 if (
+                    _GAAP.fullmatch(ns)
+                    and ns == domain
+                    and axis == "StatementClassOfStockAxis"
+                    and re.fullmatch(r"CommonClass[A-Z0-9]+Member", label)
+                    and len(period) == 2
+                ):
+                    classes[ctx.attrib["id"]] = (
+                        issuer.text,
+                        period.findtext(_X + "startDate"),
+                        period.findtext(_X + "endDate"),
+                        label,
+                    )
+                if (
+                    _GAAP.fullmatch(ns)
+                    and domain
+                    and axis == "StatementBusinessSegmentsAxis"
+                    and label.endswith("Member")
+                    and len(period) == 1
+                ):
+                    locations[ctx.attrib["id"]] = (
+                        issuer.text,
+                        period.findtext(_X + "instant"),
+                        (domain, label),
+                    )
+                elif (
                     _GAAP.fullmatch(ns)
                     and ns == domain
                     and axis == "BalanceSheetLocationAxis"
@@ -221,7 +283,7 @@ def _parse(document, annual_report=None):
                 period.findtext(_X + "startDate"),
                 period.findtext(_X + "endDate"),
             )
-    return root, contexts, locations
+    return root, contexts, locations, classes
 
 
 class Filing(NamedTuple):
@@ -231,9 +293,11 @@ class Filing(NamedTuple):
     facts: dict[str, Decimal]
 
 
-def read_filing(document: bytes, *, annual_report: bytes | None = None) -> Filing:
-    """Read the cover duration and closing balances, including year-to-date periods."""
-    root, contexts, locations = _parse(document, annual_report)
+def read_filing(
+    document: bytes, *, annual_report: bytes | None = None, quarter: bool = False
+) -> Filing:
+    """Read the cover period or the directly reported quarter ending on the same date."""
+    root, contexts, locations, classes = _parse(document, annual_report)
     joint = set()
     cover = set()
     selected = None
@@ -299,9 +363,72 @@ def read_filing(document: bytes, *, annual_report: bytes | None = None) -> Filin
         selected = period
     if len(cover) != 2:
         raise ValueError("Missing filing CIK or report date")
-    return Filing(
-        *selected, _values(root, contexts, locations, *selected, _DURATION, _INSTANT)
-    )
+    if quarter:
+        cik, first, end = selected
+        starts = {
+            start
+            for issuer, start, last in contexts.values()
+            if issuer == cik
+            and last == end
+            and start
+            and start >= first
+            and 84
+            <= (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
+            <= 112
+        }
+        if len(starts) != 1:
+            raise ValueError("No unique reported quarter ending on the filing date")
+        selected = cik, starts.pop(), end
+    facts = _values(root, contexts, locations, classes, *selected, _DURATION, _INSTANT)
+    if quarter and facts.keys().isdisjoint(
+        {
+            "revenue",
+            "parent_net_income",
+            "consolidated_net_income",
+            "basic_eps",
+            "diluted_eps",
+            "operating_income",
+            "operating_cash_flow",
+        }
+    ):
+        raise ValueError("No directly reported quarterly income or cash flow")
+    return Filing(*selected, facts)
+
+
+def _investment_rows(anchor, contexts, usd):
+    table = next(anchor.iterancestors("{*}table"), None)
+    if table is None:
+        return {}
+    rows = {}
+    for fact in table.iter(_IX + "nonFraction"):
+        if (
+            contexts.get(fact.get("contextRef")) is not _DURATION
+            or fact.get("unitRef") not in usd
+        ):
+            continue
+        ns, tag = _name(fact, fact.get("name", ""))
+        if _GAAP.fullmatch(ns):
+            field = _PROPERTY.get(tag)
+        elif tag in _PLANT and ns.startswith(("http://", "https://")):
+            row = next(fact.iterancestors("{*}tr"), None)
+            label = (
+                " ".join(" ".join(row.itertext()).lower().split())
+                if row is not None
+                else ""
+            )
+            match = re.match(
+                r"plant and equipment expenditures[\W_]+(non[- ]?)?utility\b", label
+            )
+            if not match or bool(match[1]) != tag.endswith("NonUtility"):
+                continue
+            field = _PLANT[tag]
+        else:
+            continue
+        if field:
+            amount = _amount(fact, field)
+            if amount < 0 or rows.setdefault(field, amount) != amount:
+                return {}
+    return rows
 
 
 def _da_source(fact, concept, contexts, usd):
@@ -312,8 +439,11 @@ def _da_source(fact, concept, contexts, usd):
     label = " ".join(row.itertext()).lower() if row is not None else ""
     if "impairment" in label or "lease expense" in label or "and other" in label:
         return None
-    if concept == "DepreciationDepletionAndAmortization" and not (
-        "depreciation" in label and "amortization" in label and "depletion" not in label
+    if concept != "DepreciationAndAmortization" and not (
+        "depreciation" in label
+        and "amortization" in label
+        and "depletion" not in label
+        and "accretion" not in label
     ):
         return None
     source = "note_da"
@@ -376,8 +506,95 @@ def _paper_limit(fact, root):
     )
 
 
+def _cash_fallback(candidates, balance_tables):
+    amounts = {}
+    for fact, field in candidates:
+        row = next(fact.iterancestors("{*}tr"), None)
+        if field != "restricted_cash":
+            if row is None:
+                continue
+            label = " ".join(" ".join(row.itertext()).lower().split())
+            if next(row.iterancestors("{*}table"), None) in balance_tables and re.match(
+                r"cash and (?:cash )?equivalents\s+(?=[$0-9])", label
+            ):
+                field = "cash_and_equivalents"
+            elif field == "cash_and_investments" or (
+                "restricted cash" not in label and "deposits with banks" not in label
+            ):
+                continue
+        amount = _amount(fact, field)
+        if amount < 0 or amounts.setdefault(field, amount) != amount:
+            return {}
+    if "cash_and_equivalents" in amounts and not amounts.get("restricted_cash"):
+        return {"cash_and_equivalents": amounts["cash_and_equivalents"]}
+    if "cash_including_restricted" in amounts and "restricted_cash" in amounts:
+        return {
+            key: amounts[key]
+            for key in ("cash_including_restricted", "restricted_cash")
+        }
+    return {}
+
+
+def _segment_debt(table, values, contexts, segments, usd):
+    current = {}
+    long = {}
+    totals = {}
+    for fact in table.iter(_IX + "nonFraction"):
+        ref = fact.get("contextRef")
+        ns, tag = _name(fact, fact.get("name", ""))
+        if fact.get("unitRef") not in usd or not _GAAP.fullmatch(ns):
+            continue
+        if ref in segments and tag in (
+            "DebtCurrent",
+            "LongTermDebtAndCapitalLeaseObligations",
+        ):
+            group = current if tag == "DebtCurrent" else long
+            member = segments[ref]
+            if member in group:
+                return
+            group[member] = _amount(fact, tag)
+        elif contexts.get(ref) is _INSTANT and tag in {
+            "AccountsPayableAndAccruedLiabilitiesCurrent",
+            "OtherLiabilitiesCurrent",
+            "LiabilitiesCurrent",
+            "OtherLiabilitiesNoncurrent",
+            "DeferredIncomeTaxLiabilitiesNet",
+            "Liabilities",
+        }:
+            if tag in totals:
+                return
+            totals[tag] = _amount(fact, tag)
+    if len(current) < 2 or current.keys() != long.keys():
+        return
+    due = sum(current.values())
+    later = sum(long.values())
+    current_total = (
+        due
+        + totals.get("AccountsPayableAndAccruedLiabilitiesCurrent", 0)
+        + totals.get("OtherLiabilitiesCurrent", 0)
+    )
+    full_total = (
+        current_total
+        + later
+        + totals.get("OtherLiabilitiesNoncurrent", 0)
+        + totals.get("DeferredIncomeTaxLiabilitiesNet", 0)
+    )
+    if current_total != totals.get("LiabilitiesCurrent") or full_total != totals.get(
+        "Liabilities"
+    ):
+        return
+    if (
+        current_total == values["current_liabilities"]
+        and full_total == values["total_liabilities"]
+    ):
+        return due, later
+
+
 def _unclassified_borrowings(tables, values, contexts, usd):
     debt = {
+        "CollateralizedFinancings",
+        "OtherBorrowings",
+        "SeniorNotes",
         "LineOfCredit",
         "LoansPayable",
         "NotesPayable",
@@ -387,6 +604,11 @@ def _unclassified_borrowings(tables, values, contexts, usd):
         "SecuredDebtExcludingPrivatePlacement",
     }
     other = {
+        "Deposits",
+        "TradingLiabilities",
+        "DerivativeLiabilities",
+        "PayablesToCustomers",
+        "EmployeeRelatedLiabilitiesCurrentAndNoncurrent",
         "OtherLiabilities",
         "LeaseLiability",
         "DividendsPayableCurrentAndNoncurrent",
@@ -413,14 +635,21 @@ def _unclassified_borrowings(tables, values, contexts, usd):
             ):
                 continue
             namespace, tag = _name(fact, fact.get("name", ""))
-            if not _GAAP.fullmatch(namespace) and not (
-                namespace.startswith(("http://", "https://"))
-                and tag
-                in {
-                    "LineOfCreditAndCommercialPaper",
-                    "SecuredDebtExcludingPrivatePlacement",
-                    "LeaseLiability",
-                }
+            if (
+                not _GAAP.fullmatch(namespace)
+                and not (
+                    tag == "PayablesToCustomers"
+                    and re.fullmatch(r"http://fasb[.]org/srt/[0-9]{4}", namespace)
+                )
+                and not (
+                    namespace.startswith(("http://", "https://"))
+                    and tag
+                    in {
+                        "LineOfCreditAndCommercialPaper",
+                        "SecuredDebtExcludingPrivatePlacement",
+                        "LeaseLiability",
+                    }
+                )
             ):
                 continue
             if tag not in relevant:
@@ -429,9 +658,11 @@ def _unclassified_borrowings(tables, values, contexts, usd):
                 break
             parts[tag] = _amount(fact, tag)
         else:
-            if parts.get("FinanceLeaseLiability") == values[
-                "finance_leases"
-            ] and not debt.intersection(parts):
+            if (
+                "FinanceLeaseLiability" in parts
+                and parts["FinanceLeaseLiability"] == values.get("finance_leases")
+                and not debt.intersection(parts)
+            ):
                 for label in ("OtherLiabilities", "LeaseLiability"):
                     if (
                         label in parts
@@ -446,50 +677,138 @@ def _unclassified_borrowings(tables, values, contexts, usd):
                 and sum(parts.values()) == values["total_liabilities"]
             ):
                 balances.append(parts)
-    if len(balances) == 1 and locations.intersection(balances[0].items()):
-        values["unclassified_borrowings"] = sum(
-            v for k, v in balances[0].items() if k in debt
-        )
+    if len(balances) != 1:
+        return
+    face = balances[0]
+    if "finance_leases" in values and not locations.intersection(face.items()):
+        return
+    if "finance_leases" not in values and (
+        "LeaseLiability" in face or "BelowMarketLeaseNet" in face
+    ):
+        return
+    values["unclassified_borrowings"] = sum(face[k] for k in debt.intersection(face))
 
 
-def _values(root, periods, locations, cik, start, end, duration, instant):
+def _listed_class(root, periods, classes, cik, end):
+    titles = set()
+    for fact in root.iter(_IX + "nonNumeric"):
+        namespace, tag = _name(fact, fact.get("name", ""))
+        if (
+            tag != "Security12bTitle"
+            or not re.fullmatch(r"http://xbrl[.]sec[.]gov/dei/[0-9]{4}", namespace)
+            or _NIL in fact.attrib
+        ):
+            continue
+        ref = fact.get("contextRef")
+        scope = periods.get(ref) or classes.get(ref)
+        if not scope or scope[0] != cik or scope[2] != end:
+            continue
+        title = " ".join(" ".join(fact.itertext()).split())
+        match = re.match(r"Class ([A-Z0-9]+) Common Stock\b", title, re.IGNORECASE)
+        if match:
+            label = f"CommonClass{match[1].upper()}Member"
+            if ref in classes and classes[ref][3] != label:
+                return None
+            titles.add(label)
+    return next(iter(titles)) if len(titles) == 1 else None
+
+
+def _unit(unit):
+    def measure(element):
+        if len(element) == 1 and element[0].tag == _X + "measure":
+            return _name(element[0], (element[0].text or "").strip())
+        return None
+
+    dollar = ("http://www.xbrl.org/2003/iso4217", "USD")
+    share = (_X[1:-1], "shares")
+    if measure(unit) == dollar:
+        return "usd"
+    if measure(unit) == share:
+        return "shares"
+    if len(unit) == 1 and unit[0].tag == _X + "divide" and len(unit[0]) == 2:
+        top, bottom = unit[0]
+        if (
+            top.tag == _X + "unitNumerator"
+            and bottom.tag == _X + "unitDenominator"
+            and measure(top) == dollar
+            and measure(bottom) == share
+        ):
+            return "eps"
+    return None
+
+
+def _values(root, periods, locations, classes, cik, start, end, duration, instant):
     contexts = {
         key: instant if first is None else duration
         for key, (issuer, first, last) in periods.items()
         if issuer == cik and last == end and first in (None, start)
     }
+    segments = {}
     if instant:
         for key, (issuer, closing, label) in locations.items():
             if issuer == cik and closing == end:
-                contexts[key] = {"FinanceLeaseLiability": label}
-    usd = {
-        unit.attrib["id"]
-        for unit in root.iter(_X + "unit")
-        if len(unit) == 1
-        and unit[0].tag == _X + "measure"
-        and _name(unit[0], (unit[0].text or "").strip())
-        == ("http://www.xbrl.org/2003/iso4217", "USD")
-    }
+                if isinstance(label, tuple):
+                    segments[key] = label
+                else:
+                    contexts[key] = {"FinanceLeaseLiability": label}
+    if classes and duration is _DURATION:
+        listed = _listed_class(root, periods, classes, cik, end)
+        contexts.update(
+            {
+                ref: _PER_SHARE
+                for ref, scope in classes.items()
+                if scope == (cik, start, end, listed)
+            }
+        )
+    units = {unit.attrib["id"]: _unit(unit) for unit in root.iter(_X + "unit")}
+    usd = {key for key, kind in units.items() if kind == "usd"}
     total_revenue = False
     tables = set()
+    balance_tables = set()
+    investing = []
+    cash = []
+    noncurrent_rows = {}
     lease_locations = {}
     precision = {}
     values = {}
     for fact in root.iter(_IX + "nonFraction"):
         concepts = contexts.get(fact.get("contextRef"))
-        if not concepts or fact.get("unitRef") not in usd:
+        if not concepts:
             continue
         namespace, concept = _name(fact, fact.get("name", ""))
         if _GAAP.fullmatch(namespace):
             field = concepts.get(concept)
+            if concepts is _INSTANT and concept in _CASH and fact.get("unitRef") in usd:
+                cash.append((fact, _CASH[concept]))
         elif concepts is _INSTANT and namespace.startswith(("https://", "http://")):
             field = _COMBINED.get(concept)
+            if concept.startswith("LongTermDebtExcludingCurrentMaturities"):
+                row = next(fact.iterancestors("{*}tr"), None)
+                if row is not None and re.search(
+                    r"long[- ]term debt\b", " ".join(row.itertext()), re.IGNORECASE
+                ):
+                    field = "additional_noncurrent_debt"
         else:
             continue
-        if field in ("total_liabilities", "finance_leases"):
+        if not field:
+            continue
+        expected = field.split("_")[-1] if concept in _PER_SHARE else "usd"
+        if units.get(fact.get("unitRef")) != expected:
+            continue
+        if concepts is _PER_SHARE:
+            field = "listed_" + field
+        if field in ("additional_noncurrent_debt", "debt_noncurrent"):
+            table = next(fact.iterancestors("{*}table"), None)
+            noncurrent_rows.setdefault(table, set()).add(field)
+        if field == "investing_cash_flow":
+            investing.append(fact)
+        if field in ("total_assets", "total_liabilities", "finance_leases"):
             table = next(fact.iterancestors("{*}table"), None)
             if table is not None:
-                tables.add(table)
+                if field == "total_assets":
+                    balance_tables.add(table)
+                else:
+                    tables.add(table)
         if field == "short_term_borrowings":
             paragraph = next(fact.iterancestors("{*}p", "{*}div"), None)
             if paragraph is not None and re.search(
@@ -529,6 +848,14 @@ def _values(root, periods, locations, cik, start, end, duration, instant):
                 re.IGNORECASE,
             ):
                 total_revenue = True
+        if concept == "InterestIncomeExpenseNonoperatingNet":
+            row = next(fact.iterancestors("{*}tr"), None)
+            if row is None or not re.match(
+                r"(?:net interest\b|interest(?:\W+(?:income|expense))*\W+net\b)",
+                " ".join(row.itertext()).strip(),
+                re.IGNORECASE,
+            ):
+                continue
         if field == "da":
             field = _da_source(fact, concept, contexts, usd)
         if not field:
@@ -550,12 +877,41 @@ def _values(root, periods, locations, cik, start, end, duration, instant):
         precision[field] = places, concept
         values[field] = value
 
-    if (
-        "current_liabilities" not in values
-        and "finance_leases" in values
-        and "total_liabilities" in values
+    if "additional_noncurrent_debt" in values and not any(
+        len(noncurrent_rows.get(table, ())) == 2 for table in balance_tables
     ):
-        _unclassified_borrowings(tables, values, contexts, usd)
+        values.pop("additional_noncurrent_debt")
+    if cash and "cash_and_equivalents" not in values:
+        values.update(_cash_fallback(cash, balance_tables))
+    if "total_liabilities" in values and values.keys().isdisjoint(
+        {
+            "debt_current",
+            "debt_noncurrent",
+            "debt_and_leases",
+            "debt_including_maturities",
+        }
+    ):
+        if "current_liabilities" not in values:
+            _unclassified_borrowings(tables, values, contexts, usd)
+        elif segments:
+            splits = {
+                _segment_debt(table, values, contexts, segments, usd)
+                for table in tables
+            }
+            splits.discard(None)
+            if len(splits) == 1:
+                values["debt_current"], values["debt_and_leases"] = splits.pop()
+    if values.keys().isdisjoint({"ppe_purchases", "productive_asset_purchases"}):
+        for anchor in investing:
+            rows = _investment_rows(anchor, contexts, usd)
+            for group in (_PLANT, _PROPERTY):
+                if rows.keys() >= set(group.values()):
+                    for key in group.values():
+                        if values.setdefault(key, rows[key]) != rows[key]:
+                            raise ValueError(f"Conflicting {key} facts")
+    for field in _PER_SHARE.values():
+        if "listed_" + field in values:
+            values.setdefault(field, values.pop("listed_" + field))
     for field, location in lease_locations.items():
         if values.setdefault(location, values[field]) != values[field]:
             raise ValueError(f"Conflicting {field} locations")

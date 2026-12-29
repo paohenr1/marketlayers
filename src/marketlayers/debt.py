@@ -35,6 +35,12 @@ def debt_metrics(facts: Mapping[str, int | Decimal]) -> dict[str, Decimal]:
     long = facts.get("noncurrent_debt_with_leases", facts.get("debt_noncurrent"))
     combined = facts.get("debt_and_leases")
     borrowings = facts.get("long_term_borrowings")
+    if "additional_noncurrent_debt" in facts:
+        if long is None or borrowings != long + facts["additional_noncurrent_debt"] + (
+            due or 0
+        ):
+            return {}
+        long += facts["additional_noncurrent_debt"]
     lease_due = facts.get("current_finance_leases")
     lease_long = facts.get("noncurrent_finance_leases")
     leases = facts.get("finance_leases")
@@ -96,8 +102,10 @@ def debt_metrics(facts: Mapping[str, int | Decimal]) -> dict[str, Decimal]:
         if inclusive is not None and due is not None and inclusive != combined + due:
             return {}
         long = combined
-    elif "unclassified_borrowings" in facts and leases is not None:
-        return _totals(facts, {}, Decimal(facts["unclassified_borrowings"]) + leases)
+    elif "unclassified_borrowings" in facts:
+        return _totals(
+            facts, {}, Decimal(facts["unclassified_borrowings"]) + (leases or 0)
+        )
     elif (lease_due or lease_long or leases) and not (
         "noncurrent_debt_with_leases" in facts
         and "current_maturities_with_leases" in facts
