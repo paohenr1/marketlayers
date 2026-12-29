@@ -5,6 +5,7 @@ EARNINGS_FIELDS = {
     "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest": "pretax_income",
     "IncomeTaxExpenseBenefit": "income_tax",
     "NetIncomeLossAttributableToNoncontrollingInterest": "noncontrolling_income",
+    "IncomeLossFromContinuingOperationsIncludingPortionAttributableToNoncontrollingInterest": "continuing_income",
     "ProfitLoss": "consolidated_net_income",
     "InterestIncomeExpenseNonoperatingNet": "interest_income_expense_net",
     "InterestIncomeExpenseNet": "interest_income_expense_net",
@@ -69,6 +70,15 @@ def _operating_income(facts):
     return income if income + other == pretax else None
 
 
+def pretax_income(facts):
+    if "pretax_income" in facts:
+        return facts["pretax_income"]
+    income = facts.get("continuing_income", facts.get("consolidated_net_income"))
+    if income is not None and "income_tax" in facts:
+        return income + facts["income_tax"]
+    return None
+
+
 class Metrics(dict[str, Decimal]):
     """Calculated values with reasons for estimates keyed by metric name."""
 
@@ -107,9 +117,7 @@ def earnings_metrics(facts: Mapping[str, int | Decimal]) -> Metrics:
     if da is not None:
         result["depreciation_and_amortization"] = Decimal(da)
 
-    pretax = facts.get("pretax_income")
-    if pretax is None and "consolidated_net_income" in facts and "income_tax" in facts:
-        pretax = facts["consolidated_net_income"] + facts["income_tax"]
+    pretax = pretax_income(facts)
     net = facts.get("interest_income_expense_net")
     expense = facts.get("interest_expense")
     if expense is not None and "interest_income" in facts:

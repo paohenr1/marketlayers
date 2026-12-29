@@ -41,7 +41,7 @@ must cover the exact date range. Balance sheet amounts use the closing date only
 | Dividends | `common_income`, `common_dividends_paid`, `dividends_paid`, `ordinary_dividends_paid`, `preferred_dividends_paid`, `preferred_income_claim`, `preferred_dividends`, `common_dividends_declared`, `common_cash_dividends_declared`, `dividend_per_share`, `declared_dividend_per_share` |
 | Equity | `common_shares`, `issued_shares`, `treasury_shares`, `preferred_equity`, `noncontrolling_equity`, `goodwill`, `other_intangibles`, `finite_intangibles`, `indefinite_intangibles`, `crypto_assets`, `licenses`, `trademarks`, `residual_intangibles` |
 | Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity`, `consolidated_equity` |
-| Earnings | `pretax_income`, `pretax_before_affiliates`, `statutory_tax_rate`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `operating_interest_expense`, `interest_income`, `investment_income` |
+| Earnings | `pretax_income`, `pretax_before_affiliates`, `statutory_tax_rate`, `continuing_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `operating_interest_expense`, `interest_income`, `investment_income` |
 | D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `finance_lease_depreciation`, `intangible_amortization` |
 | Borrowings | `debt_current`, `short_term_borrowings`, `short_term_bank_loans`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings` |
 | Debt including leases | `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
@@ -239,7 +239,10 @@ capital use this result when available.
 
 ### EBIT and EBITDA
 
-Start with pretax income, or derive it from consolidated net income plus income tax expense.
+Start with reported pretax income. If absent, add income tax expense to
+consolidated income from continuing operations. This keeps discontinued
+gains or losses out of EBIT and the effective tax rate. Use consolidated
+net income when the filing supplies no separate continuing amount.
 Add net interest expense (interest expense less interest income) and depreciation
 and amortization (D&A). Net interest can be negative. For the nonoperating net
 interest tag, require a row labeled as net interest. Some filings use this tag
