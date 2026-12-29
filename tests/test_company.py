@@ -220,3 +220,43 @@ def test_quarter_preserves_precision_when_the_comparison_is_rounded():
     later = comparative("2023-12-31", 1100, 1000, 92000)
     q4 = Company([year, nine, past, later]).quarterly()[0]
     assert q4.facts["revenue"] == 250_800_000
+
+
+def with_eps(document, amount, shares):
+    rows = "".join(
+        f'<ix:nonFraction name="g:EarningsPerShare{kind}" unitRef="per" contextRef="year">{amount}</ix:nonFraction>'
+        f'<ix:nonFraction name="g:WeightedAverageNumberOf{label}SharesOutstanding{suffix}" unitRef="stock" contextRef="year">{shares}</ix:nonFraction>'
+        for kind, label, suffix in (("Basic", "", "Basic"), ("Diluted", "Diluted", ""))
+    )
+    return document.replace(b"</html>", SHARE_UNITS + rows.encode() + b"</html>")
+
+
+def test_quarter_normalizes_a_disclosed_split_only_once():
+    nine = with_eps(filing("2023-09-30", 750, 75), "19.67", 435)
+    year = with_eps(filing("2023-12-31", 1000, 100), "2.53", 4344)
+    event = b"""
+    <x:unit id="ratio"><x:measure>x:pure</x:measure></x:unit>
+    <x:context id="split"><x:entity><x:identifier scheme="http://www.sec.gov/CIK">0000000123</x:identifier></x:entity>
+    <x:period><x:startDate>2023-11-14</x:startDate><x:endDate>2023-11-14</x:endDate></x:period></x:context>
+    <ix:nonFraction name="g:StockholdersEquityNoteStockSplitConversionRatio1" unitRef="ratio" contextRef="split"
+        xmlns:sec="http://www.sec.gov/inlineXBRL/transformation/2015-08-31" format="sec:numwordsen">ten</ix:nonFraction>"""
+    adjusted = year.replace(b"</html>", event + b"</html>")
+    q = Company([adjusted, nine]).quarterly()[0]
+    assert q.facts["diluted_eps"] == Decimal("0.56")
+    assert q.facts["basic_eps"] == Decimal("0.56")
+    assert "diluted_eps" in q.estimates
+    assert q.facts["operating_cash_flow"] == 25
+    for invalid in (
+        year,
+        adjusted.replace(b'unitRef="ratio"', b'unitRef="money"'),
+        adjusted.replace(b"2023-11-14", b"2024-01-15"),
+        adjusted.replace(b">ten<", b">nine<"),
+        adjusted.replace(b">4344<", b">435<", 1),
+    ):
+        q = Company([invalid, nine]).quarterly()[0]
+        assert "diluted_eps" not in q.facts
+        assert q.facts["operating_cash_flow"] == 25
+    already = with_eps(filing("2023-09-30", 750, 75), "1.97", 4350)
+    assert Company([adjusted, already]).quarterly()[0].facts["basic_eps"] == Decimal(
+        "0.56"
+    )

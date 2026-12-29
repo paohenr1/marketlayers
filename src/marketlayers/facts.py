@@ -127,6 +127,31 @@ def _name(node, value):
     return node.nsmap.get(prefix, ""), local
 
 
+_SMALL_INTEGERS = [
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+    "twenty",
+]
+
+
 def _amount(fact, field):
     text = "".join(fact.itertext()).strip()
     if _NIL in fact.attrib:
@@ -145,24 +170,24 @@ def _amount(fact, field):
             raise ValueError("Expected a plain numeric fact")
     if "format" in fact.attrib:
         namespace, transform = _name(fact, fact.get("format"))
-        if (
-            (
-                (namespace, transform)
-                == (
-                    "http://www.sec.gov/inlineXBRL/transformation/2015-08-31",
-                    "numwordsen",
-                )
-                and text.lower() in ("no", "none")
-            )
-            or (
-                (namespace, transform) == (_LEGACY, "zerodash")
-                and text in ("-", "\u2013", "\u2014")
-            )
-            or (
-                namespace in _TRANSFORMS
-                and transform == "fixed-zero"
-                and text.lower() in ("no", "none", "-", "\u2013", "\u2014", "0")
-            )
+        if (namespace, transform) == (
+            "http://www.sec.gov/inlineXBRL/transformation/2015-08-31",
+            "numwordsen",
+        ):
+            word = text.lower()
+            if word in ("no", "none"):
+                text = "0"
+            elif field == "stock_split_ratio" and word in _SMALL_INTEGERS:
+                text = str(_SMALL_INTEGERS.index(word))
+            else:
+                raise ValueError("Unsupported numeric format")
+        elif (
+            (namespace, transform) == (_LEGACY, "zerodash")
+            and text in ("-", "\u2013", "\u2014")
+        ) or (
+            namespace in _TRANSFORMS
+            and transform == "fixed-zero"
+            and text.lower() in ("no", "none", "-", "\u2013", "\u2014", "0")
         ):
             text = "0"
         elif not (
@@ -1840,8 +1865,24 @@ def _values(
         and first < start
     }
     windows = {}
+    splits = set()
     for fact in root.iter(_IX + "nonFraction"):
         ref = fact.get("contextRef")
+        if duration is _DURATION and fact.get("name", "").endswith(
+            ":StockholdersEquityNoteStockSplitConversionRatio1"
+        ):
+            event = periods.get(ref)
+            if (
+                event
+                and event[0] == cik
+                and event[1]
+                and start <= event[1] <= event[2] <= end
+                and units.get(fact.get("unitRef")) == "pure"
+                and _GAAP.fullmatch(_name(fact, fact.get("name"))[0])
+                and _NIL not in fact.attrib
+            ):
+                splits.add((event, _amount(fact, "stock_split_ratio")))
+            continue
         concepts = contexts.get(ref)
         scope = classes.get(ref)
         if (
@@ -2171,6 +2212,8 @@ def _values(
             values["interest_income_expense_net"] += separate
         elif values.setdefault("interest_income", separate) != separate:
             raise ValueError("Conflicting interest income facts")
+    if len(splits) == 1 and (ratio := splits.pop()[1]) > 0:
+        values["stock_split_ratio"] = ratio
     _financial_revenue(values, income_rows, net_revenue_tables)
     if len(amortizations) == 1:
         values.setdefault("intangible_amortization", amortizations.pop())
