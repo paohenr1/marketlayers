@@ -464,7 +464,10 @@ or divide dividends per share by positive diluted EPS. The reader can sum
 consecutive quarterly declarations covering the exact period in
 `summed_dividend_per_share`. It sets `estimated_common_dividends_paid` to zero
 only when both the cash flow and equity statements cover the period and
-indicate no common distribution. Both fallbacks appear in the ratio's
+indicate no common distribution. A cumulative statement pair ending on the
+quarter date can support the same zero estimate for the quarter. Evidence
+of a common payment anywhere in that cumulative period rules out this
+shortcut. Both fallbacks appear in the ratio's
 `.estimates` entry.
 
 ## Growth and trailing twelve months

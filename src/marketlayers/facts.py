@@ -1403,6 +1403,16 @@ def _values(
             )
             group[ref] = scope[4]
     sales_tables = {}
+    cumulative = {
+        ref: first
+        for ref, (issuer, first, last) in periods.items()
+        if duration is _DURATION
+        and issuer == cik
+        and last == end
+        and first
+        and first < start
+    }
+    windows = {}
     for fact in root.iter(_IX + "nonFraction"):
         ref = fact.get("contextRef")
         concepts = contexts.get(ref)
@@ -1416,6 +1426,16 @@ def _values(
         ):
             class_items.append((fact, scope[1], scope[3]))
         if not concepts:
+            if ref in cumulative:
+                ns, tag = _name(fact, fact.get("name", ""))
+                field = _DURATION.get(tag, "") if _GAAP.fullmatch(ns) else ""
+                if "dividend" in field and "preferred" not in field:
+                    cumulative.clear()
+                    windows.clear()
+                elif field == "investing_cash_flow":
+                    windows.setdefault(cumulative[ref], set()).update(
+                        fact.iterancestors("{*}table")
+                    )
             if ref in sales_members and fact.get("unitRef") in usd:
                 ns, tag = _name(fact, fact.get("name", ""))
                 table = next(fact.iterancestors("{*}table"), None)
@@ -1739,10 +1759,15 @@ def _values(
             )
             if dividends is not None:
                 values["summed_dividend_per_share"] = dividends
-        if investing and equity_tables and "summed_dividend_per_share" not in values:
-            for anchor in investing:
-                equity_tables.update(anchor.iterancestors("{*}table"))
-            if _no_common_distribution(equity_tables, periods, cik, start, end, usd):
+        if equity_tables and "summed_dividend_per_share" not in values:
+            first = start
+            if investing:
+                for anchor in investing:
+                    equity_tables.update(anchor.iterancestors("{*}table"))
+            elif len(windows) == 1:
+                first, tables = windows.popitem()
+                equity_tables.update(tables)
+            if _no_common_distribution(equity_tables, periods, cik, first, end, usd):
                 values["estimated_common_dividends_paid"] = Decimal(0)
     if "cover_shares" in values:
         values.setdefault("common_shares", values.pop("cover_shares"))
