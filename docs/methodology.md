@@ -372,6 +372,10 @@ same issuer and end one day before the period starts. If that balance sheet
 is missing, supply a matching earlier filing. Results cover the stated
 period without annualizing interim income.
 
+For consolidated returns, use reported group income when available.
+Otherwise add the signed noncontrolling share of earnings to parent income.
+A loss attributed to noncontrolling interests reduces the group total.
+
 - `return_on_assets` divides consolidated income by average total assets.
   Parent income is an estimate when group income is unavailable.
 - `return_on_equity` divides parent income by average parent equity. If the
