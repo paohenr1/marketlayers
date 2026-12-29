@@ -117,6 +117,10 @@ def calculate_metrics(
         operating = facts.get("operating_income", result.get("operating_income"))
         if operating is not None:
             result["operating_margin"] = Decimal(operating) / revenue
+            if "operating_income" in result.estimates:
+                result.estimates["operating_margin"] = result.estimates[
+                    "operating_income"
+                ]
         parent = facts.get("parent_net_income", result.get("parent_net_income"))
         if parent is not None:
             result["net_margin"] = Decimal(parent) / revenue

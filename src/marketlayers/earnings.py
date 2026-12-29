@@ -47,27 +47,39 @@ def _operating_income(facts):
     pretax = facts.get("pretax_income", facts.get("pretax_before_affiliates"))
     if gross is None or pretax is None:
         return None
-    income = Decimal(gross) - sum(facts.get(k, 0) for k in OPERATING_COSTS.values())
+    income = (
+        Decimal(gross)
+        + facts.get("operating_credits", 0)
+        - sum(facts.get(k, 0) for k in OPERATING_COSTS.values())
+    )
     other = sum(facts.get(k, 0) for k in OTHER_ITEMS.values())
-    if "total_expenses" in facts:
-        if facts.get("revenue") != pretax + facts["total_expenses"]:
-            return None
-        if "other_nonoperating_income" in facts:
-            total = Decimal(facts["total_expenses"])
-            unit = Decimal(1).scaleb(total.as_tuple().exponent)
-            if income + other == pretax or (
-                unit > 1
-                and abs(income + other - pretax) <= unit
-                and total.same_quantum(Decimal(pretax))
-                and total.same_quantum(Decimal(facts["other_nonoperating_income"]))
-            ):
-                return Decimal(pretax) - other
-            return None
-    if "net_interest_revenue" not in facts:
+    total = facts.get("total_expenses")
+    if total is not None and facts.get("revenue") != pretax + total:
+        return None
+    bundled = total is not None and "other_nonoperating_income" in facts
+    if not bundled and "net_interest_revenue" not in facts:
         other += facts.get(
             "interest_income_expense_net", -facts.get("interest_expense", 0)
         )
-    return income if income + other == pretax else None
+    checks = [income + other, pretax]
+    if "net_expenses" in facts:
+        total = facts["net_expenses"]
+        checks.append(gross - total)
+    difference = max(checks) - min(checks)
+    if difference:
+        if total is None or "other_nonoperating_income" not in facts:
+            return None
+        scale = Decimal(total).as_tuple().exponent
+        if (
+            scale <= 0
+            or difference > Decimal(1).scaleb(scale)
+            or any(
+                Decimal(v).as_tuple().exponent != scale
+                for v in (pretax, facts["other_nonoperating_income"])
+            )
+        ):
+            return None
+    return Decimal(pretax) - other if bundled else income
 
 
 def pretax_income(facts):
@@ -102,6 +114,7 @@ def earnings_metrics(facts: Mapping[str, int | Decimal]) -> Metrics:
         operating = _operating_income(facts)
         if operating is not None:
             result["operating_income"] = operating
+            estimates["operating_income"] = "gross profit and operating items"
     da = facts.get("cash_flow_da", facts.get("income_da"))
     if da is None:
         depreciation = facts.get("depreciation")

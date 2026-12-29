@@ -153,6 +153,63 @@ def test_operating_income_requires_reconciled_statement():
     assert "operating_income" not in metrics(rows + cell("OperatingIncomeLoss", 47))
 
 
+def test_reconcile_operating_credits_and_expenses():
+    def row(label, tag, value):
+        return f'<tr><td>{label}</td><td><ix:nonFraction name="{tag}" contextRef="year" unitRef="money" decimals="-3" scale="3">{value}</ix:nonFraction></td></tr>'
+
+    def metrics(body, note=""):
+        table = f'<table xmlns:example="https://example.org/2023">{body}</table>{note}'
+        return calculate_metrics(
+            read_filing(COVER.replace(b"</html>", table.encode() + b"</html>"))
+        )
+
+    base = (
+        row("Gross profit", "g:GrossProfit", 90)
+        + row("Selling costs", "g:SellingGeneralAndAdministrativeExpense", 30)
+        + row("Research", "g:ResearchAndDevelopmentExpense", 7)
+    )
+    credit = row(
+        "Intellectual property and custom development income",
+        "example:IntellectualPropertyAndCustomDevelopmentIncome",
+        6,
+    )
+    other = row("Other (income) and expense", "example:OtherExpenseAndIncome", 3)
+    interest = row("Interest expense", "g:InterestExpense", 5)
+    total = row("Total expense and other (income)", "example:ExpenseAndIncomeOther", 39)
+    pretax = row(
+        "Before tax",
+        "g:IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+        50,
+    )
+    body = base + credit + other + interest + total + pretax
+    direct = row("Operating profit", "example:OperatingProfit", 58)
+    reported = metrics(base + direct + other + interest + pretax)
+    assert reported["operating_margin"] == Decimal(58000) / 1200500000
+    assert "operating_income" not in reported.estimates
+    assert metrics(body + direct)["operating_income"] == 59000
+    values = metrics(body)
+    assert values["operating_income"] == 59000
+    assert values["operating_margin"] == Decimal(59000) / 1200500000
+    assert "operating_income" in values.estimates
+    for bad in (
+        body.replace("Intellectual property", "Investment"),
+        body.replace(">6<", ">10<"),
+        body.replace(">50<", ">48<"),
+        body.replace(">39<", ">35<"),
+        body.replace(credit, ""),
+    ):
+        assert "operating_income" not in metrics(bad)
+    fallback = metrics(base + other + pretax)
+    assert fallback["operating_income"] == 53000
+    assert "operating_income" not in metrics(base + other + interest + pretax)
+    costs = row("", "example:CostsExpensesAndOther", "1200450")
+    with_note = metrics(base + other + costs + pretax, f"<table>{interest}</table>")
+    assert with_note["operating_income"] == 53000
+    assert "operating_income" not in metrics(
+        base + other + costs.replace("1200450", "1200449") + pretax
+    )
+
+
 def test_rounded_expenses_use_reconciled_subtotal_without_note_interest():
     facts = {
         "revenue": Decimal("200E3"),
