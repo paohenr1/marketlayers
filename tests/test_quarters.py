@@ -196,3 +196,25 @@ def test_direct_interest_takes_precedence_over_cumulative(direct):
     assert not quarter.calculated.intersection(
         {"interest_income_expense_net", "interest_expense", "interest_income"}
     )
+
+
+def test_cash_flow_components_cover_both_operations_before_subtraction():
+    continuing = b'<ix:nonFraction name="g:NetCashProvidedByUsedInOperatingActivitiesContinuingOperations" contextRef="year" unitRef="money">52</ix:nonFraction>'
+    discontinued = b'<ix:nonFraction name="g:CashProvidedByUsedInOperatingActivitiesDiscontinuedOperations" contextRef="year" unitRef="money" sign="-">3</ix:nonFraction>'
+
+    def cash(body):
+        return read_filing(COVER.replace(b"</html>", body + b"</html>")).facts
+
+    assert "operating_cash_flow" not in calculate_metrics(cash(continuing))
+    parts = cash(continuing + discontinued)
+    assert calculate_metrics(parts, capex=5)["free_cash_flow"] == 44
+    assert (
+        standalone_quarter(HALF._replace(facts=parts), FIRST).facts[
+            "operating_cash_flow"
+        ]
+        == 4
+    )
+    zero = cash(continuing + discontinued.replace(b">3<", b">0<"))
+    assert calculate_metrics(zero)["operating_cash_flow"] == 52
+    reported = dict(parts, operating_cash_flow=49)
+    assert "operating_cash_flow" not in calculate_metrics(reported)

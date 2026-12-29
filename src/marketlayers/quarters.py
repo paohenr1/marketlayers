@@ -9,14 +9,18 @@ from .facts import (
     _PER_SHARE,
     _PLANT,
     _PROPERTY,
+    _SPLIT_FLOWS,
     Filing,
     Period,
     _year_apart,
 )
-from .ratios import calculate_metrics
+from .ratios import calculate_metrics, cash_flow_totals
 
 _ADDITIVE = (
-    set(_DURATION.values()) - set(_PER_SHARE.values()) - {"da", "statutory_tax_rate"}
+    set(_DURATION.values())
+    - set(_PER_SHARE.values())
+    - set(_SPLIT_FLOWS.values())
+    - {"da", "statutory_tax_rate"}
 ) | {
     *OPERATING_COSTS.values(),
     *OTHER_ITEMS.values(),
@@ -26,6 +30,7 @@ _ADDITIVE = (
     *_PROPERTY.values(),
     "estimated_common_dividends_paid",
     "common_dividends_with_equivalents",
+    "operating_net_interest_income",
     "cash_flow_da",
     "income_da",
     "note_da",
@@ -58,8 +63,11 @@ Quarter = Period
 
 
 def _period_inputs(facts):
+    if totals := cash_flow_totals(facts):
+        facts = {**facts, **totals}
     if (
-        "interest_income_expense_net" not in facts
+        "operating_net_interest_income" not in facts
+        and "interest_income_expense_net" not in facts
         and {"interest_income", "interest_expense"} <= facts.keys()
     ):
         return {

@@ -509,3 +509,62 @@ def test_mixed_investment_row_prevents_gross_interest_addback():
         b"Investment income (expense) and other", b"Gain on asset sales"
     )
     assert calculate_metrics(read_filing(other))["ebit"] == 89
+
+
+def test_operating_interest_is_already_in_bank_revenue():
+    body = b"""
+    <table><tr><td>Net interest income</td>
+    <td><ix:nonFraction name="g:InterestIncomeExpenseNet" contextRef="year" unitRef="money">46</ix:nonFraction></td></tr>
+    <tr><td>Noninterest income</td><td><ix:nonFraction name="g:NoninterestIncome" contextRef="year" unitRef="money">25</ix:nonFraction></td></tr>
+    <tr><td>Income tax</td><td><ix:nonFraction name="g:IncomeTaxExpenseBenefit" contextRef="year" unitRef="money">2</ix:nonFraction></td></tr>
+    <tr><td>Net income</td><td><ix:nonFraction name="g:NetIncomeLoss" contextRef="year" unitRef="money">7</ix:nonFraction></td></tr>
+    </table>"""
+    doc = COVER.replace(
+        b"RevenueFromContractWithCustomerExcludingAssessedTax", b"Other"
+    ).replace(b"</html>", body + b"</html>")
+    f = read_filing(doc)
+    m = calculate_metrics(dict(f.facts, pretax_income=9))
+    assert m["revenue"] == 71 and m["net_margin"] == Decimal(7) / 71
+    assert "ebit" not in m
+    total = b'<tr><td>Total net revenue</td><td><ix:nonFraction name="g:RevenuesNetOfInterestExpense" contextRef="year" unitRef="money">71</ix:nonFraction></td></tr>'
+    reported = doc.replace(b"</table>", total + b"</table>")
+    assert read_filing(reported).facts["revenue"] == 71
+    with pytest.raises(ValueError, match="revenue"):
+        read_filing(reported.replace(b">71<", b">72<"))
+    partial = doc.replace(b'NoninterestIncome"', b'NoninterestIncomeOther"')
+    assert "revenue" not in calculate_metrics(read_filing(partial))
+
+
+def test_interest_income_in_other_income_offsets_expense_only_once():
+    doc = COVER.replace(
+        b"</html>",
+        b"""
+    <table><tr><td>Interest expense, net</td><td><ix:nonFraction name="g:InterestExpense" contextRef="year" unitRef="money">7</ix:nonFraction></td></tr></table>
+    <p>Interest income is recognized in other non-operating income. We recorded <ix:nonFraction name="g:InterestIncomeExpenseNet" contextRef="year" unitRef="money">5</ix:nonFraction> of interest income.</p></html>""",
+    )
+    assert read_filing(doc).facts["interest_income_expense_net"] == -2
+    with pytest.raises(ValueError, match="Conflicting"):
+        read_filing(doc.replace(b"other non-operating", b"operating"))
+
+
+def test_gross_broker_revenues_reconcile_to_net_before_calculation():
+    doc = COVER.replace(
+        b"RevenueFromContractWithCustomerExcludingAssessedTax", b"Other"
+    ).replace(
+        b"</html>",
+        b"""
+    <table>
+    <tr><td>Total revenues</td><td><ix:nonFraction name="g:Revenues" contextRef="year" unitRef="money">127</ix:nonFraction></td></tr>
+    <tr><td>Interest expense</td><td><ix:nonFraction name="g:InterestExpenseOperating" contextRef="year" unitRef="money">12</ix:nonFraction></td></tr>
+    <tr><td>Net revenues</td><td><ix:nonFraction name="g:RevenuesNetOfInterestExpense" contextRef="year" unitRef="money">115</ix:nonFraction></td></tr>
+    </table></html>""",
+    )
+    assert read_filing(doc).facts["revenue"] == 115
+    assert (
+        read_filing(doc.replace(b"InterestExpenseOperating", b"InterestExpense")).facts[
+            "operating_interest_expense"
+        ]
+        == 12
+    )
+    with pytest.raises(ValueError, match="revenue"):
+        read_filing(doc.replace(b">127<", b">128<"))

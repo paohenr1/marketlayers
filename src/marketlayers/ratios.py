@@ -5,7 +5,7 @@ from decimal import Decimal
 from .debt import debt_metrics
 from .earnings import Metrics, earnings_metrics
 from .equity import add_equity_metrics, add_valuation
-from .facts import Filing, Period, _capital_components
+from .facts import _ACTIVITIES, Filing, Period, _capital_components
 
 
 def gross_margin(revenue: int | Decimal, cost_of_revenue: int | Decimal) -> Decimal:
@@ -14,6 +14,17 @@ def gross_margin(revenue: int | Decimal, cost_of_revenue: int | Decimal) -> Deci
         raise ValueError("Gross margin is undefined for zero revenue")
     sales = Decimal(revenue)
     return (sales - Decimal(cost_of_revenue)) / sales
+
+
+def cash_flow_totals(facts):
+    totals = {}
+    for activity in _ACTIVITIES:
+        field = activity.lower() + "_cash_flow"
+        continuing = facts.get("continuing_" + field)
+        discontinued = facts.get("discontinued_" + field)
+        if field not in facts and continuing is not None and discontinued is not None:
+            totals[field] = Decimal(continuing) + discontinued
+    return totals
 
 
 def calculate_metrics(
@@ -78,15 +89,26 @@ def calculate_metrics(
     add_equity_metrics(facts, result)
     add_valuation(facts, result, closing_price)
 
+    result.update(cash_flow_totals(facts))
     if capex is None:
         capex = facts.get("productive_asset_purchases", facts.get("ppe_purchases"))
     if capex is None and (components := _capital_components(facts.keys())):
         first, *rest = components
         capex = sum((facts[key] for key in rest), facts[first])
-    if capex is not None and "operating_cash_flow" in facts:
-        result["free_cash_flow"] = Decimal(facts["operating_cash_flow"]) - abs(capex)
+    operating_cash = facts.get("operating_cash_flow", result.get("operating_cash_flow"))
+    if capex is not None and operating_cash is not None:
+        result["free_cash_flow"] = Decimal(operating_cash) - abs(capex)
 
     revenue = facts.get("revenue")
+    if (
+        revenue is None
+        and {"operating_net_interest_income", "noninterest_income"} <= facts.keys()
+    ):
+        revenue = (
+            Decimal(facts["operating_net_interest_income"])
+            + facts["noninterest_income"]
+        )
+        result["revenue"] = revenue
     if revenue:
         if "gross_profit" in facts:
             result["gross_margin"] = Decimal(facts["gross_profit"]) / revenue
