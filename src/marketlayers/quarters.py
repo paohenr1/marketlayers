@@ -12,6 +12,8 @@ from .facts import (
     _SPLIT_FLOWS,
     Filing,
     Period,
+    _annual,
+    _days,
     _year_apart,
 )
 from .ratios import calculate_metrics, cash_flow_totals
@@ -231,16 +233,13 @@ def trailing_year(*periods: Filing | Period) -> Period:
     last = periods[-1]
     start = periods[0].start
 
-    def days(p):
-        return (date.fromisoformat(p.end) - date.fromisoformat(p.start)).days + 1
-
     if len(periods) == 3:
         prior, annual, current = periods
         if (
             annual.start != prior.start
-            or not 364 <= days(annual) <= 371
-            or not 84 <= days(prior) <= 294
-            or not 84 <= days(current) <= 294
+            or not _annual(annual)
+            or not 84 <= _days(prior) <= 294
+            or not 84 <= _days(current) <= 294
             or not _year_apart(current.end, prior.end)
             or date.fromisoformat(annual.end) + timedelta(days=1)
             != date.fromisoformat(current.start)
@@ -250,7 +249,7 @@ def trailing_year(*periods: Filing | Period) -> Period:
             )
         start = (date.fromisoformat(prior.end) + timedelta(days=1)).isoformat()
     elif len(periods) == 4 and (
-        any(not 84 <= days(p) <= 112 for p in periods)
+        any(not 84 <= _days(p) <= 112 for p in periods)
         or any(
             date.fromisoformat(a.end) + timedelta(days=1) != date.fromisoformat(b.start)
             for a, b in itertools.pairwise(periods)

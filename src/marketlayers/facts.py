@@ -249,7 +249,7 @@ def _read(document, annual_report, cik, start, end, duration, instant):
         start
     ) > date.fromisoformat(end):
         raise ValueError("Expected a ten-digit CIK and an ordered date range")
-    return _values(*_parse(document, annual_report), cik, start, end, duration, instant)
+    return _values(_parse(document, annual_report), cik, start, end, duration, instant)
 
 
 def _xml(document):
@@ -311,11 +311,14 @@ def _parse(document, annual_report=None):
         root.append(report)
 
     ids = set()
+    units = {}
     for item in root.iter(_X + "context", _X + "unit"):
         key = item.get("id")
         if not key or key in ids:
             raise ValueError("Missing or duplicate XBRL identifier")
         ids.add(key)
+        if item.tag == _X + "unit":
+            units[key] = _unit(item)
 
     contexts = {}
     locations = {}
@@ -407,29 +410,18 @@ def _parse(document, annual_report=None):
                         axis,
                         label,
                     )
-                if (
-                    _GAAP.fullmatch(ns)
-                    and ns == domain
-                    and axis == "StatementEquityComponentsAxis"
-                    and label in _EQUITY_COMPONENTS
-                    and len(period) == 1
-                ):
+                if len(period) == 1 and ns == domain and _GAAP.fullmatch(ns):
+                    if axis == "BalanceSheetLocationAxis" and label in _LEASE_LOCATIONS:
+                        label = _LEASE_LOCATIONS[label]
+                    elif (
+                        axis != "StatementEquityComponentsAxis"
+                        or label not in _EQUITY_COMPONENTS
+                    ):
+                        continue
                     locations[ctx.attrib["id"]] = (
                         issuer.text,
                         period.findtext(_X + "instant"),
                         label,
-                    )
-                elif (
-                    _GAAP.fullmatch(ns)
-                    and ns == domain
-                    and axis == "BalanceSheetLocationAxis"
-                    and label in _LEASE_LOCATIONS
-                    and len(period) == 1
-                ):
-                    locations[ctx.attrib["id"]] = (
-                        issuer.text,
-                        period.findtext(_X + "instant"),
-                        _LEASE_LOCATIONS[label],
                     )
             continue
         if len(period) == 1 and period.find(_X + "instant") is not None:
@@ -448,7 +440,8 @@ def _parse(document, annual_report=None):
                 period.findtext(_X + "startDate"),
                 period.findtext(_X + "endDate"),
             )
-    return root, contexts, locations, classes, other_members
+    usd = {key for key, kind in units.items() if kind == "usd"}
+    return root, contexts, locations, classes, other_members, units, usd
 
 
 class Period(NamedTuple):
@@ -482,8 +475,16 @@ def read_with_opening(
     parsed = _parse(document, annual_report)
     current = _reported(parsed, _cover(parsed[0], parsed[1], quarter), quarter)
     day = (date.fromisoformat(current.start) - timedelta(days=1)).isoformat()
-    balances = _values(*parsed, current.cik, day, day, {}, _INSTANT)
+    balances = _values(parsed, current.cik, day, day, {}, _INSTANT)
     return current, Filing(current.cik, day, day, balances)
+
+
+def _days(period):
+    return (date.fromisoformat(period.end) - date.fromisoformat(period.start)).days + 1
+
+
+def _annual(period):
+    return 364 <= _days(period) <= 371
 
 
 def _year_apart(later, earlier):
@@ -623,7 +624,7 @@ _QUARTER_TOTALS = {
 
 
 def _reported(parsed, selected, quarter, cover_end=None):
-    facts = _values(*parsed, *selected, _DURATION, _INSTANT, cover_end)
+    facts = _values(parsed, *selected, _DURATION, _INSTANT, cover_end)
     if quarter and _QUARTER_TOTALS.isdisjoint(facts):
         raise ValueError("No directly reported quarterly income or cash flow")
     return Filing(*selected, facts)
@@ -784,16 +785,20 @@ def _note_interest(table, total, contexts, members, usd):
     return interest if _reconciles(parts, target, precision, interest) else None
 
 
+def _usd_facts(table, contexts, usd, period):
+    for item in table.iter(_IX + "nonFraction"):
+        if (
+            contexts.get(item.get("contextRef")) is period
+            and item.get("unitRef") in usd
+        ):
+            yield item
+
+
 def _statement_interest(table, contexts, usd):
     pair = {}
     amounts = {}
     anchors = set()
-    for item in table.iter(_IX + "nonFraction"):
-        if (
-            contexts.get(item.get("contextRef")) is not _DURATION
-            or item.get("unitRef") not in usd
-        ):
-            continue
+    for item in _usd_facts(table, contexts, usd, _DURATION):
         ns, tag = _name(item, item.get("name", ""))
         if tag == "OtherFinancialIncomeExpenseNet" and ns.startswith(
             ("https://", "http://")
@@ -933,12 +938,7 @@ def _investment_rows(anchor, contexts, usd):
     if table is None:
         return {}
     rows = {}
-    for fact in table.iter(_IX + "nonFraction"):
-        if (
-            contexts.get(fact.get("contextRef")) is not _DURATION
-            or fact.get("unitRef") not in usd
-        ):
-            continue
+    for fact in _usd_facts(table, contexts, usd, _DURATION):
         ns, tag = _name(fact, fact.get("name", ""))
         if _GAAP.fullmatch(ns):
             field = _PROPERTY.get(tag)
@@ -1067,12 +1067,7 @@ def _da_source(fact, concept, contexts, usd):
     ):
         return None
     source = "note_da"
-    for item in table.iter(_IX + "nonFraction"):
-        if (
-            contexts.get(item.get("contextRef")) is not _DURATION
-            or item.get("unitRef") not in usd
-        ):
-            continue
+    for item in _usd_facts(table, contexts, usd, _DURATION):
         namespace, name = _name(item, item.get("name", ""))
         if _GAAP.fullmatch(namespace):
             if name == "NetCashProvidedByUsedInOperatingActivities":
@@ -1180,12 +1175,7 @@ def _prefer_debt_split(values, precision):
 
 def _debt_schedule(table, contexts, usd):
     items = {}
-    for fact in table.iter(_IX + "nonFraction"):
-        if (
-            contexts.get(fact.get("contextRef")) is not _INSTANT
-            or fact.get("unitRef") not in usd
-        ):
-            continue
+    for fact in _usd_facts(table, contexts, usd, _INSTANT):
         ns, tag = _name(fact, fact.get("name", ""))
         if (
             tag
@@ -1312,12 +1302,7 @@ def _locate_leases(values, locations, tables, contexts, usd):
 def _classified_borrowings(table, values, contexts, usd):
     amounts = {}
     current = True
-    for fact in table.iter(_IX + "nonFraction"):
-        if (
-            contexts.get(fact.get("contextRef")) is not _INSTANT
-            or fact.get("unitRef") not in usd
-        ):
-            continue
+    for fact in _usd_facts(table, contexts, usd, _INSTANT):
         ns, tag = _name(fact, fact.get("name", ""))
         if not _GAAP.fullmatch(ns):
             continue
@@ -1521,12 +1506,7 @@ def _unclassified_borrowings(tables, values, contexts, usd):
     locations = set()
     for table in tables:
         parts = {}
-        for fact in table.iter(_IX + "nonFraction"):
-            if (
-                contexts.get(fact.get("contextRef")) is not _INSTANT
-                or fact.get("unitRef") not in usd
-            ):
-                continue
+        for fact in _usd_facts(table, contexts, usd, _INSTANT):
             namespace, tag = _name(fact, fact.get("name", ""))
             if tag not in relevant:
                 continue
@@ -1616,11 +1596,12 @@ def _unit(unit):
 
     dollar = ("http://www.xbrl.org/2003/iso4217", "USD")
     share = (_X[1:-1], "shares")
-    if measure(unit) == (_X[1:-1], "pure"):
+    kind = measure(unit)
+    if kind == (_X[1:-1], "pure"):
         return "pure"
-    if measure(unit) == dollar:
+    if kind == dollar:
         return "usd"
-    if measure(unit) == share:
+    if kind == share:
         return "shares"
     if len(unit) == 1 and unit[0].tag == _X + "divide" and len(unit[0]) == 2:
         top, bottom = unit[0]
@@ -1824,19 +1805,8 @@ def _no_common_distribution(anchors, periods, cik, start, end, usd):
     return cash and equity
 
 
-def _values(
-    root,
-    periods,
-    locations,
-    classes,
-    other_members,
-    cik,
-    start,
-    end,
-    duration,
-    instant,
-    cover_end=None,
-):
+def _values(parsed, cik, start, end, duration, instant, cover_end=None):
+    root, periods, locations, classes, other_members, units, usd = parsed
     contexts = {
         key: instant if first is None else duration
         for key, (issuer, first, last) in periods.items()
@@ -1863,8 +1833,6 @@ def _values(
                 if scope == (cik, start, end, listed)
             }
         )
-    units = {unit.attrib["id"]: _unit(unit) for unit in root.iter(_X + "unit")}
-    usd = {key for key, kind in units.items() if kind == "usd"}
     total_revenue = False
     tables = set()
     balance_tables = set()
