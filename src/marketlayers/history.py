@@ -34,29 +34,31 @@ _BALANCES = BALANCE_TAGS.keys() | {
     "closing_price",
 }
 _EPS = {"basic_eps", "diluted_eps"}
+_SHARES = {
+    "basic_shares",
+    "diluted_shares",
+    "common_shares",
+    "issued_shares",
+    "treasury_shares",
+}
+_PER_SHARE = _EPS | {
+    "declared_dividend_per_share",
+    "dividend_per_share",
+    "closing_price",
+}
+_SPLIT_FIELDS = _SHARES | _PER_SHARE
 _FLOWS = (
-    (
-        FLOW_TAGS.keys()
-        | {
-            "net_interest_income",
-            "common_dividends_with_equivalents",
-            "ordinary_dividends_paid",
-            "income_da",
-            "note_da",
-            "property_purchases",
-            "property_deposits",
-        }
-    )
-    - _EPS
-    - {
-        "basic_shares",
-        "diluted_shares",
-        "statutory_tax_rate",
-        "stock_split_ratio",
-        "dividend_per_share",
-        "declared_dividend_per_share",
-    }
-)
+    FLOW_TAGS.keys() - _SPLIT_FIELDS - {"statutory_tax_rate", "stock_split_ratio"}
+) | {
+    "net_interest_income",
+    "common_dividends_with_equivalents",
+    "ordinary_dividends_paid",
+    "income_da",
+    "note_da",
+    "property_purchases",
+    "property_deposits",
+}
+_QUARTER_FLOWS = _FLOWS | _EPS
 _GROWTH = _EPS | {
     "revenue",
     "gross_profit",
@@ -98,25 +100,22 @@ def _flows(facts):
 
 def standalone_quarter(current, previous, reported=None):
     if previous is None and _quarter_span(current.start, current.end):
-        if reported and reported[:3] != current[:3]:
-            raise ValueError("Reported quarter does not match")
-        return Period(
-            *current[:3], current.facts | (reported.facts if reported else {})
-        )
-    start = _next(previous.end) if previous else reported and reported.start
-    if not start or start < current.start or not _quarter_span(start, current.end):
-        raise ValueError("Expected one fiscal quarter")
-    if reported and reported[:3] != (current.cik, start, current.end):
-        raise ValueError("Reported quarter does not match")
-    amounts = {k: v for k, v in current.facts.items() if k in _BALANCES}
+        start, amounts = current.start, current.facts.copy()
+    else:
+        start = _next(previous.end) if previous else reported and reported.start
+        if not start or start < current.start or not _quarter_span(start, current.end):
+            raise ValueError("Expected one fiscal quarter")
+        amounts = {k: v for k, v in current.facts.items() if k in _BALANCES}
     if reported:
+        if reported[:3] != (current.cik, start, current.end):
+            raise ValueError("Reported quarter does not match")
         amounts.update(reported.facts)
     derived = {}
     if previous:
         if previous[:2] != current[:2] or previous.end < current.start:
             raise ValueError("Expected matching cumulative periods")
         now, before = _flows(current.facts), _flows(previous.facts)
-        for key in ((_FLOWS | _EPS) & now.keys() & before.keys()) - amounts.keys():
+        for key in _QUARTER_FLOWS.intersection(now, before).difference(amounts):
             prior = before[key]
             if key in _EPS and "stock_split_ratio" in current.facts:
                 ratio = current.facts["stock_split_ratio"]
@@ -133,8 +132,7 @@ def standalone_quarter(current, previous, reported=None):
 def trailing_year(*periods):
     _one_issuer(periods)
     if len(periods) == 1 and is_annual(periods[0]):
-        year = periods[0]
-        return Period(*year)
+        return Period(*periods[0])
     if len(periods) == 3:
         prior, year, current = periods
         start = _next(prior.end)
@@ -203,11 +201,8 @@ def _effective(facts):
 
 def _capital(facts):
     equity = facts.get("consolidated_equity", facts.get("parent_equity"))
-    if equity is None:
-        return None
-    borrowed = debt(facts).get("total_debt")
-    if borrowed is not None:
-        return equity + borrowed
+    if equity is not None and (total := debt(facts).get("total_debt")) is not None:
+        return equity + total
 
 
 def returns(current, opening=None, *, history=()):
@@ -264,8 +259,8 @@ class History:
         _one_issuer(r.filing for r in reports)
         self.reports = reports
         self.periods = periods = {}
-        self.revised = revised = {}
-        self.confirmed = confirmed = {}
+        self.revised = {}
+        self.confirmed = {}
         applied = set()
         for report in reports:
             filing = report.filing
@@ -275,39 +270,23 @@ class History:
                 applied.add(event)
                 for dates, prior in periods.items():
                     facts = prior.facts
-                    adjusted = set()
-                    for key in facts.keys() & (
-                        _EPS
-                        | {
-                            "declared_dividend_per_share",
-                            "dividend_per_share",
-                            "closing_price",
-                        }
-                    ):
-                        facts[key] /= ratio
-                        adjusted.add(key)
-                    for key in facts.keys() & {
-                        "basic_shares",
-                        "diluted_shares",
-                        "common_shares",
-                        "issued_shares",
-                        "treasury_shares",
-                    }:
-                        facts[key] *= ratio
-                        adjusted.add(key)
-                    periods[dates] = prior._replace(
-                        calculated=prior.calculated | adjusted
-                    )
+                    adjusted = facts.keys() & _SPLIT_FIELDS
+                    for key in adjusted:
+                        value = facts[key]
+                        facts[key] = value * ratio if key in _SHARES else value / ratio
+                    if adjusted:
+                        periods[dates] = prior._replace(
+                            calculated=prior.calculated | adjusted
+                        )
             for p in (filing, report.quarter, *report.comparatives):
                 if p is None:
                     continue
                 if p.cik != filing.cik:
                     raise ValueError("Comparative issuer mismatch")
                 dates = p.start, p.end
-                previous = periods.get(dates, Period(*p[:3], {}))
+                previous = periods.setdefault(dates, Period(*p[:3], {}))
                 facts = previous.facts
-                changes = revised.setdefault(dates, {})
-                seen = confirmed.setdefault(dates, {})
+                seen = self.confirmed.setdefault(dates, {})
                 for key, value in p.facts.items():
                     if key == "stock_split_ratio" and report.splits:
                         continue
@@ -320,24 +299,27 @@ class History:
                         if new_unit > old_unit and difference < new_unit:
                             continue
                         if difference > old_unit / 2:
-                            changes[key] = filing.start, filing.end
+                            self.revised.setdefault(dates, {})[key] = filing[1:3]
                     facts[key] = value
-                periods[dates] = Period(
-                    *p[:3], facts, previous.calculated.difference(p.facts)
-                )
+                if previous.calculated:
+                    periods[dates] = previous._replace(
+                        calculated=previous.calculated.difference(p.facts)
+                    )
         self.annual = tuple(
             periods[r.filing[1:3]] for r in reports if is_annual(r.filing)
         )
 
     def _compatible(self, first, *others):
-        revised, confirmed = self.revised, self.confirmed
         dates = [p[1:3] for p in (first, *others)]
+        changes = [self.revised[d] for d in dates if d in self.revised]
+        if not changes:
+            return first
         facts = first.facts.copy()
-        for key in set().union(*(revised.get(d, {}) for d in dates)):
-            updates = [revised[d][key] for d in dates if key in revised.get(d, {})]
+        for key in set().union(*changes):
+            updates = [c[key] for c in changes if key in c]
             latest_year = max(updates)[0]
             change = min(end for start, end in updates if start == latest_year)
-            if any(confirmed.get(d, {}).get(key, d[1]) < change for d in dates):
+            if any(self.confirmed.get(d, {}).get(key, d[1]) < change for d in dates):
                 facts.pop(key, None)
         return first._replace(facts=facts)
 
@@ -362,14 +344,11 @@ class History:
             if _quarter_span(current.start, current.end):
                 result.append(current)
                 continue
-            previous = next(
-                (
-                    p
-                    for p in by_start[current.start]
-                    if _quarter_span(_next(p.end), current.end)
-                ),
-                None,
-            )
+            for previous in by_start[current.start]:
+                if _quarter_span(_next(previous.end), current.end):
+                    break
+            else:
+                previous = None
             if report.quarter:
                 reported = periods[report.quarter[1:3]]
             elif previous:
@@ -380,19 +359,14 @@ class History:
                     continue
             if previous:
                 previous = self._compatible(previous, current)
-                if reported:
+                if reported and (changes := self.revised.get(current[1:3])):
                     seen = self.confirmed[reported[1:3]]
-                    available = _BALANCES | ((_FLOWS | _EPS) & previous.facts.keys())
-                    newer = {
-                        key
-                        for key, (_, changed) in self.revised[current[1:3]].items()
-                        if key in available and changed > seen.get(key, current.end)
-                    }
-                    reported = reported._replace(
-                        facts={
-                            k: v for k, v in reported.facts.items() if k not in newer
-                        }
-                    )
+                    facts = reported.facts.copy()
+                    available = _BALANCES | _QUARTER_FLOWS.intersection(previous.facts)
+                    for key in changes.keys() & available:
+                        if changes[key][1] > seen.get(key, current.end):
+                            facts.pop(key, None)
+                    reported = reported._replace(facts=facts)
             quarter = standalone_quarter(current, previous, reported)
             if reported and reported.calculated:
                 quarter = quarter._replace(
@@ -406,7 +380,7 @@ class History:
         by_start, _, years = self._calendar
         quarter_ends = None
         result = []
-        for report in self.reports:
+        for index, report in enumerate(self.reports):
             current = self.periods[report.filing[1:3]]
             if is_annual(current):
                 result.append(current)
@@ -426,6 +400,8 @@ class History:
                     result.append(trailing_year(prior, year, current))
                     continue
             if quarter_ends is None:
+                if index < 3:
+                    continue
                 quarter_ends = {q.end: i for i, q in enumerate(self.quarterly, 1)}
             stop = quarter_ends.get(current.end, 0)
             if stop < 4:
