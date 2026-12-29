@@ -1,0 +1,136 @@
+import io
+import json
+import os
+
+import pytest
+from test_company import filing
+
+from marketlayers import Company, calculate_metrics
+
+
+def fake_sec(monkeypatch):
+    monkeypatch.setattr("marketlayers.sec.time.sleep", lambda _: None)
+    calls = []
+    documents = {
+        "company_tickers.json": {"0": {"ticker": "ABC", "cik_str": 123}},
+        "CIK0000000123.json": {
+            "cik": "123",
+            "filings": {
+                "recent": {
+                    "form": ["10-Q", "10-K/A", "10-K", "8-K"],
+                    "reportDate": [
+                        "2024-03-31",
+                        "2023-12-31",
+                        "2023-12-31",
+                        "2023-10-31",
+                    ],
+                    "accessionNumber": [
+                        f"0000000123-24-00000{i}" for i in range(4, 0, -1)
+                    ],
+                    "primaryDocument": ["q.htm", "cover.htm", "year.htm", "other.htm"],
+                },
+                "files": [{"name": "CIK0000000123-submissions-001.json"}],
+            },
+        },
+        "CIK0000000123-submissions-001.json": {
+            "form": ["10-Q", "10-K"],
+            "reportDate": ["2023-09-30", "2022-12-31"],
+            "accessionNumber": ["0000000123-23-000003", "0000000123-23-000001"],
+            "primaryDocument": ["nine.htm", "old.htm"],
+        },
+        "nine.htm": filing("2023-09-30", 750, 65),
+        "year.htm": filing("2023-12-31", 1000, 100),
+        "q.htm": filing("2023-03-31", 260, 20).replace(b"2023-", b"2024-"),
+        "old.htm": filing("2023-12-31", 850, 80).replace(b"2023-", b"2022-"),
+    }
+
+    def serve(req, timeout):
+        assert "user@example.org" in req.get_header("User-agent")
+        calls.append(req.full_url)
+        data = documents[req.full_url.split("/")[-1]]
+        return io.BytesIO(
+            data if isinstance(data, bytes) else json.dumps(data).encode()
+        )
+
+    monkeypatch.setenv("SEC_CONTACT_EMAIL", "user@example.org")
+    monkeypatch.setattr("urllib.request.urlopen", serve)
+    return calls, documents
+
+
+def test_history_downloads_once_and_refreshes_only_the_index(tmp_path, monkeypatch):
+    calls, _ = fake_sec(monkeypatch)
+    company = Company("abc", cache_dir=tmp_path)
+    assert company.cik == "0000000123"
+    assert [y.end for y in company.annual()] == ["2023-12-31"]
+    assert [q.facts["operating_cash_flow"] for q in company.quarterly()] == [35, 20]
+    assert (
+        "https://www.sec.gov/Archives/edgar/data/123/000000012324000002/year.htm"
+        in calls
+    )
+    assert len(calls) == 6
+    calls.clear()
+    assert Company("ABC", cache_dir=tmp_path).quarterly() == company.quarterly()
+    assert not calls
+    for file in tmp_path.rglob("*.gz"):
+        os.utime(file, (file.stat().st_mtime - 3700,) * 2)
+    Company("ABC", cache_dir=tmp_path)
+    assert len(calls) == 2 and all("/submissions/" in u for u in calls)
+    calls.clear()
+    older = Company("ABC", years=2, cache_dir=tmp_path)
+    assert len(older.annual()) == 2
+    assert len(calls) == 1 and calls[0].endswith("/old.htm")
+    assert calculate_metrics(older.annual()[-1]) == calculate_metrics(
+        company.annual()[-1]
+    )
+
+
+def test_bad_filing_cannot_poison_cache(tmp_path, monkeypatch):
+    _, documents = fake_sec(monkeypatch)
+    correct = documents["year.htm"]
+    for bad in (
+        correct.replace(b"0000000123", b"0000000999"),
+        filing("2023-06-30", 500, 50),
+    ):
+        documents["year.htm"] = bad
+        with pytest.raises(ValueError, match="match"):
+            Company("ABC", cache_dir=tmp_path)
+    documents["year.htm"] = correct
+    assert (
+        Company("ABC", cache_dir=tmp_path).annual()[0].facts["revenue"] == 1_000_000_000
+    )
+
+
+def test_invalid_input_makes_no_filing_requests(tmp_path, monkeypatch):
+    calls, _ = fake_sec(monkeypatch)
+    with pytest.raises(ValueError, match="years"):
+        Company("ABC", years=0, cache_dir=tmp_path)
+    for ticker in ("../bad", "", "a/b"):
+        with pytest.raises(ValueError):
+            Company(ticker, cache_dir=tmp_path)
+    assert not calls
+    with pytest.raises(ValueError, match="ticker"):
+        Company("UNKNOWN", cache_dir=tmp_path)
+    assert len(calls) == 1
+    monkeypatch.delenv("SEC_CONTACT_EMAIL")
+    with pytest.raises(ValueError, match="SEC_CONTACT_EMAIL"):
+        Company("ABC", cache_dir=tmp_path)
+    assert len(calls) == 1
+
+
+def test_cache_expires_unused_year_and_repairs_damaged_filing(tmp_path, monkeypatch):
+    import gzip
+
+    calls, docs = fake_sec(monkeypatch)
+    docs["year.htm"] = docs["year.htm"].replace(
+        b'<ix:nonFraction name="g:NetCashProvidedByUsedInOperatingActivities"',
+        b'<ix:nonFraction name="g:PaymentsToAcquirePropertyPlantAndEquipment" contextRef="year" unitRef="money">30</ix:nonFraction><ix:nonFraction name="g:NetCashProvidedByUsedInOperatingActivities"',
+    )
+    assert Company("ABC", years=2, cache_dir=tmp_path).free_cash_flow() == 70
+    cached = {gzip.decompress(f.read_bytes()): f for f in tmp_path.rglob("*.gz")}
+    old = cached[docs["old.htm"]]
+    os.utime(old, (1_600_000_000,) * 2)
+    cached[docs["year.htm"]].write_bytes(b"damaged")
+    calls.clear()
+    assert Company("ABC", cache_dir=tmp_path).free_cash_flow() == 70
+    assert not old.exists()
+    assert len(calls) == 1 and calls[0].endswith("/year.htm")
