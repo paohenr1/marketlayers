@@ -138,6 +138,11 @@ def test_noncurrent_leases_and_borrowings_once():
     assert "current_debt" not in result
 
 
+def filing(*tables):
+    body = "".join(f"<table>{rows}</table>" for rows in tables)
+    return FILING.replace(b"</html>", body.encode() + b"</html>")
+
+
 def row(label, tag, value):
     return f'<tr><td>{label}</td><td><ix:nonFraction name="g:{tag}" contextRef="closing" unitRef="money">{value}</ix:nonFraction></td></tr>'
 
@@ -169,9 +174,7 @@ def test_lease_location_determines_whether_to_add_the_amount(current, later, exp
             + row(later, "FinanceLeaseLiabilityNoncurrent", 3)
             + row("Lease total", "FinanceLeaseLiability", value)
         )
-        doc = FILING.replace(
-            b"</html>", b"<table>" + rows.encode() + b"</table></html>"
-        )
+        doc = filing(rows)
         return calculate_metrics(read_facts(doc, **PERIOD)).get("total_debt")
 
     assert total(current) == expected
@@ -197,7 +200,7 @@ def test_lease_in_a_debt_rollup_needs_both_equations():
         + row("Less current portion", "LongTermDebtCurrent", 8)
         + row("Long-term debt less current portion", "LongTermDebtNoncurrent", 52)
     )
-    doc = FILING.replace(b"</html>", f"<table>{rows}</table></html>".encode())
+    doc = filing(rows)
     assert calculate_metrics(read_facts(doc, **PERIOD))["total_debt"] == 60
     for bad in (doc.replace(b">56<", b">55<"), doc.replace(b">8<", b">9<")):
         assert "total_debt" not in calculate_metrics(read_facts(bad, **PERIOD))
@@ -227,7 +230,7 @@ def test_maturity_schedule_must_reconcile_to_the_carrying_total():
             ("LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities", 100),
         ]
     )
-    doc = FILING.replace(b"</html>", f"<table><tr>{cells}</tr></table></html>".encode())
+    doc = filing(f"<tr>{cells}</tr>")
     result = calculate_metrics(read_facts(doc, **PERIOD))
     assert result["current_debt"] == 10 and result["long_term_debt"] == 90
     changed = calculate_metrics(read_facts(doc.replace(b">90<", b">80<"), **PERIOD))
@@ -274,9 +277,7 @@ def test_unclassified_debt_reconciles_lease_location_and_balance():
         + row("Finance leases", "FinanceLeaseLiability", 5)
         + row("Total", "OtherLiabilities", 30)
     )
-    doc = FILING.replace(
-        b"</html>", f"<table>{face}</table><table>{note}</table></html>".encode()
-    )
+    doc = filing(face, note)
     result = calculate_metrics(read_facts(doc, **PERIOD))
     assert (
         result["total_debt"] == 95
@@ -400,7 +401,7 @@ def test_broker_financing_excludes_deposits_and_trading_liabilities():
         + row("Other borrowings", "OtherBorrowings", 3)
         + row("Total liabilities", "Liabilities", 100)
     )
-    doc = FILING.replace(b"</html>", f"<table>{rows}</table></html>".encode())
+    doc = filing(rows)
     assert calculate_metrics(read_facts(doc, **PERIOD))["total_debt"] == 18
     assert "total_debt" not in calculate_metrics(
         read_facts(doc.replace(b"OtherBorrowings", b"Unknown"), **PERIOD)
@@ -425,9 +426,7 @@ def test_financial_funding_uses_the_reconciled_liability_section():
         + row("Total liabilities", "Liabilities", 100)
     )
     note = row("Finance lease liability", "FinanceLeaseLiability", 1)
-    doc = FILING.replace(
-        b"</html>", f"<table>{rows}</table><table>{note}</table></html>".encode()
-    )
+    doc = filing(rows, note)
     for sample in (doc, doc.replace(note.encode(), b"")):
         m = calculate_metrics(read_facts(sample, **PERIOD))
         assert m["total_debt"] == 25 and "long_term_debt" not in m
@@ -579,10 +578,7 @@ def test_debt_rollup_identifies_separate_leases_even_with_a_broad_face_tag():
         + row("Other long-term liabilities", "FinanceLeaseLiabilityNoncurrent", 4)
         + row("Total finance lease liabilities", "FinanceLeaseLiability", 7)
     )
-    doc = FILING.replace(
-        b"</html>",
-        f"<table>{face}</table><table>{note}</table><table>{leases}</table></html>".encode(),
-    )
+    doc = filing(face, note, leases)
     assert calculate_metrics(read_facts(doc, **PERIOD))["total_debt"] == 92
     signed = doc.replace(b'unitRef="money">5<', b'unitRef="money" sign="-">5<')
     assert calculate_metrics(read_facts(signed, **PERIOD))["total_debt"] == 92
@@ -608,7 +604,7 @@ def test_combined_debt_rollup_includes_both_current_portions_once():
         + row("Current portion of finance leases", "FinanceLeaseLiabilityCurrent", 4)
         + row("Total long-term debt", "LongTermDebtAndCapitalLeaseObligations", 75)
     )
-    doc = FILING.replace(b"</html>", f"<table>{rows}</table></html>".encode())
+    doc = filing(rows)
     result = calculate_metrics(read_facts(doc, **PERIOD))
     assert (result["current_debt"], result["long_term_debt"], result["total_debt"]) == (
         14,
@@ -634,10 +630,7 @@ def test_conflicting_lease_location_disclosures_withhold_debt():
         "FinanceLeaseLiabilityCurrent",
         3,
     ) + row("Finance leases: long-term debt", "FinanceLeaseLiabilityNoncurrent", 4)
-    doc = FILING.replace(
-        b"</html>",
-        f"<table>{face}</table><table>{outside}</table><table>{inside}</table></html>".encode(),
-    )
+    doc = filing(face, outside, inside)
     metrics = calculate_metrics(read_facts(doc, **PERIOD))
     assert "total_debt" not in metrics
     assert "gross_margin" in metrics

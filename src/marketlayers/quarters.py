@@ -137,17 +137,11 @@ def standalone_quarter(
     eligible = _ADDITIVE.intersection(now, before).difference(facts, calculated)
     if (
         "interest_income_expense_net" in facts
-        or {
-            "interest_income",
-            "interest_expense",
-        }
-        <= facts.keys()
+        or {"interest_income", "interest_expense"} <= facts.keys()
     ):
-        eligible -= {
-            "interest_income_expense_net",
-            "interest_income",
-            "interest_expense",
-        }
+        eligible.difference_update(
+            ("interest_income_expense_net", "interest_income", "interest_expense")
+        )
     for key in sorted(eligible):
         amount = now[key]
         prior = before[key]
@@ -156,12 +150,11 @@ def standalone_quarter(
         calculated[key] = amount - prior
 
     estimates = {}
-    factor = _share_basis(current.facts, previous.facts)
-    for basis in ("basic", "diluted"):
-        key = basis + "_eps"
-        if key in facts:
-            continue
-        if factor and key in current.facts and key in previous.facts:
+    missing = {"basic_eps", "diluted_eps"}.intersection(
+        current.facts, previous.facts
+    ).difference(facts)
+    if missing and (factor := _share_basis(current.facts, previous.facts)):
+        for key in sorted(missing):
             amount = Decimal(current.facts[key])
             difference = amount - Decimal(previous.facts[key]) / factor
             calculated[key] = difference if factor == 1 else difference.quantize(amount)
@@ -193,10 +186,12 @@ def growth(current: Filing | Period, previous: Filing | Period) -> Metrics:
     result = Metrics()
     now, before = calculate_metrics(current.facts), calculate_metrics(previous.facts)
     for period, values in ((current, now), (previous, before)):
-        if "revenue" in period.facts and "cost_of_revenue" in period.facts:
-            values["gross_profit"] = (
-                period.facts["revenue"] - period.facts["cost_of_revenue"]
-            )
+        facts = period.facts
+        if (
+            "gross_profit" not in facts
+            and {"revenue", "cost_of_revenue"} <= facts.keys()
+        ):
+            values["gross_profit"] = facts["revenue"] - facts["cost_of_revenue"]
     for key in (
         "revenue",
         "gross_profit",

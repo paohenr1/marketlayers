@@ -403,13 +403,13 @@ def _parse(document, annual_report=None):
                         and (label != "InterestIncomeMember" or _GAAP.fullmatch(domain))
                     )
                 ):
-                    other_members[ctx.attrib["id"]] = (
+                    scope = (
                         issuer.text,
                         period.findtext(_X + "startDate"),
                         period.findtext(_X + "endDate"),
                         axis,
-                        label,
                     )
+                    other_members.setdefault(scope, {})[ctx.attrib["id"]] = label
                 if len(period) == 1 and ns == domain and _GAAP.fullmatch(ns):
                     if axis == "BalanceSheetLocationAxis" and label in _LEASE_LOCATIONS:
                         label = _LEASE_LOCATIONS[label]
@@ -739,6 +739,56 @@ def _reconciles(amounts, total, places, component):
         return False
     unit = Decimal(1).scaleb(-int(places.pop()))
     return difference <= unit < component
+
+
+def _resolve_interest(values, income_rows, other_totals, contexts, members, usd):
+    face = {
+        table
+        for table, rows in income_rows.items()
+        if "IncomeTaxExpenseBenefit" in rows
+        and ("InterestExpense" in rows or "InterestExpenseNonoperating" in rows)
+    }
+    if "interest_expense" in values and "operating_interest_expense" not in values:
+        for table in face:
+            rows = income_rows[table]
+            if (
+                {"Revenues", "InterestExpense", "CostsAndExpenses"} <= set(rows)
+                and rows.index("Revenues")
+                < rows.index("InterestExpense")
+                < rows.index("CostsAndExpenses")
+                and "OperatingIncomeLoss" not in rows
+            ):
+                values["operating_interest_expense"] = values.pop("interest_expense")
+                break
+    reported = {"interest_income", "interest_income_expense_net"}
+    if not reported.isdisjoint(values):
+        return
+    candidates = [
+        _statement_interest(table, contexts, usd)
+        for table, rows in income_rows.items()
+        if not _INTEREST_TABLE_TAGS.isdisjoint(rows)
+    ]
+    if candidates and all(candidate == candidates[0] for candidate in candidates):
+        pair = candidates[0]
+        if all(values.get(k, v) == v for k, v in pair.items()):
+            values.update(pair)
+    if "interest_expense" not in values or not reported.isdisjoint(values):
+        return
+    offsets = set()
+    for group in other_totals.values():
+        if len(group) < 2:
+            continue
+        targets = {
+            _amount(item, "other_income") for table, item in group if table in face
+        }
+        if len(targets) != 1:
+            continue
+        for table, item in group:
+            if table not in face and _amount(item, "other_income") in targets:
+                offsets.add(_note_interest(table, item, contexts, members, usd))
+    offsets.discard(None)
+    if len(offsets) == 1:
+        values["interest_income"] = offsets.pop()
 
 
 def _note_interest(table, total, contexts, members, usd):
@@ -1851,15 +1901,13 @@ def _values(parsed, cik, start, end, duration, instant, cover_end=None):
     values = {}
     share_rows = {}
     class_items = []
-    sales_members, interest_members, amortization_members = {}, {}, {}
-    groups = {
-        "ProductOrServiceAxis": sales_members,
-        "ComponentOfOtherNonoperatingIncomeExpenseAxis": interest_members,
-        "FiniteLivedIntangibleAssetsByMajorClassAxis": amortization_members,
-    }
-    for ref, scope in other_members.items():
-        if scope[:3] == (cik, start, end):
-            groups[scope[3]][ref] = scope[4]
+    sales_members = other_members.get((cik, start, end, "ProductOrServiceAxis"), {})
+    interest_members = other_members.get(
+        (cik, start, end, "ComponentOfOtherNonoperatingIncomeExpenseAxis"), {}
+    )
+    amortization_members = other_members.get(
+        (cik, start, end, "FiniteLivedIntangibleAssetsByMajorClassAxis"), {}
+    )
     sales_tables = {}
     da_tables = {}
     amortizations = set()
@@ -2152,8 +2200,8 @@ def _values(parsed, cik, start, end, duration, instant, cover_end=None):
                 if amount is not None:
                     amortizations.add(amount)
             field = _da_source(fact, concept, contexts, usd)
-        if not field:
-            continue
+            if not field:
+                continue
         value = _amount(fact, field)
         if field in ("interest_expense", "interest_income_expense_net") and _row_words(
             fact
@@ -2230,61 +2278,9 @@ def _values(parsed, cik, start, end, duration, instant, cover_end=None):
         combined = values["depreciation"] + amortization
         if values.setdefault("cash_flow_da", combined) != combined:
             raise ValueError("Conflicting cash_flow_da facts")
-    face = {
-        table
-        for table, rows in income_rows.items()
-        if "IncomeTaxExpenseBenefit" in rows
-        and ("InterestExpense" in rows or "InterestExpenseNonoperating" in rows)
-    }
-    if "interest_expense" in values and "operating_interest_expense" not in values:
-        for table in face:
-            rows = income_rows[table]
-            if (
-                {"Revenues", "InterestExpense", "CostsAndExpenses"} <= set(rows)
-                and rows.index("Revenues")
-                < rows.index("InterestExpense")
-                < rows.index("CostsAndExpenses")
-                and "OperatingIncomeLoss" not in rows
-            ):
-                values["operating_interest_expense"] = values.pop("interest_expense")
-                break
-    interest_tables = [
-        table
-        for table, rows in income_rows.items()
-        if not _INTEREST_TABLE_TAGS.isdisjoint(rows)
-    ]
-    if interest_tables and values.keys().isdisjoint(
-        {"interest_income", "interest_income_expense_net"}
-    ):
-        candidates = [
-            _statement_interest(table, contexts, usd) for table in interest_tables
-        ]
-        if all(candidate == candidates[0] for candidate in candidates) and all(
-            values.get(k, v) == v for k, v in candidates[0].items()
-        ):
-            values.update(candidates[0])
-    if (
-        other_totals
-        and "interest_expense" in values
-        and values.keys().isdisjoint({"interest_income", "interest_income_expense_net"})
-    ):
-        offsets = set()
-        for group in other_totals.values():
-            if len(group) < 2:
-                continue
-            targets = {
-                _amount(item, "other_income") for table, item in group if table in face
-            }
-            if len(targets) != 1:
-                continue
-            for table, item in group:
-                if table not in face and _amount(item, "other_income") in targets:
-                    offsets.add(
-                        _note_interest(table, item, contexts, interest_members, usd)
-                    )
-        offsets.discard(None)
-        if len(offsets) == 1:
-            values["interest_income"] = offsets.pop()
+    _resolve_interest(
+        values, income_rows, other_totals, contexts, interest_members, usd
+    )
     if "operating_income" not in values:
         statements = [
             rows
@@ -2357,10 +2353,8 @@ def _values(parsed, cik, start, end, duration, instant, cover_end=None):
                 values["estimated_common_dividends_paid"] = Decimal(0)
     if "cover_shares" in values:
         values.setdefault("common_shares", values.pop("cover_shares"))
-    if (
-        "common_shares" not in values
-        and not {"issued_shares", "treasury_shares"} <= values.keys()
-    ):
+    share_pair = {"issued_shares", "treasury_shares"}
+    if "common_shares" not in values and not share_pair <= values.keys():
         pairs = set()
         outstanding = set()
         for row in share_rows.values():
@@ -2383,7 +2377,7 @@ def _values(parsed, cik, start, end, duration, instant, cover_end=None):
     if (
         class_items
         and values.keys().isdisjoint({"common_shares", "converted_common_shares"})
-        and not {"issued_shares", "treasury_shares"} <= values.keys()
+        and not share_pair <= values.keys()
     ):
         count = _common_class_count(
             class_items, units, start, values.get("basic_shares"), listed
