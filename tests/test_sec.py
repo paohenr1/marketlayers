@@ -173,3 +173,20 @@ def test_growth_fetches_only_annual_endpoints(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="years"):
         company.revenue_cagr(0)
     assert len(company.annual()) == 1
+
+
+def test_growth_needs_matching_endpoints_not_intervening_annual_filings(
+    tmp_path, monkeypatch
+):
+    from decimal import Decimal
+
+    calls, docs = fake_sec(monkeypatch)
+    older = docs["CIK0000000123-submissions-001.json"]
+    older["reportDate"][1] = "2021-12-31"
+    docs["old.htm"] = filing("2023-12-31", 640, 60).replace(b"2023-", b"2021-")
+    company = Company("ABC", cache_dir=tmp_path)
+    assert company.revenue_cagr(years=2) == Decimal("0.25")
+    assert sorted(url.split("/")[-1] for url in calls if url.endswith(".htm")) == [
+        "old.htm",
+        "year.htm",
+    ]

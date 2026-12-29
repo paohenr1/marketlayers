@@ -133,9 +133,17 @@ class Filings:
         if annual_only:
             selected = ends[-years:]
             if endpoints:
-                if len(selected) < years:
+                if not ends:
                     return
-                selected = [selected[0], selected[-1]]
+                last = ends[-1]
+                candidates = [
+                    end
+                    for end in ends[:-1]
+                    if 364 * (years - 1) <= (last - end).days <= 371 * (years - 1)
+                ]
+                if len(candidates) != 1:
+                    return
+                selected = [candidates[0], last]
             entries = (r for r in self.rows if r[1] == "10-K" and r[0] in selected)
         else:
             entries = (
