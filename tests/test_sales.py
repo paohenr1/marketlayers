@@ -174,6 +174,15 @@ def test_legacy_cover_continuation():
         read_filing(doc.replace(b"</html>", tail + b"</html>")).facts["revenue"]
         == 1200500000
     )
+    chain = b'<ix:continuation id="year-end" continuedAt="last">, </ix:continuation><ix:continuation id="last">2023</ix:continuation>'
+    linked = doc.replace(b"</html>", chain + b"</html>")
+    assert read_filing(linked).end == "2023-12-31"
+    with pytest.raises(ValueError, match="continuation"):
+        read_filing(linked.replace(b'id="last"', b'id="last" continuedAt="year-end"'))
+    iso = doc.replace(
+        b'datemonthdayyearen" continuedAt="year-end"', b'dateyearmonthday"'
+    ).replace(b"December 31", b"2023-12-31")
+    assert read_filing(iso).end == "2023-12-31"
     with pytest.raises(ValueError):
         read_filing(doc)
     with pytest.raises(ValueError):
@@ -183,6 +192,17 @@ def test_legacy_cover_continuation():
 def test_rounded_balance_is_consistent_in_both_orders():
     precise = b'<ix:nonFraction name="g:CashAndCashEquivalentsAtCarryingValue" contextRef="closing" decimals="-3" unitRef="money">70810000</ix:nonFraction>'
     rounded = precise.replace(b"-3", b"-5").replace(b"70810000", b"70800000")
+    midpoint = precise.replace(b"70810000", b"70850000")
+    higher = rounded.replace(b"70800000", b"70900000")
+    for pair in (higher + midpoint, midpoint + rounded):
+        assert (
+            read_filing(COVER.replace(b"</html>", pair + b"</html>")).facts[
+                "cash_and_equivalents"
+            ]
+            == 70850000
+        )
+    with pytest.raises(ValueError, match="Conflicting"):
+        read_filing(COVER.replace(b"</html>", midpoint + higher + rounded + b"</html>"))
     for pair in (precise + rounded, rounded + precise):
         assert (
             read_filing(COVER.replace(b"</html>", pair + b"</html>")).facts[
@@ -207,6 +227,7 @@ def test_total_revenue_and_joint_registrant():
       </x:entity><x:period><x:startDate>2023-01-01</x:startDate><x:endDate>2023-12-31</x:endDate></x:period>
     </x:context>
     <ix:nonNumeric name="d:EntityCentralIndexKey" contextRef="subsidiary">0000000321</ix:nonNumeric>
+    <ix:nonNumeric name="d:DocumentPeriodEndDate" contextRef="subsidiary">2023-12-31</ix:nonNumeric>
     <ix:nonFraction name="g:Revenues" contextRef="subsidiary" unitRef="money">100</ix:nonFraction>
     <table><tr><td>Total operating revenues</td><td>
     <ix:nonFraction name="g:Revenues" contextRef="year" unitRef="money">1300000000</ix:nonFraction>
@@ -217,6 +238,14 @@ def test_total_revenue_and_joint_registrant():
     assert filing.cik == PERIOD["cik"]
     assert filing.facts["revenue"] == 1300000000
     assert read_sales(doc, **PERIOD).revenue == 1300000000
+    assert (
+        read_filing(
+            doc.replace(
+                b"Total operating revenues", b"Sales and other operating revenues"
+            )
+        ).facts["revenue"]
+        == 1300000000
+    )
     with pytest.raises(ValueError, match="Conflicting"):
         read_filing(doc.replace(b"Total operating revenues", b"Rental revenue"))
     with pytest.raises(ValueError, match="cover"):
@@ -389,3 +418,36 @@ def test_product_service_cost_requires_both_matching_revenue_components():
         bad = doc.replace(old, new)
         facts = read_facts(bad, **PERIOD)
         assert facts["revenue"] == 1200500000 and "cost_of_revenue" not in facts
+
+
+def test_nested_concepts_share_one_displayed_number():
+    inner = b'<ix:nonFraction name="g:IncomeLossFromContinuingOperationsAttributableToNoncontrollingEntity" contextRef="year" unitRef="money" format="ixt:num-dot-decimal">1,107</ix:nonFraction>'
+    outer = b'<ix:nonFraction name="g:NetIncomeLossAttributableToNoncontrollingInterest" contextRef="year" unitRef="money" format="ixt:num-dot-decimal" scale="6">'
+
+    def nested(value):
+        return read_filing(
+            COVER.replace(b"</html>", outer + value + b"</ix:nonFraction></html>")
+        )
+
+    assert nested(inner).facts["noncontrolling_income"] == 1_107_000_000
+    for invalid in (
+        inner + inner,
+        b"5" + inner,
+        inner.replace(b"num-dot-decimal", b"fixed-zero"),
+    ):
+        with pytest.raises(ValueError):
+            nested(invalid)
+
+
+def test_legacy_dash_requires_a_dash():
+    doc = (
+        COVER.replace(b"2020-02-12", b"2015-02-26")
+        .replace(b"num-dot-decimal", b"numdotdecimal")
+        .replace(b"date-monthname-day-year-en", b"datemonthdayyearen")
+    )
+    doc = doc.replace(b"720300", b"&#8212;").replace(
+        b'scale="3">&#8212;', b'format="ixt:zerodash">&#8212;'
+    )
+    assert read_filing(doc).facts["cost_of_revenue"] == 0
+    with pytest.raises(ValueError):
+        read_filing(doc.replace(b"&#8212;", b"42"))

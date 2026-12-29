@@ -25,6 +25,7 @@ _ADDITIVE = (
     *_PLANT.values(),
     *_PROPERTY.values(),
     "estimated_common_dividends_paid",
+    "common_dividends_with_equivalents",
     "cash_flow_da",
     "income_da",
     "note_da",

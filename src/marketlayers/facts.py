@@ -121,42 +121,32 @@ def _amount(fact, field):
         if (
             child.tag != _IX + "nonFraction"
             or _NIL in child.attrib
-            or child.get("format") != fact.get("format")
-        ):
-            raise ValueError("Expected a plain numeric fact")
-        if child.get("name") == fact.get("name"):
-            continue
-        namespace, tag = _name(child, child.get("name", ""))
-        if not (
-            _GAAP.fullmatch(namespace)
-            and (
-                (
-                    tag in _PER_SHARE
-                    and field.endswith(("_eps", "_shares", "_per_share"))
-                )
-                or (
-                    field == "common_income"
-                    and tag == "NetIncomeLossAvailableToCommonStockholdersDiluted"
-                )
-                or (
-                    tag in ("CommonStockSharesIssued", "CommonStockSharesOutstanding")
-                    and field in ("issued_shares", "common_shares")
-                )
-            )
-            and child.get("unitRef") == fact.get("unitRef")
-            and "".join(child.itertext()).strip() == text
+            or len(child.getparent()) != 1
+            or _name(child, child.get("format", ""))
+            != _name(fact, fact.get("format", ""))
+            or "".join(child.itertext()).strip() != text
         ):
             raise ValueError("Expected a plain numeric fact")
     if "format" in fact.attrib:
         namespace, transform = _name(fact, fact.get("format"))
         if (
-            (namespace, transform)
-            == ("http://www.sec.gov/inlineXBRL/transformation/2015-08-31", "numwordsen")
-            and text.lower() in ("no", "none")
-        ) or (
-            namespace in _TRANSFORMS
-            and transform == "fixed-zero"
-            and text.lower() in ("no", "none", "-", "\u2013", "\u2014", "0")
+            (
+                (namespace, transform)
+                == (
+                    "http://www.sec.gov/inlineXBRL/transformation/2015-08-31",
+                    "numwordsen",
+                )
+                and text.lower() in ("no", "none")
+            )
+            or (
+                (namespace, transform) == (_LEGACY, "zerodash")
+                and text in ("-", "\u2013", "\u2014")
+            )
+            or (
+                namespace in _TRANSFORMS
+                and transform == "fixed-zero"
+                and text.lower() in ("no", "none", "-", "\u2013", "\u2014", "0")
+            )
         ):
             text = "0"
         elif not (
@@ -440,6 +430,15 @@ def read_comparatives(
     parsed = _parse(document, annual_report)
     root, contexts = parsed[:2]
     current = _cover(root, contexts, quarter)
+    prior = _prior_period(contexts, current)
+    if prior is None:
+        raise ValueError("Expected a unique prior-year comparative period")
+    return _reported(parsed, current, quarter), _reported(
+        parsed, prior, quarter, current[2]
+    )
+
+
+def _prior_period(contexts, current):
     cik, first, last = current
     prior = {
         (issuer, start, end)
@@ -449,11 +448,7 @@ def read_comparatives(
         and _year_apart(last, end)
         and _year_apart(first, start)
     }
-    if len(prior) != 1:
-        raise ValueError("Expected a unique prior-year comparative period")
-    return _reported(parsed, current, quarter), _reported(
-        parsed, prior.pop(), quarter, last
-    )
+    return prior.pop() if len(prior) == 1 else None
 
 
 def _cover(root, contexts, quarter):
@@ -469,7 +464,7 @@ def _cover(root, contexts, quarter):
             continue
         ref = fact.get("contextRef")
         period = contexts.get(ref)
-        if period is None and field == "EntityCentralIndexKey":
+        if period is None:
             if not joint:
                 for ctx in root.iter(_X + "context"):
                     member = ctx.find(
@@ -485,15 +480,19 @@ def _cover(root, contexts, quarter):
             raise ValueError("Invalid filing cover context")
         cik, start, end = period
         text = "".join(fact.itertext())
-        if "continuedAt" in fact.attrib:
+        ref_id = fact.get("continuedAt")
+        seen = set()
+        while ref_id is not None:
             parts = [
                 node
                 for node in root.iter(_IX + "continuation")
-                if node.get("id") == fact.get("continuedAt")
+                if node.get("id") == ref_id
             ]
-            if len(parts) != 1 or "continuedAt" in parts[0].attrib:
+            if len(parts) != 1 or ref_id in seen or not ref_id:
                 raise ValueError("Invalid cover continuation")
+            seen.add(ref_id)
             text += "".join(parts[0].itertext())
+            ref_id = parts[0].get("continuedAt")
         text = " ".join(text.split())
         if field == "EntityCentralIndexKey":
             if (
@@ -507,6 +506,8 @@ def _cover(root, contexts, quarter):
                 ns, transform = _name(fact, fact.get("format"))
                 if ns in _TRANSFORMS and transform == "date-month-day-year":
                     pattern = "%m/%d/%Y"
+                elif (ns, transform) == (_LEGACY, "dateyearmonthday"):
+                    pattern = "%Y-%m-%d"
                 elif (
                     ns in _TRANSFORMS and transform == "date-monthname-day-year-en"
                 ) or (ns, transform) == (_LEGACY, "datemonthdayyearen"):
@@ -523,22 +524,24 @@ def _cover(root, contexts, quarter):
     if len(cover) != 2:
         raise ValueError("Missing filing CIK or report date")
     if quarter:
-        cik, first, end = selected
-        starts = {
-            start
-            for issuer, start, last in contexts.values()
-            if issuer == cik
-            and last == end
-            and start
-            and start >= first
-            and 84
-            <= (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
-            <= 112
-        }
-        if len(starts) != 1:
+        selected = _quarter_period(contexts, selected)
+        if selected is None:
             raise ValueError("No unique reported quarter ending on the filing date")
-        selected = cik, starts.pop(), end
     return selected
+
+
+def _quarter_period(contexts, selected):
+    cik, first, end = selected
+    starts = {
+        start
+        for issuer, start, last in contexts.values()
+        if issuer == cik
+        and last == end
+        and start
+        and start >= first
+        and 84 <= (date.fromisoformat(end) - date.fromisoformat(start)).days + 1 <= 112
+    }
+    return (cik, starts.pop(), end) if len(starts) == 1 else None
 
 
 def _reported(parsed, selected, quarter, cover_end=None):
@@ -1595,7 +1598,7 @@ def _values(
                 re.IGNORECASE,
             ):
                 continue
-            field = "common_dividends_paid"
+            field = "common_dividends_with_equivalents"
         elif concepts is _INSTANT and namespace.startswith(("https://", "http://")):
             if listed and concept == "SharesOutstandingAsConvertedBasis":
                 count = _converted_common_shares(fact, classes, listed, cik, end, units)
@@ -1691,7 +1694,7 @@ def _values(
         if concept == "Revenues" and field == "revenue":
             row = next(fact.iterancestors("{*}tr"), None)
             if row is not None and re.match(
-                r"total (?:operating )?revenues?\b",
+                r"(?:total (?:operating )?|(?:consolidated )?sales and other operating )revenues?\b",
                 " ".join(" ".join(row.itertext()).split()),
                 re.IGNORECASE,
             ):
@@ -1732,24 +1735,24 @@ def _values(
         places = int(decimals) if re.fullmatch(r"-?[0-9]+", decimals) else None
         if decimals == "INF":
             places = float("inf")
-        if field in values:
-            previous, tag = precision[field]
+        seen = precision.setdefault(field, {})
+        for (tag, prev), other in seen.items():
+            if other == value:
+                continue
             if (
-                previous is None
+                tag != concept
+                or prev is None
                 or places is None
-                or previous == places
-                or tag != concept
+                or prev == places
+                or abs(value - other) > Decimal("0.5").scaleb(-min(prev, places))
             ):
-                if values[field] != value:
-                    raise ValueError(f"Conflicting {field} facts")
-                continue
-            common = min(previous, places)
-            if round(values[field], common) != round(value, common):
                 raise ValueError(f"Conflicting {field} facts")
-            if previous >= places:
-                continue
-        precision[field] = places, concept
-        values[field] = value
+        if not seen or (
+            places is not None
+            and all(prev is None or prev < places for _, prev in seen)
+        ):
+            values[field] = value
+        seen[concept, places] = value
 
     if len(amortizations) == 1:
         values.setdefault("intangible_amortization", amortizations.pop())

@@ -1,3 +1,4 @@
+from .company import Company
 from .earnings import Metrics
 from .facts import (
     Filing,
@@ -19,6 +20,7 @@ from .ratios import calculate_metrics, gross_margin
 from .returns import returns
 
 __all__ = [
+    "Company",
     "Filing",
     "Metrics",
     "Period",
