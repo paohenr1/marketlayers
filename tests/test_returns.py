@@ -79,6 +79,12 @@ def test_consolidated_equity_requires_group_earnings():
     values = returns(current, OPEN)
     assert "return_on_equity" not in values
     assert "return_on_assets" in values.estimates
+    for share in (-5, 0, 5):
+        facts["noncontrolling_income"] = share
+        values = returns(current, OPEN)
+        assert values["return_on_equity"] == Decimal(20 + share) / 110
+        assert values["return_on_assets"] == Decimal(20 + share) / 250
+        assert "return_on_assets" not in values.estimates
 
 
 def test_opening_balance_and_tax_rate_use_their_own_units_and_dates():

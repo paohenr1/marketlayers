@@ -402,3 +402,110 @@ def test_continuing_income_excludes_discontinued_loss_from_ebit_and_tax_rate():
     )
     assert returns(capital)["return_on_invested_capital"] == Decimal("0.88")
     assert calculate_metrics({**f.facts, "pretax_income": 101})["ebit"] == 106
+
+
+def test_cash_flow_amortization_includes_product_costs_once():
+    doc = COVER.replace(
+        b"</html>",
+        b"""
+    <ix:nonFraction name="g:AmortizationOfIntangibleAssets" contextRef="year" unitRef="money">20</ix:nonFraction>
+    <table xmlns:a="https://example.com/accounts">
+    <tr><td>Depreciation</td><td><ix:nonFraction name="g:Depreciation" contextRef="year" unitRef="money">30</ix:nonFraction></td></tr>
+    <tr><td>Amortization of intangible assets and product certification costs</td><td><ix:nonFraction name="a:ProductCostAmortization" contextRef="year" unitRef="money">24</ix:nonFraction></td></tr>
+    <tr><td>Operating cash flow</td><td><ix:nonFraction name="g:NetCashProvidedByUsedInOperatingActivities" contextRef="year" unitRef="money">64</ix:nonFraction></td></tr>
+    </table></html>""",
+    )
+    assert calculate_metrics(read_filing(doc))["depreciation_and_amortization"] == 54
+    for change in (
+        doc.replace(b"product certification", b"debt issuance"),
+        doc.replace(b"OperatingActivities", b"OtherActivities"),
+        doc.replace(b'unitRef="money">24', b'unitRef="wrong">24'),
+    ):
+        assert (
+            calculate_metrics(read_filing(change))["depreciation_and_amortization"]
+            == 50
+        )
+
+
+def test_segment_da_total_needs_explicit_scope():
+    doc = COVER.replace(
+        b"</html>",
+        b"""
+    <p>Depreciation and amortization expense by segment for the year:</p>
+    <ix:nonNumeric name="g:SegmentDisclosureTextBlock" contextRef="year">
+    <table><tr><td>Total</td><td><ix:nonFraction name="g:DepreciationDepletionAndAmortization" contextRef="year" unitRef="money">45</ix:nonFraction></td></tr></table>
+    </ix:nonNumeric></html>""",
+    )
+    assert calculate_metrics(read_filing(doc))["depreciation_and_amortization"] == 45
+    for change in (
+        doc.replace(b"expense by", b"and depletion by"),
+        doc.replace(b"Total", b"Corporate"),
+        doc.replace(b"expense by", b"expense and impairment by"),
+    ):
+        assert "depreciation_and_amortization" not in calculate_metrics(
+            read_filing(change)
+        )
+
+
+def test_amortization_components_explain_mixed_total():
+    rows = b""
+    doc = COVER
+    for ref, member, amount in [
+        (b"sw", b"ComputerSoftwareIntangibleAssetMember", 4),
+        (b"other", b"OtherIntangibleAssetsMember", 7),
+    ]:
+        context = b"""
+        <x:context id="%s"><x:entity><x:identifier scheme="http://www.sec.gov/CIK">0000000123</x:identifier>
+        <x:segment><d:explicitMember xmlns:d="http://xbrl.org/2006/xbrldi" dimension="g:FiniteLivedIntangibleAssetsByMajorClassAxis">g:%s</d:explicitMember></x:segment></x:entity>
+        <x:period><x:startDate>2023-01-01</x:startDate><x:endDate>2023-12-31</x:endDate></x:period></x:context>""" % (
+            ref,
+            member,
+        )
+        doc = doc.replace(b"</html>", context + b"</html>")
+        rows += (
+            b'<tr><td>Amortization</td><td><ix:nonFraction name="g:AmortizationOfIntangibleAssets" contextRef="%s" unitRef="money">%d</ix:nonFraction></td></tr>'
+            % (ref, amount)
+        )
+    doc = doc.replace(
+        b"</html>",
+        b"""<table><tr><td>Depreciation</td><td><ix:nonFraction name="g:Depreciation" contextRef="year" unitRef="money">12</ix:nonFraction></td></tr>"""
+        + rows
+        + b"""
+    <tr><td>Total - Depreciation, amortization and impairment</td><td><ix:nonFraction name="g:DepreciationDepletionAndAmortization" contextRef="year" unitRef="money">23</ix:nonFraction></td></tr></table></html>""",
+    )
+    result = calculate_metrics(read_filing(doc))
+    assert result["depreciation_and_amortization"] == 23
+    assert "depreciation_and_amortization" not in result.estimates
+    for changed in (
+        doc.replace(b">23<", b">24<"),
+        doc.replace(
+            b"OtherIntangibleAssetsMember", b"ComputerSoftwareIntangibleAssetMember"
+        ),
+        doc.replace(b'contextRef="sw"', b'contextRef="closing"'),
+    ):
+        estimate = calculate_metrics(read_filing(changed))
+        assert estimate["depreciation_and_amortization"] == 12
+        assert (
+            estimate.estimates["depreciation_and_amortization"] == "depreciation only"
+        )
+
+
+def test_mixed_investment_row_prevents_gross_interest_addback():
+    doc = COVER.replace(
+        b"</html>",
+        b"""
+    <table>
+    <tr><td>Operating income</td><td><ix:nonFraction name="g:OperatingIncomeLoss" contextRef="year" unitRef="money">80</ix:nonFraction></td></tr>
+    <tr><td>Interest expense</td><td><ix:nonFraction name="g:InterestExpense" contextRef="year" unitRef="money">5</ix:nonFraction></td></tr>
+    <tr><td>Investment income (expense) and other</td><td><ix:nonFraction name="g:OtherNonoperatingIncomeExpense" contextRef="year" unitRef="money">9</ix:nonFraction></td></tr>
+    <tr><td>Income before tax</td><td><ix:nonFraction name="g:IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest" contextRef="year" unitRef="money">84</ix:nonFraction></td></tr>
+    <tr><td>Depreciation and amortization</td><td><ix:nonFraction name="g:DepreciationAndAmortization" contextRef="year" unitRef="money">10</ix:nonFraction></td></tr>
+    </table></html>""",
+    )
+    result = calculate_metrics(read_filing(doc))
+    assert "ebit" not in result and result["ebitda"] == 90
+    assert result.estimates["ebitda"] == "operating income basis"
+    other = doc.replace(
+        b"Investment income (expense) and other", b"Gain on asset sales"
+    )
+    assert calculate_metrics(read_filing(other))["ebit"] == 89

@@ -31,7 +31,6 @@ def calculate_metrics(
         annual = 364 <= days <= 371
         facts = facts.facts
     result = earnings_metrics(facts)
-    add_equity_metrics(facts, result)
     cash = facts.get("cash_including_restricted")
     restricted = facts.get("restricted_cash")
     if (
@@ -76,6 +75,7 @@ def calculate_metrics(
         if reasons:
             result.estimates["debt_to_ebitda"] = ", ".join(reasons)
 
+    add_equity_metrics(facts, result)
     add_valuation(facts, result, closing_price)
 
     if capex is None:

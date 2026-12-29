@@ -197,7 +197,13 @@ debt calculations can be unavailable.
 
 When only noncurrent debt is available, `metrics.estimates` flags total debt
 and related measures that assume zero current debt. Missing both amounts does not imply
-zero debt. A negative net debt value indicates net cash. Negative equity
+zero debt. A negative net debt value indicates net cash.
+
+Debt to equity uses the same parent equity as tangible book before
+deductions. If the parent subtotal is absent, subtract noncontrolling
+equity from consolidated equity. An unavailable noncontrolling amount
+is assumed zero and the ratio is marked as an estimate. Zero parent
+equity makes the ratio undefined. Negative equity
 produces a negative ratio, which does not imply low leverage.
 
 ### Gross margin from sales and cost
@@ -294,6 +300,12 @@ The reader uses the table's operating cash flow or operating income row to
 identify the statement. A tag that can include depletion or accretion needs a D&A caption
 that excludes both.
 
+When the cash flow statement shows depreciation and a combined amortization
+row for intangible assets and product certification costs, add those two
+rows once. The narrower income statement charge omits the product costs.
+A segment table can supply consolidated D&A when its heading identifies
+the measure and its total has a company-wide context.
+
 Add finance lease depreciation to the component sum only when the note lists
 it separately from depreciation and intangible amortization. All five rows,
 including depletion and accretion, must reconcile to the same total. Allow
@@ -301,7 +313,14 @@ one displayed unit of rounding when the rows share a reporting precision
 and the lease amount exceeds that unit. The calculation excludes depletion
 and accretion even if the issuer includes them in its own EBITDA.
 
-A broader investment income total cannot stand in for interest income.
+If a table combines D&A with impairment, accept the amortization of software
+and other identified intangible assets when those two amounts and
+depreciation fully explain the total. Otherwise keep the depreciation-only
+estimate when available.
+
+A mixed investment income and other items row rules out the gross interest
+expense fallback. It can include interest income without isolating it.
+Use operating EBITDA when available.
 
 ## Calculation choices
 
@@ -371,6 +390,10 @@ Use `current, opening = read_with_opening(document)`, then
 same issuer and end one day before the period starts. If that balance sheet
 is missing, supply a matching earlier filing. Results cover the stated
 period without annualizing interim income.
+
+For consolidated returns, use reported group income when available.
+Otherwise add the signed noncontrolling share of earnings to parent income.
+A loss attributed to noncontrolling interests reduces the group total.
 
 - `return_on_assets` divides consolidated income by average total assets.
   Parent income is an estimate when group income is unavailable.

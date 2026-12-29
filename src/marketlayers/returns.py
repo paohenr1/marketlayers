@@ -39,6 +39,8 @@ def returns(
     end = calculate_metrics(facts)
     parent = facts.get("parent_net_income", end.get("parent_net_income"))
     group = facts.get("consolidated_net_income")
+    if group is None and parent is not None and "noncontrolling_income" in facts:
+        group = parent + facts["noncontrolling_income"]
     if "total_assets" in prior and "total_assets" in facts:
         assets = prior["total_assets"] + facts["total_assets"]
         income = group if group is not None else parent

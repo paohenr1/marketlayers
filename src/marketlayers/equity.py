@@ -93,18 +93,24 @@ def add_equity_metrics(facts, result):
         else:
             shares = None
 
+    equity = facts.get("parent_equity")
+    missing = []
+    if equity is None and "consolidated_equity" in facts:
+        if "noncontrolling_equity" not in facts:
+            missing.append("noncontrolling equity")
+        equity = facts["consolidated_equity"] - facts.get("noncontrolling_equity", 0)
+    if equity and "total_debt" in result:
+        result["debt_to_equity"] = result["total_debt"] / equity
+        reasons = [result.estimates.get("total_debt")]
+        if missing:
+            reasons.append("noncontrolling equity assumed zero")
+        if reason := ", ".join(filter(None, reasons)):
+            result.estimates["debt_to_equity"] = reason
+
     book = facts.get("tangible_common_equity")
     if book is None:
-        equity = facts.get("parent_equity")
-        missing = []
         if equity is None:
-            if "consolidated_equity" not in facts:
-                return
-            if "noncontrolling_equity" not in facts:
-                missing.append("noncontrolling equity")
-            equity = facts["consolidated_equity"] - facts.get(
-                "noncontrolling_equity", 0
-            )
+            return
         for key in ("preferred_equity", "goodwill"):
             if key not in facts:
                 missing.append(key)
