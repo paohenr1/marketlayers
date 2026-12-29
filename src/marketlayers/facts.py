@@ -1112,6 +1112,137 @@ def _cash_fallback(candidates, balance_tables):
     return {}
 
 
+def _debt_schedule(table, contexts, usd):
+    items = {}
+    for fact in table.iter(_IX + "nonFraction"):
+        if (
+            contexts.get(fact.get("contextRef")) is not _INSTANT
+            or fact.get("unitRef") not in usd
+        ):
+            continue
+        ns, tag = _name(fact, fact.get("name", ""))
+        if (
+            tag
+            == "LongTermDebtExcludingDebtDiscountsAndIssuanceCostsAndFinancingAndCapitalLeaseObligations"
+            and _row_words(fact) == "subtotal"
+        ):
+            key = "subtotal"
+        elif not _GAAP.fullmatch(ns):
+            continue
+        elif tag == "DebtInstrumentUnamortizedDiscountPremiumAndDebtIssuanceCostsNet":
+            words = _row_words(fact)
+            if "discount" not in words or "premium" in words:
+                return
+            key = "discount"
+        elif (
+            tag in ("LongTermDebt", "DebtInstrumentCarryingAmount")
+            and _row_words(fact) == "total face value of long term debt"
+        ):
+            key = "principal"
+        elif tag in DEBT_FIELDS:
+            key = DEBT_FIELDS[tag]
+        else:
+            continue
+        if key in items:
+            return
+        items[key] = _amount(fact, key)
+    if "discount" not in items or "current_maturities" not in items:
+        return
+    cost = abs(items.pop("discount"))
+    due = items.pop("current_maturities")
+    if items.keys() == {"principal", "debt_noncurrent"}:
+        if items["principal"] - cost - due == items["debt_noncurrent"]:
+            return "separate", items["debt_noncurrent"]
+    elif items.keys() == {
+        "subtotal",
+        "finance_leases",
+        "long_term_borrowings",
+        "debt_noncurrent",
+    }:
+        if (
+            items["subtotal"] - cost + items["finance_leases"]
+            == items["long_term_borrowings"]
+            == due + items["debt_noncurrent"]
+        ):
+            return "included", items["debt_noncurrent"]
+    elif items.keys() == {
+        "finance_leases",
+        "debt_including_maturities",
+        "current_finance_leases",
+        "debt_and_leases",
+    }:
+        return "discount", cost
+
+
+def _locate_leases(values, locations, tables, contexts, usd):
+    layouts = {_debt_schedule(t, contexts, usd) for t in tables}
+    layouts.discard(None)
+    outside = False
+    for labels in locations.values():
+        current = re.sub(
+            r"^(?:finance leases?|current finance lease liability|current lease liabilities) ",
+            "",
+            labels.get("current_finance_leases", ""),
+        )
+        later = re.sub(
+            r"^(?:finance leases?|noncurrent finance lease liability|noncurrent lease liabilities) ",
+            "",
+            labels.get("noncurrent_finance_leases", ""),
+        )
+        if current in {
+            "other current liabilities",
+            "accrued expenses and other liabilities",
+            "accounts payable and accrued liabilities",
+            "short term financing lease liabilities",
+            "obligations due within one year",
+        } and later in {
+            "other noncurrent liabilities",
+            "other long term liabilities",
+            "other liabilities noncurrent",
+            "other liabilities",
+            "financing lease liabilities",
+            "long term finance lease obligations",
+        }:
+            outside = True
+        if (
+            current
+            in {
+                "current maturities of long term debt",
+                "current portion of long term debt",
+                "short term borrowings and current maturities of long term debt",
+            }
+            and later in {"long term debt", "long term debt less current maturities"}
+            and "debt_noncurrent" in values
+            and values["current_finance_leases"]
+            <= values.get("current_maturities", values.get("debt_current", 0))
+            and values["noncurrent_finance_leases"] <= values["debt_noncurrent"]
+        ):
+            layouts.add(("included", values["debt_noncurrent"]))
+    if len(layouts) > 1 or (
+        outside and layouts and layouts != {("separate", values.get("debt_noncurrent"))}
+    ):
+        values["conflicting_lease_locations"] = Decimal(1)
+        return
+    if outside:
+        for key in ("current", "noncurrent"):
+            location = "other_" + key + "_leases"
+            amount = values[key + "_finance_leases"]
+            if values.setdefault(location, amount) != amount:
+                raise ValueError(f"Conflicting {key} lease locations")
+    if len(layouts) != 1:
+        return
+    kind, amount = layouts.pop()
+    if kind == "included":
+        if values.get("debt_and_leases", values.get("debt_noncurrent")) != amount:
+            values["conflicting_lease_locations"] = Decimal(1)
+        elif "debt_and_leases" not in values:
+            values["debt_and_leases"] = values.pop("debt_noncurrent")
+    elif kind == "separate" and outside and values.get("debt_and_leases") == amount:
+        del values["debt_and_leases"]
+    elif kind == "discount":
+        values["debt_discount"] = amount
+
+
 def _classified_borrowings(table, values, contexts, usd):
     amounts = {}
     current = True
@@ -1913,22 +2044,12 @@ def _values(
         if field == "commercial_paper" and _paper_limit(fact, root):
             continue
         if field in ("current_finance_leases", "noncurrent_finance_leases"):
-            row = next(fact.iterancestors("{*}tr"), None)
-            label = (
-                " ".join(" ".join(row.itertext()).lower().split())
-                if row is not None
-                else ""
-            )
-            if field == "current_finance_leases" and (
-                "other current liabilities" in label
-                or label.startswith("short-term financing lease liabilities")
-            ):
-                lease_locations[field] = "other_current_leases"
-            elif field == "noncurrent_finance_leases" and (
-                "other noncurrent liabilities" in label
-                or label.startswith("financing lease liabilities")
-            ):
-                lease_locations[field] = "other_noncurrent_leases"
+            table = next(fact.iterancestors("{*}table"), None)
+            if table is not None:
+                labels = lease_locations.setdefault(table, {})
+                label = _row_words(fact).replace("non current", "noncurrent")
+                if labels.setdefault(field, label) != label:
+                    labels[field] = ""
         if field == "cost_of_revenue":
             label = _row_words(fact)
             if label == "inventory cost of sales":
@@ -2220,9 +2341,14 @@ def _values(
     for field in _PER_SHARE.values():
         if "listed_" + field in values:
             values.setdefault(field, values.pop("listed_" + field))
-    for field, location in lease_locations.items():
-        if values.setdefault(location, values[field]) != values[field]:
-            raise ValueError(f"Conflicting {field} locations")
+    if lease_locations or "finance_leases" in values:
+        _locate_leases(
+            values,
+            lease_locations,
+            tables | (noncurrent_rows.keys() - {None}),
+            contexts,
+            usd,
+        )
     if "contract_revenue" in values:
         contracts = values.pop("contract_revenue")
         if values.setdefault("revenue", contracts) != contracts and not total_revenue:

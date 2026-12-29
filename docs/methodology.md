@@ -215,9 +215,14 @@ Exclude customer deposits, client payables, derivatives and trading liabilities.
 When the statement shows `deposits` without a current liability subtotal,
 require this reconciliation before using a debt total. Omit the maturity split.
 
-Count finance leases once. Include leases reported in other liabilities when
-both current and noncurrent amounts are identified and agree with the
-finance lease total if reported.
+Count finance leases once. Use paired current and noncurrent rows in one
+table to determine whether the lease obligations sit in debt or in other
+liabilities. Check the components against the lease total when reported.
+A debt schedule can also reconcile principal, discounts, leases and both
+maturities. When principal less discounts and current notes already explains
+the noncurrent balance, use the lease table to locate separate obligations.
+A combined schedule can include both a current note and a current lease
+portion. Deduct the disclosed debt discount before checking that split.
 For custom current and noncurrent totals, check each against the corresponding
 debt and lease amounts. Exclude operating leases. If the split is ambiguous,
 debt calculations can be unavailable.

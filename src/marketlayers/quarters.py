@@ -54,6 +54,8 @@ _BALANCES = set(_INSTANT.values()) | {
     "combined_noncurrent",
     "unclassified_borrowings",
     "additional_noncurrent_debt",
+    "debt_discount",
+    "conflicting_lease_locations",
     "cash_including_restricted",
     "restricted_cash",
 }
