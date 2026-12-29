@@ -393,11 +393,21 @@ Conflicting versions raise an error. A cover-only amendment cannot supply
 a replacement statement.
 
 `annual()`, `quarterly()` and `trailing()` return tuples of `Period` values
-in date order. A reported quarter can still contribute sales or EPS without
-the preceding cash flow statement. The reader uses directly reported fourth-quarter
-figures from the annual filing. Calculating any missing fourth-quarter flows
-requires the corresponding nine-month statement. For trailing totals the reader uses a prior annual
-filing or an annual comparative column and the matching year-to-date periods.
+in date order. A reported quarter can contribute sales or EPS even without a
+preceding cash flow statement. The reader uses fourth-quarter figures from
+the annual filing when available. Calculating other fourth-quarter flows
+requires the corresponding nine-month statement.
+
+A later report may revise the allocation between quarters. For each amount,
+the reader checks that the two presentations of the fiscal year agree within
+rounding. It then uses the later reported quarter or a matching pair of
+cumulative comparisons. This keeps a change in classification out of the
+fourth-quarter difference. If the later report rounds more coarsely, the
+original keeps its precision when the difference is within one unit of the
+later presentation. Closing balances stay with their original filing.
+
+Trailing totals use a prior annual filing or an annual comparative column
+and the matching year-to-date periods.
 The interim filing's opening assets and discontinued operations help match the
 annual presentation. If a comparative amount changed beyond rounding, the
 calculation needs a compatible annual comparison for that amount. The reader

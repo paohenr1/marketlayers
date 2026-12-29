@@ -179,3 +179,43 @@ def test_trailing_withholds_ambiguous_annual_amounts_without_prior_comparison():
     facts = Company([year, half, later]).trailing()[1].facts
     assert "revenue" not in facts
     assert facts["operating_cash_flow"] == 50
+
+
+def test_quarters_use_revision_pairs_on_the_same_annual_basis():
+    first = filing("2023-03-31", 240, 20)
+    half = filing("2023-06-30", 500, 40, 260_000_000)
+    nine = filing("2023-09-30", 750, 70)
+    year = filing("2023-12-31", 1000, 110)
+    q1 = comparative("2023-03-31", 300, 220, 92000)
+    q2 = comparative("2023-06-30", 570, 450, 92000)
+    quarter = q2[
+        q2.index(b'<x:context id="prior">') : q2.index(b'<x:context id="opening">')
+    ]
+    q2 = q2.replace(
+        b"</html>",
+        quarter.replace(b'"prior"', b'"second"').replace(b"2023-01-01", b"2023-04-01")
+        + b'<ix:nonFraction name="g:Revenues" unitRef="money" contextRef="second" scale="6">229</ix:nonFraction></html>',
+    )
+    q3 = comparative("2023-09-30", 810, 700, 92000)
+    filings = [first, half, nine, year, q1, q2, q3]
+    revised = comparative("2023-12-31", 1100, 1000, 92000)
+    quarters = Company([*filings, revised]).quarterly()[:4]
+    assert [p.facts["revenue"] / 1_000_000 for p in quarters] == [220, 229, 250, 300]
+    assert (
+        "revenue" not in quarters[1].calculated and "revenue" in quarters[3].calculated
+    )
+    assert [p.facts["operating_cash_flow"] for p in quarters] == [20, 20, 30, 40]
+    other = comparative("2023-12-31", 1100, 925, 92000)
+    assert [
+        p.facts["revenue"] / 1_000_000
+        for p in Company([*filings, other]).quarterly()[:4]
+    ] == [240, 260, 250, 250]
+
+
+def test_quarter_preserves_precision_when_the_comparison_is_rounded():
+    nine = filing("2023-09-30", 749.6, 70)
+    year = filing("2023-12-31", 1000.4, 110)
+    past = comparative("2023-09-30", 810, 750, 92000)
+    later = comparative("2023-12-31", 1100, 1000, 92000)
+    q4 = Company([year, nine, past, later]).quarterly()[0]
+    assert q4.facts["revenue"] == 250_800_000
