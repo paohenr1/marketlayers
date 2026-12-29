@@ -860,6 +860,18 @@ def _statement_interest(table, contexts, usd):
     return pair
 
 
+_OPERATING_ROWS = {
+    **{tag.lower(): key for tag, key in OPERATING_COSTS.items()},
+    "operatingincome": "operating_income",
+    "operatingprofit": "operating_income",
+    "incomefromoperations": "operating_income",
+    "operatingincomeloss": "operating_income",
+    "intellectualpropertyincome": "operating_credits",
+    "intellectualpropertyandcustomdevelopmentincome": "operating_credits",
+    "licensingincome": "operating_credits",
+}
+
+
 def _operating_rows(anchor, contexts, usd):
     table = next(anchor.iterancestors("{*}table"), None)
     if table is None:
@@ -874,27 +886,32 @@ def _operating_rows(anchor, contexts, usd):
         ):
             continue
         ns, tag = _name(item, item.get("name", ""))
-        if _GAAP.fullmatch(ns):
+        if not ns.startswith(("http://", "https://")):
+            continue
+        if tag in {"CostsAndExpenses", "CostsExpensesAndOther"}:
+            key = "total_expenses"
+        elif _GAAP.fullmatch(ns):
             key = OPERATING_COSTS.get(tag) or OTHER_ITEMS.get(tag)
-            if tag == "CostsAndExpenses":
-                key = "total_expenses"
         else:
-            key = next(
-                (v for k, v in OPERATING_COSTS.items() if k.lower() == tag.lower()),
-                None,
-            )
-            if not key or not ns.startswith(("http://", "https://")):
-                continue
-            row = next(item.iterancestors("{*}tr"), None)
-            if (
-                row is None
-                or re.sub("[^a-z]", "", " ".join(row.itertext()).lower()) != tag.lower()
+            words = _row_words(item)
+            if tag in _OTHER_TOTALS and re.fullmatch(
+                r"other income and expense(?: [a-z])?", words
             ):
+                key = "other_nonoperating_income"
+            elif words == "total expense and other income":
+                key = "net_expenses"
+            elif words.replace(" ", "") == tag.lower():
+                key = _OPERATING_ROWS.get(tag.lower())
+            else:
                 continue
         if key:
             amount = _amount(item, key)
+            if tag in {"OtherIncomeAndExpense", "OtherExpenseAndIncome"}:
+                amount = -amount
             if rows.setdefault(key, amount) != amount:
                 return {}
+    if "operating_income" in rows:
+        return {"operating_income": rows["operating_income"]}
     return rows if "selling_general_administrative" in rows else {}
 
 
