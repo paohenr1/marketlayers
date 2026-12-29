@@ -1,6 +1,7 @@
 from collections.abc import Iterable
 from datetime import date, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import NamedTuple
 
 from .facts import (
@@ -18,6 +19,8 @@ from .facts import (
     _year_apart,
 )
 from .quarters import _ADDITIVE, standalone_quarter, trailing_year
+from .ratios import calculate_metrics
+from .sec import reports
 
 _BASIS = {
     tag: field
@@ -180,14 +183,25 @@ def _quarters(rows, years, revised):
 
 
 class Company:
-    """Read one issuer's local filings once, in any order."""
+    """Read one issuer's SEC ticker history or local filings."""
 
-    def __init__(self, filings: Iterable[bytes | tuple[bytes, bytes]]):
-        if isinstance(filings, (bytes, str)):
-            raise TypeError("Pass an iterable of filing documents")
+    def __init__(
+        self,
+        filings: str | Iterable[bytes | tuple[bytes, bytes]],
+        *,
+        years: int = 1,
+        cache_dir: str | Path | None = None,
+    ):
+        if isinstance(filings, str):
+            history = reports(filings, years, cache_dir, _read)
+        else:
+            if isinstance(filings, bytes):
+                raise TypeError("Pass an iterable of filing documents")
+            if years != 1 or cache_dir is not None:
+                raise ValueError("years and cache_dir apply only to ticker lookups")
+            history = map(_read, filings)
         rows = {}
-        for item in filings:
-            row = _read(item)
+        for row in history:
             current = row.filing
             if rows and current.cik != self.cik:
                 raise ValueError("Expected filings from one issuer")
@@ -246,3 +260,11 @@ class Company:
     def trailing(self) -> tuple[Period, ...]:
         """Full years ending at each supported reporting date."""
         return tuple(self._trailing)
+
+    def free_cash_flow(self) -> Decimal | None:
+        """Free cash flow for the latest fiscal year, if available."""
+        return (
+            calculate_metrics(self._annual[-1]).get("free_cash_flow")
+            if self._annual
+            else None
+        )

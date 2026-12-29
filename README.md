@@ -1,7 +1,7 @@
 # MarketLayers
 
 MarketLayers is a Python library for calculating financial metrics from SEC filings.
-Read income, balance sheet and cash flow figures from a local Inline XBRL filing.
+Look up a ticker or supply local Inline XBRL filings.
 No API key is required.
 
 ## Installation
@@ -11,6 +11,32 @@ From the repository root, use Python 3.11 or later in a virtual environment.
 ```sh
 python -m pip install -e .
 ```
+
+## Look up a ticker
+
+Set `SEC_CONTACT_EMAIL` to your email address. MarketLayers sends it to the
+SEC in the [request header](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data).
+In PowerShell, run `$env:SEC_CONTACT_EMAIL = "you@example.com"`. In Bash, run
+`export SEC_CONTACT_EMAIL="you@example.com"`. Replace the example address with yours.
+
+```python
+from marketlayers import Company
+
+apple = Company("AAPL")
+print(apple.free_cash_flow())
+```
+
+MarketLayers downloads the latest fiscal year's 10-K and 10-Q filings plus
+newer quarters. Use `Company("AAPL", years=3)` for up to three fiscal years.
+The reader supports Inline XBRL filings. It skips amendment forms.
+`free_cash_flow()` returns the latest annual operating cash flow less capital
+purchases in dollars, or `None` if either input or the annual filing is missing.
+
+Repeat lookups reuse compressed files in `%LOCALAPPDATA%\marketlayers\sec`
+on Windows or `~/.cache/marketlayers/sec` elsewhere. Pass `cache_dir` to
+choose a different parent folder. Lookups refresh the filing list after an
+hour and the ticker list after a day. The next lookup removes cache files
+older than seven days. You can delete the cache at any time.
 
 ## Read a local filing
 
