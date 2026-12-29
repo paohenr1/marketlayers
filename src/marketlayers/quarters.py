@@ -56,6 +56,9 @@ class Period(NamedTuple):
     estimates: dict[str, str]
 
 
+Quarter = Period
+
+
 def standalone_quarter(
     current: Filing, previous: Filing, *, reported: Filing | None = None
 ) -> Period:

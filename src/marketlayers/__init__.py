@@ -7,7 +7,14 @@ from .facts import (
     read_sales,
     read_with_opening,
 )
-from .quarters import Period, compound_growth, growth, standalone_quarter, trailing_year
+from .quarters import (
+    Period,
+    Quarter,
+    compound_growth,
+    growth,
+    standalone_quarter,
+    trailing_year,
+)
 from .ratios import calculate_metrics, gross_margin
 from .returns import returns
 
@@ -15,6 +22,7 @@ __all__ = [
     "Filing",
     "Metrics",
     "Period",
+    "Quarter",
     "calculate_metrics",
     "compound_growth",
     "gross_margin",
