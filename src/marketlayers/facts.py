@@ -7,6 +7,7 @@ from lxml import etree
 
 from .debt import DEBT_FIELDS
 from .earnings import EARNINGS_FIELDS, OPERATING_COSTS, OTHER_ITEMS
+from .equity import EQUITY_FIELDS
 
 _X = "{http://www.xbrl.org/2003/instance}"
 _IX = "{http://www.xbrl.org/2013/inlineXBRL}"
@@ -17,6 +18,15 @@ _TRANSFORMS = {
     "http://www.xbrl.org/inlineXBRL/transformation/2022-02-16",
 }
 _GAAP = re.compile(r"http://fasb[.]org/us-gaap/[0-9]{4}")
+_EQUITY_COMPONENTS = {
+    "CommonStockMember": {
+        "CommonStockSharesOutstanding": "common_shares",
+        "CommonStockSharesIssued": "issued_shares",
+        "SharesIssued": "issued_shares",
+        "SharesOutstanding": "component_shares",
+    },
+    "TreasuryStockCommonMember": {"TreasuryStockCommonShares": "treasury_shares"},
+}
 _LEASE_LOCATIONS = {
     "OtherCurrentLiabilitiesMember": "other_current_leases",
     "OtherNoncurrentLiabilitiesMember": "other_noncurrent_leases",
@@ -74,6 +84,7 @@ _CASH = {
 }
 _INSTANT = {
     **DEBT_FIELDS,
+    **EQUITY_FIELDS,
     "Assets": "total_assets",
     "AssetsCurrent": "current_assets",
     "Liabilities": "total_liabilities",
@@ -112,7 +123,13 @@ def _amount(fact, field):
         namespace, tag = _name(child, child.get("name", ""))
         if not (
             _GAAP.fullmatch(namespace)
-            and tag in _PER_SHARE
+            and (
+                tag in _PER_SHARE
+                or (
+                    tag in ("CommonStockSharesIssued", "CommonStockSharesOutstanding")
+                    and field in ("issued_shares", "common_shares")
+                )
+            )
             and field.endswith(("_eps", "_shares"))
             and child.get("unitRef") == fact.get("unitRef")
             and "".join(child.itertext()).strip() == text
@@ -260,6 +277,18 @@ def _parse(document, annual_report=None):
                         issuer.text,
                         period.findtext(_X + "instant"),
                         (domain, label),
+                    )
+                elif (
+                    _GAAP.fullmatch(ns)
+                    and ns == domain
+                    and axis == "StatementEquityComponentsAxis"
+                    and label in _EQUITY_COMPONENTS
+                    and len(period) == 1
+                ):
+                    locations[ctx.attrib["id"]] = (
+                        issuer.text,
+                        period.findtext(_X + "instant"),
+                        label,
                     )
                 elif (
                     _GAAP.fullmatch(ns)
@@ -848,11 +877,14 @@ def _values(
         if issuer == cik and last == end and first in (None, start)
     }
     segments = {}
+    component_refs = {}
     if instant:
         for key, (issuer, closing, label) in locations.items():
             if issuer == cik and closing == end:
                 if isinstance(label, tuple):
                     segments[key] = label
+                elif label in _EQUITY_COMPONENTS:
+                    component_refs[key] = _EQUITY_COMPONENTS[label]
                 else:
                     contexts[key] = {"FinanceLeaseLiability": label}
     if classes and duration is _DURATION:
@@ -876,15 +908,31 @@ def _values(
     lease_locations = {}
     precision = {}
     values = {}
+    share_rows = {}
     for fact in root.iter(_IX + "nonFraction"):
-        concepts = contexts.get(fact.get("contextRef"))
+        ref = fact.get("contextRef")
+        concepts = contexts.get(ref)
         if not concepts:
+            if ref in component_refs and units.get(fact.get("unitRef")) == "shares":
+                ns, tag = _name(fact, fact.get("name", ""))
+                key = component_refs[ref].get(tag)
+                row = next(fact.iterancestors("{*}tr"), None)
+                if key and row is not None and _GAAP.fullmatch(ns):
+                    share_rows.setdefault(row, {}).setdefault(key, set()).add(
+                        _amount(fact, key)
+                    )
             continue
         namespace, concept = _name(fact, fact.get("name", ""))
         if _GAAP.fullmatch(namespace):
             field = concepts.get(concept)
             if concepts is _INSTANT and concept in _CASH and fact.get("unitRef") in usd:
                 cash.append((fact, _CASH[concept]))
+        elif (
+            concepts is _INSTANT
+            and concept == "EntityCommonStockSharesOutstanding"
+            and re.fullmatch(r"http://xbrl[.]sec[.]gov/dei/[0-9]{4}", namespace)
+        ):
+            field = "cover_shares"
         elif concepts is _INSTANT and namespace.startswith(("https://", "http://")):
             field = _COMBINED.get(concept)
             if concept.startswith("LongTermDebtExcludingCurrentMaturities"):
@@ -897,7 +945,15 @@ def _values(
             continue
         if not field:
             continue
-        expected = field.split("_")[-1] if concept in _PER_SHARE else "usd"
+        if (
+            concept in EQUITY_FIELDS
+            and fact.get(_NIL) in ("true", "1")
+            and not "".join(fact.itertext()).strip()
+        ):
+            continue
+        expected = (
+            field.split("_")[-1] if field.endswith(("_shares", "_eps")) else "usd"
+        )
         if field == "statutory_tax_rate":
             expected = "pure"
         if units.get(fact.get("unitRef")) != expected:
@@ -972,9 +1028,16 @@ def _values(
         value = _amount(fact, field)
         decimals = fact.get("decimals", "")
         places = int(decimals) if re.fullmatch(r"-?[0-9]+", decimals) else None
+        if decimals == "INF":
+            places = float("inf")
         if field in values:
             previous, tag = precision[field]
-            if previous is None or places is None or tag != concept:
+            if (
+                previous is None
+                or places is None
+                or previous == places
+                or tag != concept
+            ):
                 if values[field] != value:
                     raise ValueError(f"Conflicting {field} facts")
                 continue
@@ -1026,6 +1089,31 @@ def _values(
                     for key in group.values():
                         if values.setdefault(key, rows[key]) != rows[key]:
                             raise ValueError(f"Conflicting {key} facts")
+    if "cover_shares" in values:
+        values.setdefault("common_shares", values.pop("cover_shares"))
+    if (
+        "common_shares" not in values
+        and not {"issued_shares", "treasury_shares"} <= values.keys()
+    ):
+        pairs = set()
+        outstanding = set()
+        for row in share_rows.values():
+            outstanding.update(row.get("common_shares", ()))
+            issued = row.get("issued_shares", ())
+            if "issued_shares" in values and row.get("component_shares") == {
+                values["issued_shares"]
+            }:
+                issued = (values["issued_shares"],)
+            pairs.update((i, t) for i in issued for t in row.get("treasury_shares", ()))
+        if len(pairs) == 1:
+            issued, treasury = pairs.pop()
+            if (
+                values.get("issued_shares", issued) == issued
+                and values.get("treasury_shares", treasury) == treasury
+            ):
+                values.update(issued_shares=issued, treasury_shares=treasury)
+        elif not pairs and len(outstanding) == 1 and "treasury_shares" not in values:
+            values["common_shares"] = outstanding.pop()
     for field in _PER_SHARE.values():
         if "listed_" + field in values:
             values.setdefault(field, values.pop("listed_" + field))
