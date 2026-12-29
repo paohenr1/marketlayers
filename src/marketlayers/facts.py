@@ -514,7 +514,28 @@ def _reported(parsed, selected, quarter, cover_end=None):
     return Filing(*selected, facts)
 
 
+_INTEREST_OFFSETS = {
+    "InterestAndOtherIncome",
+    "InvestmentIncomeNonoperating",
+    "InterestIncomeDepositsWithFinancialInstitutions",
+}
+
+
+_INTEREST_TABLE_TAGS = _INTEREST_OFFSETS | {
+    "InterestExpenseDebt",
+    "InterestExpenseBorrowings",
+}
+
+
+def _row_words(fact):
+    row = next(fact.iterancestors("{*}tr"), None)
+    if row is None:
+        return ""
+    return " ".join(re.findall("[a-z]+", " ".join(row.itertext()).lower()))
+
+
 def _statement_interest(table, contexts, usd):
+    pair = {}
     amounts = {}
     anchors = set()
     for item in table.iter(_IX + "nonFraction"):
@@ -524,36 +545,69 @@ def _statement_interest(table, contexts, usd):
         ):
             continue
         ns, tag = _name(item, item.get("name", ""))
-        if not _GAAP.fullmatch(ns):
+        if tag == "OtherFinancialIncomeExpenseNet" and ns.startswith(
+            ("https://", "http://")
+        ):
+            if (
+                _row_words(item).removeprefix("total ")
+                != "other financial income expense"
+            ):
+                return {}
+        elif not _GAAP.fullmatch(ns):
             continue
         anchors.add(tag)
-        if tag not in (
-            "InterestExpenseDebt",
-            "InterestExpenseBorrowings",
+        if (
+            tag
+            in (
+                "OtherNonoperatingIncomeExpense",
+                "OtherFinancialIncomeExpenseNet",
+                "OperatingIncomeLoss",
+            )
+            or EARNINGS_FIELDS.get(tag) == "pretax_income"
+        ):
+            key = EARNINGS_FIELDS.get(tag, tag)
+            if key in amounts:
+                return {}
+            amounts[key] = _amount(item, key)
+            continue
+        if tag not in _INTEREST_TABLE_TAGS and tag not in (
+            "InterestExpense",
+            "InterestExpenseNonoperating",
             "InterestAndFeeIncomeLoansAndLeases",
         ):
             continue
-        income = tag == "InterestAndFeeIncomeLoansAndLeases"
+        income = tag in _INTEREST_OFFSETS or tag == "InterestAndFeeIncomeLoansAndLeases"
         key = "interest_income" if income else "interest_expense"
-        row = next(item.iterancestors("{*}tr"), None)
-        if row is None or " ".join(
-            re.findall("[a-z]+", " ".join(row.itertext()).lower())
-        ) != key.replace("_", " "):
+        if _row_words(item) != key.replace("_", " "):
             return {}
         amount = _amount(item, key)
-        if amount < 0 or key in amounts:
+        if amount < 0 or key in pair:
             return {}
-        amounts[key] = amount
-    if (
-        not {"ProfitLoss", "IncomeTaxExpenseBenefit"} <= anchors
-        or "interest_expense" not in amounts
-    ):
+        pair[key] = amount
+    expense = pair.get("interest_expense")
+    if expense is None:
         return {}
-    if "InterestExpenseBorrowings" in anchors and "interest_income" not in amounts:
+    if anchors & _INTEREST_OFFSETS:
+        net = pair["interest_income"] - expense
+        other = amounts.get("OtherNonoperatingIncomeExpense")
+        if "OperatingIncomeLoss" in amounts:
+            if amounts["OperatingIncomeLoss"] + net + (other or 0) != amounts.get(
+                "pretax_income"
+            ):
+                return {}
+        elif (
+            "OtherFinancialIncomeExpenseNet" not in amounts
+            or net + amounts["OtherFinancialIncomeExpenseNet"] != other
+        ):
+            return {}
+        return pair
+    if not {"ProfitLoss", "IncomeTaxExpenseBenefit"} <= anchors:
+        return {}
+    if "InterestExpenseBorrowings" in anchors and "interest_income" not in pair:
         return {}
     if "InterestExpenseDebt" in anchors and "OperatingIncomeLoss" not in anchors:
         return {}
-    return amounts
+    return pair
 
 
 def _operating_rows(anchor, contexts, usd):
@@ -1003,6 +1057,69 @@ def _unit(unit):
     return None
 
 
+def _common_class_count(items, units, start, basic, listed):
+    closing = {}
+    averages = {}
+    eps = {}
+    dividends = {}
+    table = None
+    for fact, first, member in items:
+        ns, tag = _name(fact, fact.get("name", ""))
+        if not _GAAP.fullmatch(ns):
+            continue
+        unit = units.get(fact.get("unitRef"))
+        if first is None and tag == "CommonStockSharesOutstanding":
+            row = next(fact.iterancestors("{*}tr"), None)
+            current = next(fact.iterancestors("{*}table"), None)
+            if (
+                row is None
+                or current is None
+                or (table is not None and current != table)
+            ):
+                return None
+            table = current
+            label = " ".join(" ".join(row.itertext()).lower().split())
+            letter = member.removeprefix("CommonClass").removesuffix("Member")
+            if not label.startswith(f"class {letter.lower()} common stock"):
+                return None
+            group = closing
+        elif first == start and tag == "WeightedAverageNumberOfSharesOutstandingBasic":
+            group = averages
+        elif first == start and tag == "EarningsPerShareBasic":
+            group = eps
+        elif first and first >= start and tag == "CommonStockDividendsPerShareDeclared":
+            group = dividends.setdefault(first, {})
+        else:
+            continue
+        shares = group is closing or group is averages
+        if unit != ("shares" if shares else "eps"):
+            return None
+        try:
+            amount = _amount(fact, "common_shares" if shares else "basic_eps")
+        except ValueError:
+            return None
+        if group.setdefault(member, amount) != amount:
+            return None
+    if (
+        listed not in closing
+        or len(closing) < 2
+        or closing.keys() != {member for _, first, member in items if first is None}
+        or any(value <= 0 for value in averages.values())
+        or closing.keys() != averages.keys()
+        or min(closing.values()) <= 0
+    ):
+        return None
+    if basic is not None:
+        if sum(averages.values()) != basic:
+            return None
+    elif not eps or not any(min(group.values()) > 0 for group in dividends.values()):
+        return None
+    for group in [eps, *dividends.values()]:
+        if group and (group.keys() != closing.keys() or len(set(group.values())) != 1):
+            return None
+    return sum(closing.values())
+
+
 def _converted_common_shares(total, classes, listed, cik, end, units):
     table = next(total.iterancestors("{*}table"), None)
     if table is None or units.get(total.get("unitRef")) != "shares":
@@ -1184,9 +1301,19 @@ def _values(
     precision = {}
     values = {}
     share_rows = {}
+    class_items = []
     for fact in root.iter(_IX + "nonFraction"):
         ref = fact.get("contextRef")
         concepts = contexts.get(ref)
+        scope = classes.get(ref)
+        if (
+            listed
+            and scope
+            and scope[0] == cik
+            and scope[2] == end
+            and scope[3].startswith("CommonClass")
+        ):
+            class_items.append((fact, scope[1], scope[3]))
         if not concepts:
             if fact.get("name", "").endswith("CommonStockDividendsPerShareDeclared"):
                 declarations.append(fact)
@@ -1202,10 +1329,7 @@ def _values(
         namespace, concept = _name(fact, fact.get("name", ""))
         if _GAAP.fullmatch(namespace):
             field = concepts.get(concept)
-            if concepts is _DURATION and concept in (
-                "InterestExpenseDebt",
-                "InterestExpenseBorrowings",
-            ):
+            if concepts is _DURATION and concept in _INTEREST_TABLE_TAGS:
                 table = next(fact.iterancestors("{*}table"), None)
                 if table is not None:
                     interest_tables.add(table)
@@ -1361,6 +1485,14 @@ def _values(
         if not field:
             continue
         value = _amount(fact, field)
+        if field in ("interest_expense", "interest_income_expense_net") and _row_words(
+            fact
+        ) in ("net interest expense", "interest expense net"):
+            if field == "interest_expense":
+                field = "interest_income_expense_net"
+                value = -value
+            elif value > 0:
+                continue
         decimals = fact.get("decimals", "")
         places = int(decimals) if re.fullmatch(r"-?[0-9]+", decimals) else None
         if decimals == "INF":
@@ -1385,12 +1517,14 @@ def _values(
         values[field] = value
 
     if interest_tables and values.keys().isdisjoint(
-        {"interest_expense", "interest_income", "interest_income_expense_net"}
+        {"interest_income", "interest_income_expense_net"}
     ):
         candidates = [
             _statement_interest(table, contexts, usd) for table in interest_tables
         ]
-        if all(candidate == candidates[0] for candidate in candidates):
+        if all(candidate == candidates[0] for candidate in candidates) and all(
+            values.get(k, v) == v for k, v in candidates[0].items()
+        ):
             values.update(candidates[0])
     if "operating_income" not in values:
         statements = [
@@ -1469,6 +1603,16 @@ def _values(
                 values.update(issued_shares=issued, treasury_shares=treasury)
         elif not pairs and len(outstanding) == 1 and "treasury_shares" not in values:
             values["common_shares"] = outstanding.pop()
+    if (
+        class_items
+        and values.keys().isdisjoint({"common_shares", "converted_common_shares"})
+        and not {"issued_shares", "treasury_shares"} <= values.keys()
+    ):
+        count = _common_class_count(
+            class_items, units, start, values.get("basic_shares"), listed
+        )
+        if count:
+            values["pooled_common_shares"] = count
     for field in _PER_SHARE.values():
         if "listed_" + field in values:
             values.setdefault(field, values.pop("listed_" + field))

@@ -248,6 +248,14 @@ when the same statement labels it "Interest income" and gives a matching
 borrowing expense. Keep mixed fee income and instrument-specific amounts
 out of this calculation.
 
+Treat an explicit net interest expense row as a deduction. Ignore a positive
+net income tag on that row if it contradicts the expense label. A broader
+or narrower income tag qualifies as interest income when the table labels
+both interest rows unambiguously and they reconcile operating income to
+pretax income or explain the financing subtotal with other financial items.
+Convert separately reported interest income and expense to net interest
+before comparing periods with different presentations.
+
 If only gross interest expense is available, use it when there is no evidence
 of material omitted interest income. If interest is unavailable, use operating
 income plus operating D&A as an operating EBITDA estimate. This excludes
@@ -401,7 +409,16 @@ estimate, which can overstate tangible book value. Divide by period-end common
 shares outstanding for the per-share figure. If the filing omits the total,
 subtract treasury shares from issued shares at the same date. When the filing
 reconciles common classes to the listed class, use those converted common
-shares and mark the per-share figure as estimated. Weighted-average
+shares and mark the per-share figure as estimated.
+
+Without a conversion table, estimate equal participation only when the
+listed class and the other common classes have matching closing and earnings
+records. The class averages must reconcile to one basic share denominator,
+or the classes must report equal basic EPS and equal positive dividends per
+share for a matching period. Conflicting distributions prevent pooling.
+Use the sum of the closing counts (`pooled_common_shares`) only for book
+value per share. A common dividend does not establish a common market price.
+Weighted-average
 shares used for EPS do not represent closing shares.
 
 Use net intangibles before adding individual components. For example, deduct

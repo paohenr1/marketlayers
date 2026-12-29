@@ -137,6 +137,9 @@ def add_equity_metrics(facts, result):
     if "converted_common_shares" in facts:
         shares = facts["converted_common_shares"]
         reasons.append(_CONVERTED)
+    elif shares is None and "pooled_common_shares" in facts:
+        shares = facts["pooled_common_shares"]
+        reasons.append("equal participation across common classes")
     if shares is not None and shares > 0:
         result["tangible_book_value_per_share"] = Decimal(book) / shares
         if reason := ", ".join(filter(None, reasons)):
