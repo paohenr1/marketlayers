@@ -142,20 +142,65 @@ def row(label, tag, value):
     return f'<tr><td>{label}</td><td><ix:nonFraction name="g:{tag}" contextRef="closing" unitRef="money">{value}</ix:nonFraction></td></tr>'
 
 
-def test_other_liability_rows_prove_separate_leases():
-    rows = (
-        row("Current maturities", "LongTermDebtCurrent", 5)
-        + row("Long-term debt", "LongTermDebtNoncurrent", 50)
-        + row("Other current liabilities", "FinanceLeaseLiabilityCurrent", 2)
-        + row("Other noncurrent liabilities", "FinanceLeaseLiabilityNoncurrent", 3)
-    )
-    doc = FILING.replace(b"</html>", b"<table>" + rows.encode() + b"</table></html>")
-    assert calculate_metrics(read_facts(doc, **PERIOD))["total_debt"] == 60
-    assert "total_debt" not in calculate_metrics(
-        read_facts(
-            doc.replace(b"Other current liabilities", b"Current maturities"), **PERIOD
+@pytest.mark.parametrize(
+    "current,later,expected",
+    [
+        ("Other current liabilities", "Other non-current liabilities", 60),
+        ("Accrued expenses and other liabilities", "Other long-term liabilities", 60),
+        (
+            "Finance lease obligations due within one year",
+            "Long-term finance lease obligations",
+            60,
+        ),
+        (
+            "Finance leases: current portion of long-term debt",
+            "Finance leases: long-term debt",
+            55,
+        ),
+    ],
+)
+def test_lease_location_determines_whether_to_add_the_amount(current, later, expected):
+    def total(label, value=5):
+        rows = (
+            row("Total assets", "Assets", 92000)
+            + row("Current maturities", "LongTermDebtCurrent", 5)
+            + row("Long-term debt", "LongTermDebtNoncurrent", 50)
+            + row(label, "FinanceLeaseLiabilityCurrent", 2)
+            + row(later, "FinanceLeaseLiabilityNoncurrent", 3)
+            + row("Lease total", "FinanceLeaseLiability", value)
         )
+        doc = FILING.replace(
+            b"</html>", b"<table>" + rows.encode() + b"</table></html>"
+        )
+        return calculate_metrics(read_facts(doc, **PERIOD)).get("total_debt")
+
+    assert total(current) == expected
+    assert total("Current maturities") is None
+    assert total("Excluded from " + current) is None
+    assert total(current, 6) is None
+
+
+def test_lease_in_a_debt_rollup_needs_both_equations():
+    rows = (
+        row(
+            "Subtotal",
+            "LongTermDebtExcludingDebtDiscountsAndIssuanceCostsAndFinancingAndCapitalLeaseObligations",
+            56,
+        )
+        + row(
+            "Debt discounts and issuance costs",
+            "DebtInstrumentUnamortizedDiscountPremiumAndDebtIssuanceCostsNet",
+            2,
+        )
+        + row("Finance lease obligations", "FinanceLeaseLiability", 6)
+        + row("Total long-term debt", "LongTermDebt", 60)
+        + row("Less current portion", "LongTermDebtCurrent", 8)
+        + row("Long-term debt less current portion", "LongTermDebtNoncurrent", 52)
     )
+    doc = FILING.replace(b"</html>", f"<table>{rows}</table></html>".encode())
+    assert calculate_metrics(read_facts(doc, **PERIOD))["total_debt"] == 60
+    for bad in (doc.replace(b">56<", b">55<"), doc.replace(b">8<", b">9<")):
+        assert "total_debt" not in calculate_metrics(read_facts(bad, **PERIOD))
 
 
 def test_borrowing_limit_is_not_outstanding_debt():
@@ -515,3 +560,61 @@ def test_maturities_follow_the_classified_balance_sheet():
     )
     assert amounts("", paired, long)["long_term_debt"] == 65
     assert "total_debt" not in amounts("", paired, long.replace(">65<", ">66<"))
+
+
+def test_debt_rollup_identifies_separate_leases_even_with_a_broad_face_tag():
+    face = row("Long-term debt", "LongTermDebtAndCapitalLeaseObligations", 75)
+    note = (
+        row("Total face value of long-term debt", "LongTermDebt", 90)
+        + row(
+            "Unamortized discount",
+            "DebtInstrumentUnamortizedDiscountPremiumAndDebtIssuanceCostsNet",
+            5,
+        )
+        + row("Current portion", "LongTermDebtCurrent", 10)
+        + row("Total long-term debt", "LongTermDebtNoncurrent", 75)
+    )
+    leases = (
+        row("Accrued expenses and other liabilities", "FinanceLeaseLiabilityCurrent", 3)
+        + row("Other long-term liabilities", "FinanceLeaseLiabilityNoncurrent", 4)
+        + row("Total finance lease liabilities", "FinanceLeaseLiability", 7)
+    )
+    doc = FILING.replace(
+        b"</html>",
+        f"<table>{face}</table><table>{note}</table><table>{leases}</table></html>".encode(),
+    )
+    assert calculate_metrics(read_facts(doc, **PERIOD))["total_debt"] == 92
+    signed = doc.replace(b'unitRef="money">5<', b'unitRef="money" sign="-">5<')
+    assert calculate_metrics(read_facts(signed, **PERIOD))["total_debt"] == 92
+    assert "total_debt" not in calculate_metrics(
+        read_facts(doc.replace(b">90<", b">89<"), **PERIOD)
+    )
+
+
+def test_combined_debt_rollup_includes_both_current_portions_once():
+    rows = (
+        row("Finance leases", "FinanceLeaseLiability", 18)
+        + row(
+            "Total debt",
+            "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities",
+            94,
+        )
+        + row(
+            "Unamortized discount",
+            "DebtInstrumentUnamortizedDiscountPremiumAndDebtIssuanceCostsNet",
+            5,
+        )
+        + row("Current portion of notes", "LongTermDebtCurrent", 10)
+        + row("Current portion of finance leases", "FinanceLeaseLiabilityCurrent", 4)
+        + row("Total long-term debt", "LongTermDebtAndCapitalLeaseObligations", 75)
+    )
+    doc = FILING.replace(b"</html>", f"<table>{rows}</table></html>".encode())
+    result = calculate_metrics(read_facts(doc, **PERIOD))
+    assert (result["current_debt"], result["long_term_debt"], result["total_debt"]) == (
+        14,
+        75,
+        89,
+    )
+    assert "total_debt" not in calculate_metrics(
+        read_facts(doc.replace(b">94<", b">93<"), **PERIOD)
+    )

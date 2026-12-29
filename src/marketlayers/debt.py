@@ -103,6 +103,17 @@ def debt_metrics(facts: Mapping[str, int | Decimal]) -> dict[str, Decimal]:
             and long is None
         ):
             inclusive = borrowings
+        if "debt_discount" in facts:
+            if (
+                None in (due, lease_due, leases, inclusive)
+                or not 0 <= lease_due <= leases
+                or "debt_current" in facts
+                or "current_maturities_with_leases" in facts
+            ):
+                return {}
+            inclusive -= facts["debt_discount"]
+            due += lease_due
+            current += lease_due
         if inclusive is not None and due is not None and inclusive != combined + due:
             return {}
         long = combined
