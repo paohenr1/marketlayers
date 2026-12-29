@@ -40,6 +40,7 @@ _PURCHASES = {
 _BALANCES = set(_INSTANT.values()) | {
     "closing_price",
     "converted_common_shares",
+    "pooled_common_shares",
     "other_current_leases",
     "other_noncurrent_leases",
     "combined_current",
@@ -52,6 +53,19 @@ _BALANCES = set(_INSTANT.values()) | {
 
 
 Quarter = Period
+
+
+def _period_inputs(facts):
+    if (
+        "interest_income_expense_net" not in facts
+        and {"interest_income", "interest_expense"} <= facts.keys()
+    ):
+        return {
+            **facts,
+            "interest_income_expense_net": facts["interest_income"]
+            - facts["interest_expense"],
+        }
+    return facts
 
 
 def standalone_quarter(
@@ -79,11 +93,24 @@ def standalone_quarter(
     if reported is not None:
         facts.update(reported.facts)
     calculated = {}
-    for key in sorted(
-        _ADDITIVE.intersection(current.facts, previous.facts).difference(facts)
+    now, before = _period_inputs(current.facts), _period_inputs(previous.facts)
+    eligible = _ADDITIVE.intersection(now, before).difference(facts)
+    if (
+        "interest_income_expense_net" in facts
+        or {
+            "interest_income",
+            "interest_expense",
+        }
+        <= facts.keys()
     ):
-        amount = current.facts[key]
-        prior = previous.facts[key]
+        eligible -= {
+            "interest_income_expense_net",
+            "interest_income",
+            "interest_expense",
+        }
+    for key in sorted(eligible):
+        amount = now[key]
+        prior = before[key]
         if key in _PURCHASES and (amount * prior < 0 or abs(amount) < abs(prior)):
             continue
         calculated[key] = amount - prior
@@ -193,9 +220,10 @@ def trailing_year(*periods: Filing | Period) -> Period:
         raise ValueError("Expected a full fiscal year")
     if len(periods) == 1:
         return last if isinstance(last, Period) else Period(*last, frozenset(), {})
-    common = _ADDITIVE.intersection(*(p.facts for p in periods))
+    inputs = [_period_inputs(p.facts) for p in periods]
+    common = _ADDITIVE.intersection(*inputs)
     for key in common & _PURCHASES:
-        amounts = [p.facts[key] for p in periods]
+        amounts = [f[key] for f in inputs]
         if min(amounts) < 0 < max(amounts) or (
             len(amounts) == 3 and abs(amounts[1]) < abs(amounts[0])
         ):
@@ -203,7 +231,7 @@ def trailing_year(*periods: Filing | Period) -> Period:
     facts = {k: v for k, v in last.facts.items() if k in _BALANCES}
     for key in sorted(common):
         if len(periods) == 3:
-            facts[key] = annual.facts[key] - prior.facts[key] + current.facts[key]
+            facts[key] = inputs[1][key] - inputs[0][key] + inputs[2][key]
         else:
-            facts[key] = sum(p.facts[key] for p in periods)
+            facts[key] = sum(f[key] for f in inputs)
     return Period(last.cik, start, last.end, facts, frozenset(common), {})
