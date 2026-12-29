@@ -113,6 +113,7 @@ _INSTANT = {
     "CashAndCashEquivalentsAtCarryingValue": "cash_and_equivalents",
     "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest": "consolidated_equity",
     "StockholdersEquity": "parent_equity",
+    "DisposalGroupIncludingDiscontinuedOperationAssetsNoncurrent": "noncurrent_disposal_assets",
 }
 
 
