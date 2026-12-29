@@ -48,7 +48,9 @@ def _payout(facts, result):
     if income is not None and income <= 0:
         return
 
-    paid = facts.get("common_dividends_paid")
+    paid = facts.get(
+        "common_dividends_with_equivalents", facts.get("common_dividends_paid")
+    )
     if paid is None:
         paid = facts.get("dividends_paid", facts.get("ordinary_dividends_paid"))
         if paid is not None:

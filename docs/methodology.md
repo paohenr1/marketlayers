@@ -38,7 +38,7 @@ must cover the exact date range. Balance sheet amounts use the closing date only
 | --- | --- |
 | Income | `revenue`, `cost_of_revenue`, `gross_profit`, `operating_income`, `parent_net_income` |
 | Per share | `basic_eps`, `diluted_eps`, `basic_shares`, `diluted_shares` |
-| Dividends | `common_income`, `common_dividends_paid`, `dividends_paid`, `ordinary_dividends_paid`, `preferred_dividends_paid`, `preferred_income_claim`, `preferred_dividends`, `common_dividends_declared`, `common_cash_dividends_declared`, `dividend_per_share`, `declared_dividend_per_share` |
+| Dividends | `common_income`, `common_dividends_paid`, `common_dividends_with_equivalents`, `dividends_paid`, `ordinary_dividends_paid`, `preferred_dividends_paid`, `preferred_income_claim`, `preferred_dividends`, `common_dividends_declared`, `common_cash_dividends_declared`, `dividend_per_share`, `declared_dividend_per_share` |
 | Equity | `common_shares`, `issued_shares`, `treasury_shares`, `preferred_equity`, `noncontrolling_equity`, `goodwill`, `other_intangibles`, `finite_intangibles`, `indefinite_intangibles`, `crypto_assets`, `licenses`, `trademarks`, `residual_intangibles` |
 | Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity`, `consolidated_equity` |
 | Earnings | `pretax_income`, `pretax_before_affiliates`, `statutory_tax_rate`, `continuing_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `operating_interest_expense`, `interest_income`, `investment_income` |
@@ -70,11 +70,12 @@ For sales alone, `read_sales` takes the same arguments as `read_facts` and requi
 amounts in the requested fields.
 
 The readers accept plain numbers and dot-decimal formats from the 2015,
-2020 and 2022 Inline XBRL registries. An explicit fixed-zero tag must also
+2020 and 2022 Inline XBRL registries. A legacy `zerodash` must display a dash. An explicit fixed-zero tag must also
 display a zero, a dash or a supported word for zero. For the SEC
 [`numwordsen` transformation](https://www.sec.gov/files/info/edgar/specifications/edgarfm-vol2-v58.pdf#page=194),
-the reader accepts only "no" and "none" as zero. For repeated amounts
-with different precision, the more precise figure must round to the other.
+the reader accepts only "no" and "none" as zero. For repeated amounts from one concept,
+use the most precise figure when all reported rounding intervals overlap.
+A midpoint can round in either direction. Facts with equal precision must agree.
 
 In joint filings, the cover identifies the primary registrant. The reader
 excludes other legal entities. It uses segment debt only when the same
@@ -352,6 +353,22 @@ amounts attributable to common shareholders. Match ownership when combining
 income and equity. For per-share calculations, prefer earnings or equity
 attributable to common shareholders.
 
+### Company history
+
+Pass one issuer's primary documents to `Company` as an iterable of bytes.
+When an annual report uses the primary's contexts, pass
+`(primary_bytes, annual_report_bytes)` as one item. Supply a single version
+of each filing. Identical results for the same date collapse to one.
+Conflicting versions raise an error. A cover-only amendment cannot supply
+a replacement statement.
+
+`annual()`, `quarterly()` and `trailing()` return tuples of `Period` values
+in date order. A reported quarter can still contribute sales or EPS without
+the preceding cash flow statement. A fourth quarter needs the corresponding
+nine-month statement. For trailing totals the reader uses a prior annual
+filing or an annual comparative column and the matching year-to-date periods.
+It does not infer a missing period by dividing an annual total by four.
+
 ### 3. Standalone quarters
 
 Call `standalone_quarter(current, previous, reported=reported)` with cumulative
@@ -477,6 +494,8 @@ earnings available to common shareholders. It can exceed 100%. A loss or
 zero earnings leaves the ratio undefined.
 
 Prefer cash paid to common shareholders, including dividend equivalents.
+Keep the narrower common payment separate when both are reported.
+Quarterly differences use the same payment basis at both dates.
 Subtract preferred payments only from combined payments. For earnings, prefer
 reported common income, then parent income less preferred claims, then a
 consolidated estimate. Preferred claims and cash payments can differ.

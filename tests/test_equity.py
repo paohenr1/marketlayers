@@ -379,3 +379,20 @@ def test_book_per_share_uses_closing_classes_with_shared_economics():
         result = metrics(changed)
         assert "tangible_book_value_per_share" not in result
         assert result["tangible_book_value"] == 90
+
+
+def test_dividend_equivalents_are_not_duplicate_common_dividends():
+    extra = b"""
+    <table xmlns:f="https://example.org">
+    <tr><td>Cash dividends and dividend equivalents</td><td><ix:nonFraction name="f:PaymentsOfOrdinaryDividendsCommonStockAndDividendEquivalents" contextRef="year" unitRef="money">62</ix:nonFraction></td></tr>
+    </table>
+    <ix:nonFraction name="g:PaymentsOfDividendsCommonStock" contextRef="year" unitRef="money">59</ix:nonFraction>
+    <ix:nonFraction name="g:NetIncomeLoss" contextRef="year" unitRef="money">100</ix:nonFraction>"""
+    doc = COVER.replace(b"</html>", extra + b"</html>")
+    f = read_filing(doc)
+    assert f.facts["common_dividends_paid"] == 59
+    assert calculate_metrics(f)["dividend_payout_ratio"] == Decimal("0.62")
+    plain = read_filing(
+        doc.replace(b"Cash dividends and dividend equivalents", b"Other distributions")
+    )
+    assert calculate_metrics(plain)["dividend_payout_ratio"] == Decimal("0.59")

@@ -43,6 +43,28 @@ Gross margin: 39.42%
 Check the dates before comparing quarters. A second-quarter 10-Q can cover
 six months. Missing fields are omitted.
 
+## Read one company's history
+
+Put the company's 10-K and 10-Q primary documents in one directory. Supply
+a filing together with its annual report if its financial statements are in
+a separate exhibit. The local reader makes no network requests.
+
+```python
+from pathlib import Path
+
+from marketlayers import Company, calculate_metrics
+
+company = Company(path.read_bytes() for path in Path("filings").glob("*.htm"))
+for quarter in company.quarterly():
+    print(quarter.end, quarter.facts.get("revenue"))
+
+latest = company.annual()[-1]
+print(calculate_metrics(latest).get("free_cash_flow"))
+```
+
+The example assumes at least one annual filing. Use `company.trailing()`
+for twelve-month periods. Each series runs from oldest to newest.
+
 See the [field reference](docs/methodology.md#available-fields) for supported
 tags and date selection, and [financial methodology](docs/methodology.md)
 for formulas and planned calculations.
