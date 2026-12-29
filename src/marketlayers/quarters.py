@@ -25,6 +25,8 @@ _ADDITIVE = (
     *OPERATING_COSTS.values(),
     *OTHER_ITEMS.values(),
     "total_expenses",
+    "net_expenses",
+    "operating_credits",
     "investment_income_and_other",
     *_PLANT.values(),
     *_PROPERTY.values(),
