@@ -39,10 +39,10 @@ must cover the exact date range. Balance sheet amounts use the closing date only
 | --- | --- |
 | Income | `revenue`, `cost_of_revenue`, `gross_profit`, `operating_income`, `parent_net_income` |
 | Per share | `basic_eps`, `diluted_eps`, `basic_shares`, `diluted_shares` |
-| Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `total_liabilities`, `current_liabilities`, `parent_equity` |
+| Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity` |
 | Earnings | `pretax_income`, `consolidated_net_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `interest_income`, `investment_income` |
 | D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `intangible_amortization` |
-| Borrowings | `debt_current`, `short_term_borrowings`, `short_term_bank_loans`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `long_term_borrowings` |
+| Borrowings | `debt_current`, `short_term_borrowings`, `short_term_bank_loans`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings` |
 | Debt including leases | `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
 | Finance leases | `finance_leases`, `current_finance_leases`, `noncurrent_finance_leases`, `other_current_leases`, `other_noncurrent_leases` |
 | Cash flow | `operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `ppe_purchases`, `productive_asset_purchases` |
@@ -74,7 +74,8 @@ display a zero, a dash or a supported word for zero. For repeated amounts
 with different precision, the more precise figure must round to the other.
 
 In joint filings, the cover identifies the primary registrant. The reader
-excludes other legal entities and segment breakdowns. A row labeled total
+excludes other legal entities. It uses segment debt only when the same
+segments reconcile both current and total liabilities. A row labeled total
 revenue takes precedence over a narrower customer contract amount. Use the
 combined utility and nonutility revenue when reported. Use customer revenue
 tagged as including assessed tax only when no preferred revenue is available.
@@ -141,6 +142,12 @@ available. An ordinary dictionary copy drops these labels.
 | `debt_to_equity` | Total debt divided by equity attributable to the parent |
 | `debt_to_assets` | Total debt divided by total assets |
 
+Prefer a direct cash and equivalents amount. A broader cash tag can supply
+it when the balance sheet labels the row as cash and equivalents alone and
+there is no conflicting restricted amount. When the filing combines cash with
+restricted cash or bank deposits, subtract separately identified restrictions
+once. The resulting cash ratio and net debt are estimates.
+
 Use short-term bank loans and outstanding commercial paper only when the
 short-term subtotal is absent. Exclude borrowing limits. When long-term debt
 includes current maturities, split out the amount due within a year only if
@@ -148,15 +155,20 @@ the maturity schedule reconciles to the same carrying total. A rounded repeat di
 debt amount. Conflicting amounts raise `ValueError`.
 
 Use the reported current debt subtotal when the borrowing note explicitly
-includes current maturities. A reconciled debt schedule that already includes
+includes current maturities. Include a separate noncurrent borrowing line when it is on the same balance
+sheet and the combined amount plus current maturities reconciles to the
+debt schedule. A reconciled debt schedule that already includes
 leases takes precedence over a separately rounded lease breakdown. Check
 debt against total liabilities and each maturity class against its matching
 liabilities when available. A conflict excludes debt and related ratios.
 
 An unclassified balance sheet can support total debt without a maturity split.
 Use `unclassified_borrowings` when the borrowing rows and other liabilities
-sum to total liabilities and a note reconciles finance leases to a separate
-liability line. Add those leases once and omit the current and long-term split.
+sum to total liabilities. If finance leases are reported, reconcile them
+to a separate liability line and add them once. Count collateralized
+financings classified as borrowings once, including secured repos and
+securities lending. Exclude customer deposits, client payables, derivatives
+and trading liabilities. Omit the current and long-term split.
 
 Count finance leases once. Include leases reported in other liabilities when
 both current and noncurrent amounts are identified and agree with the

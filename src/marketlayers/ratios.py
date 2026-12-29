@@ -18,6 +18,17 @@ def calculate_metrics(
 ) -> Metrics:
     """Calculate available metrics for one period. Supply CapEx to override reported purchases."""
     result = earnings_metrics(facts)
+    cash = facts.get("cash_including_restricted")
+    restricted = facts.get("restricted_cash")
+    if (
+        "cash_and_equivalents" not in facts
+        and cash is not None
+        and restricted is not None
+        and 0 <= restricted <= cash
+    ):
+        facts = {**facts, "cash_and_equivalents": cash - restricted}
+    else:
+        restricted = None
     debt = debt_metrics(facts)
     result.update(debt)
     if "long_term_debt" in debt and "current_debt" not in debt:
@@ -32,6 +43,14 @@ def calculate_metrics(
                 result["current_ratio"] = assets / liabilities
         if liabilities and "cash_and_equivalents" in facts:
             result["cash_ratio"] = Decimal(facts["cash_and_equivalents"]) / liabilities
+
+    if restricted is not None:
+        for key in result.keys() & {"net_debt", "cash_ratio"}:
+            reasons = [
+                result.estimates.get(key),
+                "combined cash less reported restrictions",
+            ]
+            result.estimates[key] = ", ".join(filter(None, reasons))
 
     if capex is None:
         capex = facts.get("productive_asset_purchases", facts.get("ppe_purchases"))

@@ -64,6 +64,12 @@ _DURATION = {
     "PaymentsToAcquirePropertyPlantAndEquipment": "ppe_purchases",
     "PaymentsToAcquireProductiveAssets": "productive_asset_purchases",
 }
+_CASH = {
+    "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents": "cash_including_restricted",
+    "CashCashEquivalentsAndShortTermInvestments": "cash_and_investments",
+    "RestrictedCashAndCashEquivalents": "restricted_cash",
+    "RestrictedCash": "restricted_cash",
+}
 _INSTANT = {
     **DEBT_FIELDS,
     "Assets": "total_assets",
@@ -237,6 +243,18 @@ def _parse(document, annual_report=None):
                         label,
                     )
                 if (
+                    _GAAP.fullmatch(ns)
+                    and domain
+                    and axis == "StatementBusinessSegmentsAxis"
+                    and label.endswith("Member")
+                    and len(period) == 1
+                ):
+                    locations[ctx.attrib["id"]] = (
+                        issuer.text,
+                        period.findtext(_X + "instant"),
+                        (domain, label),
+                    )
+                elif (
                     _GAAP.fullmatch(ns)
                     and ns == domain
                     and axis == "BalanceSheetLocationAxis"
@@ -485,8 +503,95 @@ def _paper_limit(fact, root):
     )
 
 
+def _cash_fallback(candidates, balance_tables):
+    amounts = {}
+    for fact, field in candidates:
+        row = next(fact.iterancestors("{*}tr"), None)
+        if field != "restricted_cash":
+            if row is None:
+                continue
+            label = " ".join(" ".join(row.itertext()).lower().split())
+            if next(row.iterancestors("{*}table"), None) in balance_tables and re.match(
+                r"cash and (?:cash )?equivalents\s+(?=[$0-9])", label
+            ):
+                field = "cash_and_equivalents"
+            elif field == "cash_and_investments" or (
+                "restricted cash" not in label and "deposits with banks" not in label
+            ):
+                continue
+        amount = _amount(fact, field)
+        if amount < 0 or amounts.setdefault(field, amount) != amount:
+            return {}
+    if "cash_and_equivalents" in amounts and not amounts.get("restricted_cash"):
+        return {"cash_and_equivalents": amounts["cash_and_equivalents"]}
+    if "cash_including_restricted" in amounts and "restricted_cash" in amounts:
+        return {
+            key: amounts[key]
+            for key in ("cash_including_restricted", "restricted_cash")
+        }
+    return {}
+
+
+def _segment_debt(table, values, contexts, segments, usd):
+    current = {}
+    long = {}
+    totals = {}
+    for fact in table.iter(_IX + "nonFraction"):
+        ref = fact.get("contextRef")
+        ns, tag = _name(fact, fact.get("name", ""))
+        if fact.get("unitRef") not in usd or not _GAAP.fullmatch(ns):
+            continue
+        if ref in segments and tag in (
+            "DebtCurrent",
+            "LongTermDebtAndCapitalLeaseObligations",
+        ):
+            group = current if tag == "DebtCurrent" else long
+            member = segments[ref]
+            if member in group:
+                return
+            group[member] = _amount(fact, tag)
+        elif contexts.get(ref) is _INSTANT and tag in {
+            "AccountsPayableAndAccruedLiabilitiesCurrent",
+            "OtherLiabilitiesCurrent",
+            "LiabilitiesCurrent",
+            "OtherLiabilitiesNoncurrent",
+            "DeferredIncomeTaxLiabilitiesNet",
+            "Liabilities",
+        }:
+            if tag in totals:
+                return
+            totals[tag] = _amount(fact, tag)
+    if len(current) < 2 or current.keys() != long.keys():
+        return
+    due = sum(current.values())
+    later = sum(long.values())
+    current_total = (
+        due
+        + totals.get("AccountsPayableAndAccruedLiabilitiesCurrent", 0)
+        + totals.get("OtherLiabilitiesCurrent", 0)
+    )
+    full_total = (
+        current_total
+        + later
+        + totals.get("OtherLiabilitiesNoncurrent", 0)
+        + totals.get("DeferredIncomeTaxLiabilitiesNet", 0)
+    )
+    if current_total != totals.get("LiabilitiesCurrent") or full_total != totals.get(
+        "Liabilities"
+    ):
+        return
+    if (
+        current_total == values["current_liabilities"]
+        and full_total == values["total_liabilities"]
+    ):
+        return due, later
+
+
 def _unclassified_borrowings(tables, values, contexts, usd):
     debt = {
+        "CollateralizedFinancings",
+        "OtherBorrowings",
+        "SeniorNotes",
         "LineOfCredit",
         "LoansPayable",
         "NotesPayable",
@@ -496,6 +601,11 @@ def _unclassified_borrowings(tables, values, contexts, usd):
         "SecuredDebtExcludingPrivatePlacement",
     }
     other = {
+        "Deposits",
+        "TradingLiabilities",
+        "DerivativeLiabilities",
+        "PayablesToCustomers",
+        "EmployeeRelatedLiabilitiesCurrentAndNoncurrent",
         "OtherLiabilities",
         "LeaseLiability",
         "DividendsPayableCurrentAndNoncurrent",
@@ -522,14 +632,21 @@ def _unclassified_borrowings(tables, values, contexts, usd):
             ):
                 continue
             namespace, tag = _name(fact, fact.get("name", ""))
-            if not _GAAP.fullmatch(namespace) and not (
-                namespace.startswith(("http://", "https://"))
-                and tag
-                in {
-                    "LineOfCreditAndCommercialPaper",
-                    "SecuredDebtExcludingPrivatePlacement",
-                    "LeaseLiability",
-                }
+            if (
+                not _GAAP.fullmatch(namespace)
+                and not (
+                    tag == "PayablesToCustomers"
+                    and re.fullmatch(r"http://fasb[.]org/srt/[0-9]{4}", namespace)
+                )
+                and not (
+                    namespace.startswith(("http://", "https://"))
+                    and tag
+                    in {
+                        "LineOfCreditAndCommercialPaper",
+                        "SecuredDebtExcludingPrivatePlacement",
+                        "LeaseLiability",
+                    }
+                )
             ):
                 continue
             if tag not in relevant:
@@ -538,9 +655,11 @@ def _unclassified_borrowings(tables, values, contexts, usd):
                 break
             parts[tag] = _amount(fact, tag)
         else:
-            if parts.get("FinanceLeaseLiability") == values[
-                "finance_leases"
-            ] and not debt.intersection(parts):
+            if (
+                "FinanceLeaseLiability" in parts
+                and parts["FinanceLeaseLiability"] == values.get("finance_leases")
+                and not debt.intersection(parts)
+            ):
                 for label in ("OtherLiabilities", "LeaseLiability"):
                     if (
                         label in parts
@@ -555,10 +674,16 @@ def _unclassified_borrowings(tables, values, contexts, usd):
                 and sum(parts.values()) == values["total_liabilities"]
             ):
                 balances.append(parts)
-    if len(balances) == 1 and locations.intersection(balances[0].items()):
-        values["unclassified_borrowings"] = sum(
-            v for k, v in balances[0].items() if k in debt
-        )
+    if len(balances) != 1:
+        return
+    face = balances[0]
+    if "finance_leases" in values and not locations.intersection(face.items()):
+        return
+    if "finance_leases" not in values and (
+        "LeaseLiability" in face or "BelowMarketLeaseNet" in face
+    ):
+        return
+    values["unclassified_borrowings"] = sum(face[k] for k in debt.intersection(face))
 
 
 def _listed_class(root, periods, classes, cik, end):
@@ -615,10 +740,14 @@ def _values(root, periods, locations, classes, cik, start, end, duration, instan
         for key, (issuer, first, last) in periods.items()
         if issuer == cik and last == end and first in (None, start)
     }
+    segments = {}
     if instant:
         for key, (issuer, closing, label) in locations.items():
             if issuer == cik and closing == end:
-                contexts[key] = {"FinanceLeaseLiability": label}
+                if isinstance(label, tuple):
+                    segments[key] = label
+                else:
+                    contexts[key] = {"FinanceLeaseLiability": label}
     if classes and duration is _DURATION:
         listed = _listed_class(root, periods, classes, cik, end)
         contexts.update(
@@ -632,7 +761,10 @@ def _values(root, periods, locations, classes, cik, start, end, duration, instan
     usd = {key for key, kind in units.items() if kind == "usd"}
     total_revenue = False
     tables = set()
+    balance_tables = set()
     investing = []
+    cash = []
+    noncurrent_rows = {}
     lease_locations = {}
     precision = {}
     values = {}
@@ -643,8 +775,16 @@ def _values(root, periods, locations, classes, cik, start, end, duration, instan
         namespace, concept = _name(fact, fact.get("name", ""))
         if _GAAP.fullmatch(namespace):
             field = concepts.get(concept)
+            if concepts is _INSTANT and concept in _CASH and fact.get("unitRef") in usd:
+                cash.append((fact, _CASH[concept]))
         elif concepts is _INSTANT and namespace.startswith(("https://", "http://")):
             field = _COMBINED.get(concept)
+            if concept.startswith("LongTermDebtExcludingCurrentMaturities"):
+                row = next(fact.iterancestors("{*}tr"), None)
+                if row is not None and re.search(
+                    r"long[- ]term debt\b", " ".join(row.itertext()), re.IGNORECASE
+                ):
+                    field = "additional_noncurrent_debt"
         else:
             continue
         if not field:
@@ -654,12 +794,18 @@ def _values(root, periods, locations, classes, cik, start, end, duration, instan
             continue
         if concepts is _PER_SHARE:
             field = "listed_" + field
+        if field in ("additional_noncurrent_debt", "debt_noncurrent"):
+            table = next(fact.iterancestors("{*}table"), None)
+            noncurrent_rows.setdefault(table, set()).add(field)
         if field == "investing_cash_flow":
             investing.append(fact)
-        if field in ("total_liabilities", "finance_leases"):
+        if field in ("total_assets", "total_liabilities", "finance_leases"):
             table = next(fact.iterancestors("{*}table"), None)
             if table is not None:
-                tables.add(table)
+                if field == "total_assets":
+                    balance_tables.add(table)
+                else:
+                    tables.add(table)
         if field == "short_term_borrowings":
             paragraph = next(fact.iterancestors("{*}p", "{*}div"), None)
             if paragraph is not None and re.search(
@@ -720,12 +866,30 @@ def _values(root, periods, locations, classes, cik, start, end, duration, instan
         precision[field] = places, concept
         values[field] = value
 
-    if (
-        "current_liabilities" not in values
-        and "finance_leases" in values
-        and "total_liabilities" in values
+    if "additional_noncurrent_debt" in values and not any(
+        len(noncurrent_rows.get(table, ())) == 2 for table in balance_tables
     ):
-        _unclassified_borrowings(tables, values, contexts, usd)
+        values.pop("additional_noncurrent_debt")
+    if cash and "cash_and_equivalents" not in values:
+        values.update(_cash_fallback(cash, balance_tables))
+    if "total_liabilities" in values and values.keys().isdisjoint(
+        {
+            "debt_current",
+            "debt_noncurrent",
+            "debt_and_leases",
+            "debt_including_maturities",
+        }
+    ):
+        if "current_liabilities" not in values:
+            _unclassified_borrowings(tables, values, contexts, usd)
+        elif segments:
+            splits = {
+                _segment_debt(table, values, contexts, segments, usd)
+                for table in tables
+            }
+            splits.discard(None)
+            if len(splits) == 1:
+                values["debt_current"], values["debt_and_leases"] = splits.pop()
     if values.keys().isdisjoint({"ppe_purchases", "productive_asset_purchases"}):
         for anchor in investing:
             rows = _investment_rows(anchor, contexts, usd)

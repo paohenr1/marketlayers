@@ -17,6 +17,9 @@ _BALANCES = set(_INSTANT.values()) | {
     "combined_current",
     "combined_noncurrent",
     "unclassified_borrowings",
+    "additional_noncurrent_debt",
+    "cash_including_restricted",
+    "restricted_cash",
 }
 
 
