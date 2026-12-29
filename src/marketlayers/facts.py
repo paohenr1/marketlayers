@@ -376,6 +376,82 @@ def _paper_limit(fact, root):
     )
 
 
+def _unclassified_borrowings(tables, values, contexts, usd):
+    debt = {
+        "LineOfCredit",
+        "LoansPayable",
+        "NotesPayable",
+        "SecuredDebt",
+        "UnsecuredDebt",
+        "LineOfCreditAndCommercialPaper",
+        "SecuredDebtExcludingPrivatePlacement",
+    }
+    other = {
+        "OtherLiabilities",
+        "LeaseLiability",
+        "DividendsPayableCurrentAndNoncurrent",
+        "AccountsPayableAndAccruedLiabilitiesCurrentAndNoncurrent",
+        "BelowMarketLeaseNet",
+        "AccruedLiabilitiesAndOtherLiabilities",
+    }
+    lease_details = {
+        "FinanceLeaseLiability",
+        "OperatingLeaseLiability",
+        "DeferredCreditsAndOtherLiabilities",
+        "SecurityDepositLiability",
+        "OtherSundryLiabilities",
+    }
+    relevant = debt | other | lease_details | {"Liabilities"}
+    balances = []
+    locations = set()
+    for table in tables:
+        parts = {}
+        for fact in table.iter(_IX + "nonFraction"):
+            if (
+                contexts.get(fact.get("contextRef")) is not _INSTANT
+                or fact.get("unitRef") not in usd
+            ):
+                continue
+            namespace, tag = _name(fact, fact.get("name", ""))
+            if not _GAAP.fullmatch(namespace) and not (
+                namespace.startswith(("http://", "https://"))
+                and tag
+                in {
+                    "LineOfCreditAndCommercialPaper",
+                    "SecuredDebtExcludingPrivatePlacement",
+                    "LeaseLiability",
+                }
+            ):
+                continue
+            if tag not in relevant:
+                continue
+            if tag in parts:
+                break
+            parts[tag] = _amount(fact, tag)
+        else:
+            if parts.get("FinanceLeaseLiability") == values[
+                "finance_leases"
+            ] and not debt.intersection(parts):
+                for label in ("OtherLiabilities", "LeaseLiability"):
+                    if (
+                        label in parts
+                        and sum(v for k, v in parts.items() if k != label)
+                        == parts[label]
+                    ):
+                        locations.add((label, parts[label]))
+            if (
+                parts.pop("Liabilities", None) == values["total_liabilities"]
+                and debt.intersection(parts)
+                and parts.keys() <= debt | other
+                and sum(parts.values()) == values["total_liabilities"]
+            ):
+                balances.append(parts)
+    if len(balances) == 1 and locations.intersection(balances[0].items()):
+        values["unclassified_borrowings"] = sum(
+            v for k, v in balances[0].items() if k in debt
+        )
+
+
 def _values(root, periods, locations, cik, start, end, duration, instant):
     contexts = {
         key: instant if first is None else duration
@@ -395,6 +471,7 @@ def _values(root, periods, locations, cik, start, end, duration, instant):
         == ("http://www.xbrl.org/2003/iso4217", "USD")
     }
     total_revenue = False
+    tables = set()
     lease_locations = {}
     precision = {}
     values = {}
@@ -409,6 +486,18 @@ def _values(root, periods, locations, cik, start, end, duration, instant):
             field = _COMBINED.get(concept)
         else:
             continue
+        if field in ("total_liabilities", "finance_leases"):
+            table = next(fact.iterancestors("{*}table"), None)
+            if table is not None:
+                tables.add(table)
+        if field == "short_term_borrowings":
+            paragraph = next(fact.iterancestors("{*}p", "{*}div"), None)
+            if paragraph is not None and re.search(
+                r"\btotal short[- ]term debt [^.]{0,160}?(?:consisted of|includes?) current maturities of long[- ]term debt\b",
+                " ".join(" ".join(paragraph.itertext()).split()),
+                re.IGNORECASE,
+            ):
+                field = "debt_current"
         if field == "scheduled_maturities" and not _reconciles_maturities(
             fact, namespace
         ):
@@ -461,6 +550,12 @@ def _values(root, periods, locations, cik, start, end, duration, instant):
         precision[field] = places, concept
         values[field] = value
 
+    if (
+        "current_liabilities" not in values
+        and "finance_leases" in values
+        and "total_liabilities" in values
+    ):
+        _unclassified_borrowings(tables, values, contexts, usd)
     for field, location in lease_locations.items():
         if values.setdefault(location, values[field]) != values[field]:
             raise ValueError(f"Conflicting {field} locations")

@@ -120,10 +120,11 @@ def test_noncurrent_leases_and_borrowings_once():
     assert "current_debt" not in result
 
 
-def test_other_liability_rows_prove_separate_leases():
-    def row(label, tag, value):
-        return f'<tr><td>{label}</td><td><ix:nonFraction name="g:{tag}" contextRef="closing" unitRef="money">{value}</ix:nonFraction></td></tr>'
+def row(label, tag, value):
+    return f'<tr><td>{label}</td><td><ix:nonFraction name="g:{tag}" contextRef="closing" unitRef="money">{value}</ix:nonFraction></td></tr>'
 
+
+def test_other_liability_rows_prove_separate_leases():
     rows = (
         row("Current maturities", "LongTermDebtCurrent", 5)
         + row("Long-term debt", "LongTermDebtNoncurrent", 50)
@@ -168,3 +169,81 @@ def test_maturity_schedule_must_reconcile_to_the_carrying_total():
     assert result["current_debt"] == 10 and result["long_term_debt"] == 90
     changed = calculate_metrics(read_facts(doc.replace(b">90<", b">80<"), **PERIOD))
     assert changed["total_debt"] == 100 and "current_debt" not in changed
+
+
+def test_short_debt_includes_current_maturities():
+    note = b'<p>Total short-term debt of <ix:nonFraction name="g:ShortTermBorrowings" contextRef="closing" unitRef="money">15</ix:nonFraction> primarily consisted of current maturities of long-term debt.</p>'
+    rows = (
+        row("Current maturities", "LongTermDebtAndCapitalLeaseObligationsCurrent", 14)
+        + row("Long-term debt", "LongTermDebtAndCapitalLeaseObligations", 80)
+        + row(
+            "Debt including maturities",
+            "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities",
+            94,
+        )
+    )
+    doc = FILING.replace(
+        b"</html>", note + b"<table>" + rows.encode() + b"</table></html>"
+    )
+    facts = read_facts(doc, **PERIOD)
+    facts.update(
+        finance_leases=10, current_finance_leases=4, noncurrent_finance_leases=7
+    )
+    assert calculate_metrics(facts)["total_debt"] == 95
+    assert "total_debt" not in calculate_metrics(
+        read_facts(doc.replace(b">94<", b">93<"), **PERIOD)
+    )
+    assert "total_debt" not in calculate_metrics(
+        read_facts(doc.replace(b">15<", b">12<"), **PERIOD)
+    )
+
+
+def test_unclassified_debt_reconciles_lease_location_and_balance():
+    face = (
+        row("Assets", "Assets", 92000)
+        + row("Credit line", "LineOfCredit", 10)
+        + row("Senior unsecured notes", "UnsecuredDebt", 80)
+        + row("Other liabilities", "OtherLiabilities", 30)
+        + row("Total liabilities", "Liabilities", 120)
+    )
+    note = (
+        row("Operating leases", "OperatingLeaseLiability", 25)
+        + row("Finance leases", "FinanceLeaseLiability", 5)
+        + row("Total", "OtherLiabilities", 30)
+    )
+    doc = FILING.replace(
+        b"</html>", f"<table>{face}</table><table>{note}</table></html>".encode()
+    )
+    result = calculate_metrics(read_facts(doc, **PERIOD))
+    assert (
+        result["total_debt"] == 95
+        and "current_debt" not in result
+        and "long_term_debt" not in result
+    )
+    for old, new in [
+        (b">120<", b">121<"),
+        (b">25<", b">24<"),
+        (b"UnsecuredDebt", b"UnknownDebt"),
+    ]:
+        changed = calculate_metrics(read_facts(doc.replace(old, new), **PERIOD))
+        assert (
+            "total_debt" not in changed
+            and changed["gross_margin"] == result["gross_margin"]
+        )
+
+
+def test_debt_must_fit_the_matching_liability_totals():
+    facts = {
+        "debt_current": 3,
+        "debt_noncurrent": 70,
+        "cash_and_equivalents": 2,
+        "total_assets": 90,
+        "parent_equity": 10,
+    }
+    assert calculate_metrics({**facts, "total_liabilities": 60}) == {}
+    facts["total_liabilities"] = 80
+    for current in (2, 11):
+        assert calculate_metrics({**facts, "current_liabilities": current}) == {
+            "cash_ratio": Decimal(2) / current
+        }
+    assert calculate_metrics({**facts, "current_liabilities": 10})["net_debt"] == 71

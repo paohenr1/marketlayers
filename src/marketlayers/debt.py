@@ -38,11 +38,19 @@ def debt_metrics(facts: Mapping[str, int | Decimal]) -> dict[str, Decimal]:
     lease_due = facts.get("current_finance_leases")
     lease_long = facts.get("noncurrent_finance_leases")
     leases = facts.get("finance_leases")
+    if current is not None and current < (due or 0):
+        return {}
     if (
         lease_due is not None
         and lease_long is not None
         and leases is not None
         and lease_due + lease_long != leases
+        and not (
+            combined is not None
+            and "current_maturities_with_leases" in facts
+            and "debt_including_maturities" in facts
+            and "debt_current" in facts
+        )
     ):
         return {}
     if "combined_current" in facts or "combined_noncurrent" in facts:
@@ -88,6 +96,8 @@ def debt_metrics(facts: Mapping[str, int | Decimal]) -> dict[str, Decimal]:
         if inclusive is not None and due is not None and inclusive != combined + due:
             return {}
         long = combined
+    elif "unclassified_borrowings" in facts and leases is not None:
+        return _totals(facts, {}, Decimal(facts["unclassified_borrowings"]) + leases)
     elif (lease_due or lease_long or leases) and not (
         "noncurrent_debt_with_leases" in facts
         and "current_maturities_with_leases" in facts
@@ -109,6 +119,22 @@ def debt_metrics(facts: Mapping[str, int | Decimal]) -> dict[str, Decimal]:
         else:
             return {}
     else:
+        total = None
+    return _totals(facts, result, total)
+
+
+def _totals(facts, result, total):
+    liabilities = facts.get("total_liabilities")
+    current = facts.get("current_liabilities")
+    due = result.get("current_debt", 0)
+    if current is not None and due > current:
+        return {}
+    if liabilities is not None and (
+        (total if total is not None else due) > liabilities
+        or result.get("long_term_debt", 0) > liabilities - (current or 0)
+    ):
+        return {}
+    if total is None:
         return result
     result["total_debt"] = total
     if "cash_and_equivalents" in facts:

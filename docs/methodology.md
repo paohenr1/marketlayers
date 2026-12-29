@@ -119,7 +119,7 @@ available. An ordinary dictionary copy drops these labels.
 | --- | --- |
 | `current_debt` | Current debt subtotal or short-term borrowings plus current maturities, including applicable finance leases |
 | `long_term_debt` | Noncurrent borrowings including applicable finance leases |
-| `total_debt` | Current debt plus long-term debt |
+| `total_debt` | Current plus long-term debt, or reconciled borrowings plus separately reported finance leases |
 | `net_debt` | Total debt less cash and cash equivalents |
 | `debt_to_equity` | Total debt divided by equity attributable to the parent |
 | `debt_to_assets` | Total debt divided by total assets |
@@ -129,6 +129,17 @@ short-term subtotal is absent. Exclude borrowing limits. When long-term debt
 includes current maturities, split out the amount due within a year only if
 the maturity schedule reconciles to the same carrying total. A rounded repeat disclosure can confirm a more precise
 debt amount. Conflicting amounts raise `ValueError`.
+
+Use the reported current debt subtotal when the borrowing note explicitly
+includes current maturities. A reconciled debt schedule that already includes
+leases takes precedence over a separately rounded lease breakdown. Check
+debt against total liabilities and each maturity class against its matching
+liabilities when available. A conflict excludes debt and related ratios.
+
+An unclassified balance sheet can support total debt without a maturity split.
+Use `unclassified_borrowings` when the borrowing rows and other liabilities
+sum to total liabilities and a note reconciles finance leases to a separate
+liability line. Add those leases once and omit the current and long-term split.
 
 Count finance leases once. Include leases reported in other liabilities when
 both current and noncurrent amounts are identified and agree with the
