@@ -34,6 +34,7 @@ _PURCHASES = {
     "utility_plant",
     "nonutility_plant",
     "capital_improvements",
+    "construction_in_progress",
     "property_purchases",
 }
 _BALANCES = set(_INSTANT.values()) | {

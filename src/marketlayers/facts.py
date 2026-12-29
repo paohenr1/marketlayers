@@ -55,6 +55,7 @@ _PER_SHARE = {
     "WeightedAverageNumberOfDilutedSharesOutstanding": "diluted_shares",
 }
 _PROPERTY = {
+    "PaymentsForConstructionInProcess": "construction_in_progress",
     "PaymentsToAcquireCommercialRealEstate": "property_purchases",
     "PaymentsForCapitalImprovements": "capital_improvements",
     "PaymentsForDepositsOnRealEstateAcquisitions": "property_deposits",
@@ -63,6 +64,8 @@ _PLANT = {
     "PlantAndEquipmentExpendituresUtility": "utility_plant",
     "PlantAndEquipmentExpendituresNonUtility": "nonutility_plant",
 }
+
+
 _DURATION = {
     **_PER_SHARE,
     **_SALES,
@@ -589,6 +592,19 @@ def _operating_rows(anchor, contexts, usd):
             if rows.setdefault(key, amount) != amount:
                 return {}
     return rows if "selling_general_administrative" in rows else {}
+
+
+def _capital_components(fields):
+    if fields >= set(_PLANT.values()):
+        return tuple(_PLANT.values())
+    property_rows = fields & _PROPERTY.values()
+    for group in (
+        ("property_purchases", "capital_improvements", "property_deposits"),
+        ("construction_in_progress", "capital_improvements"),
+    ):
+        if property_rows == set(group):
+            return group
+    return ()
 
 
 def _investment_rows(anchor, contexts, usd):
@@ -1411,11 +1427,9 @@ def _values(
     if values.keys().isdisjoint({"ppe_purchases", "productive_asset_purchases"}):
         for anchor in investing:
             rows = _investment_rows(anchor, contexts, usd)
-            for group in (_PLANT, _PROPERTY):
-                if rows.keys() >= set(group.values()):
-                    for key in group.values():
-                        if values.setdefault(key, rows[key]) != rows[key]:
-                            raise ValueError(f"Conflicting {key} facts")
+            for key in _capital_components(rows.keys()):
+                if values.setdefault(key, rows[key]) != rows[key]:
+                    raise ValueError(f"Conflicting {key} facts")
     if duration is _DURATION and not any(
         "dividend" in k and "preferred" not in k for k in values
     ):

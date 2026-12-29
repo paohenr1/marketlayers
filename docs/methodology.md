@@ -47,7 +47,7 @@ must cover the exact date range. Balance sheet amounts use the closing date only
 | Debt including leases | `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
 | Finance leases | `finance_leases`, `current_finance_leases`, `noncurrent_finance_leases`, `other_current_leases`, `other_noncurrent_leases` |
 | Cash flow | `operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `ppe_purchases`, `productive_asset_purchases` |
-| Capital spending components | `utility_plant`, `nonutility_plant`, `property_purchases`, `capital_improvements`, `property_deposits` |
+| Capital spending components | `utility_plant`, `nonutility_plant`, `property_purchases`, `capital_improvements`, `property_deposits`, `construction_in_progress` |
 
 For EPS and weighted-average shares, the reader prefers facts without a
 share class. A class-specific amount can fill a gap when the cover identifies
@@ -130,6 +130,9 @@ purchases of productive assets, then purchases of property, plant and equipment.
 It never adds those overlapping totals. Without either total, the investing
 statement can supply utility plus nonutility plant expenditures or commercial
 property purchases plus improvements and acquisition deposits.
+For separately presented non-acquisition spending, add cash paid for construction
+in progress and capital improvements. Exclude separately reported acquisition
+payments net of cash acquired and capitalized interest from this subtotal.
 All components must appear together. Exclude business acquisitions, securities
 and noncash additions.
 
