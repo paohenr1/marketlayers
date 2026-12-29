@@ -190,3 +190,74 @@ def test_growth_needs_matching_endpoints_not_intervening_annual_filings(
         "old.htm",
         "year.htm",
     ]
+
+
+@pytest.mark.parametrize("opening", [True, False])
+def test_company_returns_reuse_the_opening_balance(tmp_path, monkeypatch, opening):
+    from decimal import Decimal
+
+    calls, docs = fake_sec(monkeypatch)
+
+    def facts(context, values):
+        return "".join(
+            f'<ix:nonFraction name="g:{tag}" contextRef="{context}" unitRef="money">{value}</ix:nonFraction>'
+            for tag, value in values.items()
+        ).encode()
+
+    income = facts(
+        "year",
+        {
+            "OperatingIncomeLoss": 4000,
+            "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest": 4000,
+            "IncomeTaxExpenseBenefit": 800,
+            "ProfitLoss": 3200,
+            "NetIncomeLoss": 3200,
+        },
+    )
+    closing = facts(
+        "closing",
+        {
+            "StockholdersEquity": 16000,
+            "DebtCurrent": 1000,
+            "LongTermDebtNoncurrent": 3000,
+        },
+    )
+    start = {
+        "StockholdersEquity": 14000,
+        "DebtCurrent": 1000,
+        "LongTermDebtNoncurrent": 1000,
+    }
+    comparative = b"""<x:context id="open">
+        <x:entity><x:identifier scheme="http://www.sec.gov/CIK">0000000123</x:identifier></x:entity>
+        <x:period><x:instant>2022-12-31</x:instant></x:period>
+    </x:context>""" + facts("open", {"Assets": 68000, **start})
+    docs["year.htm"] = docs["year.htm"].replace(
+        b"</html>", income + closing + (comparative if opening else b"") + b"</html>"
+    )
+    docs["old.htm"] = (
+        docs["old.htm"]
+        .replace(b"92000", b"68000")
+        .replace(b"</html>", facts("closing", start) + b"</html>")
+    )
+    company = Company("ABC", cache_dir=tmp_path)
+    assert company.roic() == Decimal(3200) / 18000
+    assert company.roe() == Decimal(3200) / 15000
+    assert company.roa() == Decimal("0.04")
+    assert company.roic() == Decimal(3200) / 18000
+    assert [url.split("/")[-1] for url in calls if url.endswith(".htm")] == (
+        ["year.htm"] if opening else ["year.htm", "old.htm"]
+    )
+    local = Company([docs["old.htm"], docs["year.htm"]])
+    assert local.roic() == company.roic()
+    if not opening:
+        gap = Company([docs["old.htm"].replace(b"2022-", b"2021-"), docs["year.htm"]])
+        assert gap.roa() is None and gap.roe() is None
+        assert gap.roic() == Decimal("0.16")
+    else:
+        partial = docs["year.htm"].replace(
+            facts("open", {"DebtCurrent": 1000, "LongTermDebtNoncurrent": 1000}), b""
+        )
+        assert Company([docs["old.htm"], partial]).roic() == company.roic()
+        revised = Company([docs["old.htm"], partial.replace(b"14000", b"12000")])
+        assert revised.roe() == Decimal(3200) / 14000
+        assert revised.roic() == Decimal("0.16")
