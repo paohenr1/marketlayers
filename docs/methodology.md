@@ -79,7 +79,8 @@ A midpoint can round in either direction. Facts with equal precision must agree.
 
 In joint filings, the cover identifies the primary registrant. The reader
 excludes other legal entities. It uses segment debt only when the same
-segments reconcile both current and total liabilities. A row labeled total
+segments reconcile both current and total liabilities. A separate short-term
+facility can belong to a subset of those segments when the totals still agree. A row labeled total
 revenue takes precedence over a narrower customer contract amount. Use the
 combined utility and nonutility revenue when reported. Use customer revenue
 tagged as including assessed tax only when no preferred revenue is available.
@@ -199,12 +200,14 @@ debt against total liabilities and each maturity class against its matching
 liabilities when available. A conflict excludes debt and related ratios.
 
 An unclassified balance sheet can support total debt without a maturity split.
-Use `unclassified_borrowings` when the borrowing rows and other liabilities
-sum to total liabilities. If finance leases are reported, reconcile them
-to a separate liability line and add them once. Count collateralized
-financings classified as borrowings once, including secured repos and
-securities lending. Exclude customer deposits, client payables, derivatives
-and trading liabilities. Omit the current and long-term split.
+`unclassified_borrowings` is the borrowing total after all liability rows
+reconcile. It includes finance leases once, either within a combined debt
+amount or as a separate component verified against the lease note.
+Count secured repurchase funding, securities lending, bank advances and
+beneficial interests issued by consolidated entities as borrowings.
+Exclude customer deposits, client payables, derivatives and trading liabilities.
+When the statement shows `deposits` without a current liability subtotal,
+require this reconciliation before using a debt total. Omit the maturity split.
 
 Count finance leases once. Include leases reported in other liabilities when
 both current and noncurrent amounts are identified and agree with the
