@@ -21,6 +21,52 @@ EARNINGS_FIELDS = {
 }
 
 
+OPERATING_COSTS = {
+    "SellingGeneralAndAdministrativeExpense": "selling_general_administrative",
+    "ResearchAndDevelopmentExpense": "research_development",
+    "RestructuringCharges": "restructuring",
+    "AmortizationOfDeferredCharges": "deferred_charge_amortization",
+    "LossesAndImpairmentsOfAssets": "asset_losses",
+    "AcquiredIPRD": "acquired_research",
+    "AmortizationOfAcquiredIntangibleAssets": "acquired_intangible_amortization",
+}
+OTHER_ITEMS = {
+    "OtherNonoperatingIncomeExpense": "other_nonoperating_income",
+    "IncomeLossFromEquityMethodInvestments": "equity_method_income",
+    "InterestRevenueExpenseNet": "net_interest_revenue",
+}
+
+
+def _operating_income(facts):
+    gross = facts.get("gross_profit")
+    if gross is None and "revenue" in facts and "cost_of_revenue" in facts:
+        gross = facts["revenue"] - facts["cost_of_revenue"]
+    pretax = facts.get("pretax_income", facts.get("pretax_before_affiliates"))
+    if gross is None or pretax is None:
+        return None
+    income = Decimal(gross) - sum(facts.get(k, 0) for k in OPERATING_COSTS.values())
+    other = sum(facts.get(k, 0) for k in OTHER_ITEMS.values())
+    if "total_expenses" in facts:
+        if facts.get("revenue") != pretax + facts["total_expenses"]:
+            return None
+        if "other_nonoperating_income" in facts:
+            total = Decimal(facts["total_expenses"])
+            unit = Decimal(1).scaleb(total.as_tuple().exponent)
+            if income + other == pretax or (
+                unit > 1
+                and abs(income + other - pretax) <= unit
+                and total.same_quantum(Decimal(pretax))
+                and total.same_quantum(Decimal(facts["other_nonoperating_income"]))
+            ):
+                return Decimal(pretax) - other
+            return None
+    if "net_interest_revenue" not in facts:
+        other += facts.get(
+            "interest_income_expense_net", -facts.get("interest_expense", 0)
+        )
+    return income if income + other == pretax else None
+
+
 class Metrics(dict[str, Decimal]):
     """Calculated values with reasons for estimates keyed by metric name."""
 
@@ -39,6 +85,11 @@ def earnings_metrics(facts: Mapping[str, int | Decimal]) -> Metrics:
         result["parent_net_income"] = (
             Decimal(facts["consolidated_net_income"]) - facts["noncontrolling_income"]
         )
+    operating = facts.get("operating_income")
+    if operating is None and "selling_general_administrative" in facts:
+        operating = _operating_income(facts)
+        if operating is not None:
+            result["operating_income"] = operating
     da = facts.get("cash_flow_da", facts.get("income_da"))
     if da is None:
         depreciation = facts.get("depreciation")
@@ -74,8 +125,8 @@ def earnings_metrics(facts: Mapping[str, int | Decimal]) -> Metrics:
     if "ebit" in result:
         base = result["ebit"]
         reason = estimates.get("ebit")
-    elif "operating_income" in facts:
-        base = Decimal(facts["operating_income"])
+    elif operating is not None:
+        base = Decimal(operating)
         da = facts.get("income_da", da)
         reason = "operating income basis"
     else:

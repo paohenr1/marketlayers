@@ -39,8 +39,8 @@ must cover the exact date range. Balance sheet amounts use the closing date only
 | --- | --- |
 | Income | `revenue`, `cost_of_revenue`, `gross_profit`, `operating_income`, `parent_net_income` |
 | Per share | `basic_eps`, `diluted_eps`, `basic_shares`, `diluted_shares` |
-| Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity` |
-| Earnings | `pretax_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `interest_income`, `investment_income` |
+| Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity`, `consolidated_equity` |
+| Earnings | `pretax_income`, `pretax_before_affiliates`, `statutory_tax_rate`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `interest_income`, `investment_income` |
 | D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `intangible_amortization` |
 | Borrowings | `debt_current`, `short_term_borrowings`, `short_term_bank_loans`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings` |
 | Debt including leases | `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
@@ -70,7 +70,9 @@ amounts in the requested fields.
 
 The readers accept plain numbers and dot-decimal formats from the 2015,
 2020 and 2022 Inline XBRL registries. An explicit fixed-zero tag must also
-display a zero, a dash or a supported word for zero. For repeated amounts
+display a zero, a dash or a supported word for zero. For the SEC
+[`numwordsen` transformation](https://www.sec.gov/files/info/edgar/specifications/edgarfm-vol2-v58.pdf#page=194),
+the reader accepts only "no" and "none" as zero. For repeated amounts
 with different precision, the more precise figure must round to the other.
 
 In joint filings, the cover identifies the primary registrant. The reader
@@ -199,6 +201,22 @@ the noncontrolling share, `calculate_metrics` returns their difference as
 `parent_net_income`. A loss attributable to noncontrolling interests increases
 the parent amount. Net margin uses this result when direct parent income is absent.
 
+### Operating income
+
+Prefer reported operating income. When it is absent, `calculate_metrics`
+can return calculated `operating_income`. Start with gross profit or sales
+less cost of revenue. Deduct selling, general and administrative costs,
+research, restructuring, amortization and asset losses identified in the
+pretax income table. An extension expense needs a matching row caption.
+
+Reconcile the result to pretax income using the signed nonoperating rows.
+When a reported total expense includes the nonoperating amount, require
+sales less that total to equal pretax income. Use the subtotal if rounded
+components differ by at most one displayed unit and the subtotal, pretax
+amount and nonoperating row use the same rounded precision. Do not add
+interest from a note again. Operating margin, growth and return on invested
+capital use this result when available.
+
 ### EBIT and EBITDA
 
 Start with pretax income, or derive it from consolidated net income plus income tax expense.
@@ -286,12 +304,34 @@ quarterly earnings divided by the corresponding weighted-average shares.
 As a last resort, subtract cumulative EPS of the same type and label the result
 an estimate. Changes in share counts or dilution can make that estimate inaccurate.
 
-### 4. Return on invested capital
+### Returns
+
+Use `current, opening = read_with_opening(document)`, then
+`returns(current, opening)`. The opening balance sheet must belong to the
+same issuer and end one day before the period starts. If that balance sheet
+is missing, supply a matching earlier filing. Results cover the stated
+period without annualizing interim income.
+
+- `return_on_assets` divides consolidated income by average total assets.
+  Parent income is an estimate when group income is unavailable.
+- `return_on_equity` divides parent income by average parent equity. If the
+  pair is unavailable, use group income and average consolidated equity.
+  A zero or negative average balance makes the return unavailable. A loss
+  divided by negative equity would otherwise appear profitable.
+- `return_on_invested_capital` estimates the return on capital used in operations.
+
+#### Return on invested capital
 
 Divide net operating profit after tax by invested capital. Estimate after-tax
 operating profit as operating income multiplied by one minus the tax rate.
-Prefer a representative effective rate on positive pretax income, then a
-disclosed statutory rate, then a historical median if already available.
+Use tax expense divided by positive pretax income, before equity-method
+earnings when the filing presents them after tax. Accept rates from zero to
+100%. For a loss, tax benefit or rate above 100%, prefer the reported
+statutory rate. Otherwise pass `history=[prior]` to use the median of
+valid earlier rates for the same issuer. No default tax rate is assumed.
+
+Use consolidated equity where available and otherwise parent equity.
+The estimate label identifies the tax rate source and capital method.
 
 Use the first available capital measure in this order.
 
@@ -302,7 +342,7 @@ Use the first available capital measure in this order.
 A loss can produce a negative return. Zero or negative invested capital makes
 the return unavailable.
 
-### 5. Tangible book value
+### Tangible book value
 
 Prefer reported tangible common book value. Otherwise deduct preferred equity,
 goodwill and other net intangibles from parent equity. Skip deductions already
@@ -310,7 +350,7 @@ reflected in the starting amount. Treat undisclosed deductions as zero for this
 estimate, which can overstate tangible book value. Divide by period-end common
 shares outstanding for the per-share figure.
 
-### 6. Dividend payout ratio
+### Dividend payout ratio
 
 Divide common dividends paid by positive earnings available to common shareholders.
 If needed, use parent income, then consolidated income. Accept combined dividends
@@ -321,15 +361,32 @@ divided by positive diluted EPS. Estimate zero dividends only when complete cash
 flow and equity statements show no indication of dividends. A payout can exceed
 100%. The ratio is unavailable for zero or negative earnings.
 
-### 7. Growth and trailing twelve months
+## Growth and trailing twelve months
+
+`current, prior = read_comparatives(document)` reads matching periods
+from one filing. Pass `quarter=True` for directly reported quarters.
+The dates at both ends must be 364 to 371 days apart. Both periods use the
+same listed class from the current cover for class-specific EPS.
+
+Call `growth(current, prior)` for year-over-year changes in revenue, gross
+profit, operating income, parent income, basic and diluted EPS, EBIT, EBITDA,
+operating cash flow and free cash flow. Keys end in `_growth`. The result
+flags changes based on estimates in `.estimates`.
 
 For earnings and cash flow growth, divide the change by the absolute prior
 amount. A loss narrowing from $100 million to $50 million gives **+50%** growth.
 A zero base makes growth unavailable. Compound annual growth requires positive
 starting and ending values.
 
-For trailing twelve months, use the annual figure at fiscal year-end. Otherwise
-use the compatible inputs already available. Sum four consecutive quarters or
-add current year-to-date results to the last full year and subtract the prior
-year's corresponding year-to-date results. Calculate margins from the totals
-and use the latest balance sheet for period-end amounts.
+Use `compound_growth(current, previous, years)` with a positive whole year count.
+
+Use `trailing_year(annual)` at fiscal year-end. For interim periods, pass
+four consecutive quarters in chronological order or use
+`trailing_year(prior, annual, current)` with matching year-to-date periods.
+The latter adds current results to the intervening full year and subtracts
+the prior comparison. Supply periods on the same accounting basis.
+
+Both `standalone_quarter` and `trailing_year` return a `Period`. Pass
+`period.facts` to `calculate_metrics` to calculate margins from totals.
+Trailing calculations keep the latest closing balances and sum only additive
+facts available across all inputs. They never sum EPS or average shares.

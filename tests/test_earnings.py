@@ -117,3 +117,55 @@ def test_parent_income_from_signed_noncontrolling_share():
     }
     del facts["noncontrolling_income"]
     assert "net_margin" not in calculate_metrics(facts)
+
+
+def test_operating_income_requires_reconciled_statement():
+    def cell(tag, amount):
+        return f'<tr><td><ix:nonFraction name="g:{tag}" contextRef="year" unitRef="money">{amount}</ix:nonFraction></td></tr>'
+
+    rows = (
+        cell("GrossProfit", 70)
+        + cell("SellingGeneralAndAdministrativeExpense", 20)
+        + cell("InterestExpense", 7)
+        + cell("RestructuringCharges", 4)
+        + cell("OtherNonoperatingIncomeExpense", 2)
+        + cell(
+            "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+            41,
+        )
+    )
+
+    def metrics(body):
+        doc = COVER.replace(b"</html>", f"<table>{body}</table></html>".encode())
+        return calculate_metrics(read_filing(doc).facts)
+
+    values = metrics(rows)
+    assert values["operating_income"] == 46
+    assert values["operating_margin"] == Decimal(46) / 1200500000
+    for changed in (
+        rows.replace(">4<", ">3<"),
+        rows.replace("RestructuringCharges", "OtherExpense"),
+        rows.replace(">7<", ">8<"),
+    ):
+        result = metrics(changed)
+        assert "operating_margin" not in result
+        assert result["gross_margin"] == values["gross_margin"]
+    assert "operating_income" not in metrics(rows + cell("OperatingIncomeLoss", 47))
+
+
+def test_rounded_expenses_use_reconciled_subtotal_without_note_interest():
+    facts = {
+        "revenue": Decimal("200E3"),
+        "cost_of_revenue": Decimal("80E3"),
+        "selling_general_administrative": Decimal("50E3"),
+        "other_nonoperating_income": Decimal("-9E3"),
+        "total_expenses": Decimal("140E3"),
+        "pretax_income": Decimal("60E3"),
+        "interest_expense": 4000,
+    }
+    assert calculate_metrics(facts)["operating_income"] == 69000
+    facts["total_expenses"] = Decimal("141E3")
+    assert "operating_income" not in calculate_metrics(facts)
+    facts["total_expenses"] = Decimal("140E3")
+    facts["selling_general_administrative"] = Decimal("47E3")
+    assert "operating_income" not in calculate_metrics(facts)

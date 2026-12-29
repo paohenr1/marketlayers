@@ -128,3 +128,12 @@ def test_investing_cash_components_must_share_a_statement():
         )
         + deposits
     )
+
+
+def test_quarter_type_remains_available():
+    from marketlayers import Period, Quarter
+    from marketlayers.quarters import Quarter as ModuleQuarter
+
+    assert Quarter is Period
+    assert ModuleQuarter is Quarter
+    assert isinstance(standalone_quarter(HALF, FIRST), Quarter)
