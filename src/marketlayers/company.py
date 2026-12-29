@@ -1,10 +1,13 @@
 from collections.abc import Iterable
 from datetime import date, timedelta
 from decimal import Decimal
+from typing import NamedTuple
 
 from .facts import (
     _INSTANT,
+    _PER_SHARE,
     _QUARTER_TOTALS,
+    Filing,
     Period,
     _cover,
     _parse,
@@ -14,13 +17,21 @@ from .facts import (
     _values,
     _year_apart,
 )
-from .quarters import standalone_quarter, trailing_year
+from .quarters import _ADDITIVE, standalone_quarter, trailing_year
 
 _BASIS = {
     tag: field
     for tag, field in _INSTANT.items()
     if field in {"total_assets", "noncurrent_disposal_assets"}
 }
+
+
+class _Report(NamedTuple):
+    filing: Filing
+    prior: Filing | None
+    quarter: Filing | None
+    prior_quarter: Filing | None
+    opening: dict[str, Decimal]
 
 
 def _read(item):
@@ -39,13 +50,17 @@ def _read(item):
     if _days(current) < 364:
         day = _opening(current)
         opening = _values(*parsed, current.cik, day, day, {}, _BASIS)
-    period = _quarter_period(contexts, selected)
-    direct = current if period == selected else None
-    if period and period != selected:
-        candidate = _reported(parsed, period, False)
-        if not _QUARTER_TOTALS.isdisjoint(candidate.facts):
-            direct = candidate
-    return current, previous, direct, opening
+    direct = _quarter(parsed, current, current.end)
+    comparative = _quarter(parsed, previous, current.end) if previous else None
+    return _Report(current, previous, direct, comparative, opening)
+
+
+def _quarter(parsed, filing, cover_end):
+    period = _quarter_period(parsed[1], filing[:3])
+    if not period or period == filing[:3]:
+        return filing if period else None
+    candidate = _reported(parsed, period, False, cover_end)
+    return None if _QUARTER_TOTALS.isdisjoint(candidate.facts) else candidate
 
 
 def _opening(period):
@@ -102,6 +117,68 @@ def _days(period):
     return (date.fromisoformat(period.end) - date.fromisoformat(period.start)).days + 1
 
 
+def _revise(original, later, fields):
+    if not later or not fields:
+        return original
+    facts = original.facts.copy()
+    for key in fields & later.facts.keys():
+        value = later.facts[key]
+        old = facts.get(key)
+        if (
+            old is not None
+            and value.as_tuple().exponent > old.as_tuple().exponent
+            and abs(value - old) <= Decimal(1).scaleb(value.as_tuple().exponent)
+        ):
+            continue
+        facts[key] = value
+    return original._replace(facts=facts)
+
+
+def _quarters(rows, years, revised):
+    direct = {r.prior_quarter[:3]: r.prior_quarter for r in rows if r.prior_quarter}
+    fields = {}
+    for year in years:
+        comparison = revised.get(year[:3])
+        if comparison:
+            fields[year.start] = {
+                k
+                for k in (_ADDITIVE | set(_PER_SHARE.values()))
+                & year.facts.keys()
+                & comparison.facts.keys()
+                if not _changed(year.facts[k], comparison.facts[k])
+            }
+    previous = None
+    for row in rows:
+        current, quarter = row.filing, row.quarter
+        allowed = fields.get(current.start, set())
+        if quarter:
+            quarter = _revise(quarter, direct.get(quarter[:3]), allowed)
+        if (
+            previous
+            and previous.start == current.start
+            and 84 <= _days(current) - _days(previous) <= 112
+        ):
+            if quarter is None:
+                start = (
+                    date.fromisoformat(previous.end) + timedelta(days=1)
+                ).isoformat()
+                later = direct.get((current.cik, start, current.end))
+                if later:
+                    facts = {k: v for k, v in later.facts.items() if k in allowed}
+                    if not _QUARTER_TOTALS.isdisjoint(facts):
+                        quarter = later._replace(facts=facts)
+            a, b = revised.get(current[:3]), revised.get(previous[:3])
+            common = allowed & a.facts.keys() & b.facts.keys() if a and b else set()
+            yield standalone_quarter(
+                _revise(current, a, common),
+                _revise(previous, b, common),
+                reported=quarter,
+            )
+        elif quarter:
+            yield Period(*quarter, frozenset(), {})
+        previous = current
+
+
 class Company:
     """Read one issuer's local filings once, in any order."""
 
@@ -111,7 +188,7 @@ class Company:
         rows = {}
         for item in filings:
             row = _read(item)
-            current = row[0]
+            current = row.filing
             if rows and current.cik != self.cik:
                 raise ValueError("Expected filings from one issuer")
             self.cik = current.cik
@@ -121,15 +198,11 @@ class Company:
             raise ValueError("Expected at least one filing")
 
         ordered = [rows[end] for end in sorted(rows)]
-        comparatives = {
-            p.end: p for _, p, _, _ in ordered if p and 364 <= _days(p) <= 371
-        }
-        filed = {f.end: f for f, _, _, _ in ordered}
+        revised = {r.prior[:3]: r.prior for r in ordered if r.prior}
+        filed = {r.filing.end: r.filing for r in ordered}
         self._annual = []
-        self._quarters = []
         self._trailing = []
-        previous = None
-        for current, prior, direct, opening in ordered:
+        for current, prior, _, _, opening in ordered:
             days = _days(current)
             if 364 <= days <= 371:
                 annual = trailing_year(current)
@@ -153,24 +226,14 @@ class Company:
                 if prior:
                     year = _comparable_year(
                         original,
-                        comparatives.get(end),
+                        revised.get((current.cik, prior.start, end)),
                         opening,
                         prior,
                         filed.get(prior.end),
                     )
                     if year and prior.start == year.start:
                         self._trailing.append(trailing_year(prior, year, current))
-            if (
-                previous
-                and previous.start == current.start
-                and 84 <= days - _days(previous) <= 112
-            ):
-                self._quarters.append(
-                    standalone_quarter(current, previous, reported=direct)
-                )
-            elif direct:
-                self._quarters.append(Period(*direct, frozenset(), {}))
-            previous = current
+        self._quarters = tuple(_quarters(ordered, self._annual, revised))
 
     def annual(self) -> tuple[Period, ...]:
         """Fiscal years, oldest first."""
@@ -178,7 +241,7 @@ class Company:
 
     def quarterly(self) -> tuple[Period, ...]:
         """Standalone quarters, including available fourth quarters."""
-        return tuple(self._quarters)
+        return self._quarters
 
     def trailing(self) -> tuple[Period, ...]:
         """Full years ending at each supported reporting date."""
