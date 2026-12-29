@@ -1,7 +1,7 @@
 from decimal import Decimal
 
 import pytest
-from test_sales import COVER, SHARE_UNITS
+from test_sales import COVER, SHARE_UNITS, _short_context
 
 from marketlayers import calculate_metrics, read_filing
 
@@ -166,6 +166,14 @@ def test_zero_payout_needs_both_complete_statements():
     <tr><td>Balance</td><td><ix:nonFraction name="g:StockholdersEquity" contextRef="closing" unitRef="money">30</ix:nonFraction></td></tr>
     </table></html>""",
     )
+    doc = doc.replace(
+        b"</html>",
+        _short_context()
+        + b'<ix:nonFraction name="g:NetIncomeLoss" contextRef="short" unitRef="money">4</ix:nonFraction></html>',
+    )
+    quarter = calculate_metrics(read_filing(doc, quarter=True))
+    assert quarter["dividend_payout_ratio"] == 0
+    assert "dividend_payout_ratio" in quarter.estimates
     values = calculate_metrics(read_filing(doc).facts)
     assert values["dividend_payout_ratio"] == 0
     assert "dividend_payout_ratio" in values.estimates
@@ -173,7 +181,19 @@ def test_zero_payout_needs_both_complete_statements():
         doc.replace(b"2022-12-31", b"2022-11-30"),
         doc.replace(b"FinancingActivities", b"Other"),
         doc.replace(b"Operating</td>", b"Dividends paid</td>"),
+        doc.replace(
+            b"</html>",
+            b'<ix:nonFraction name="g:PaymentsOfDividends" contextRef="year" unitRef="money">7</ix:nonFraction></html>',
+        ),
     ):
+        assert "dividend_payout_ratio" not in calculate_metrics(
+            read_filing(changed, quarter=True)
+        )
+        if b"PaymentsOfDividends" in changed:
+            assert calculate_metrics(read_filing(changed))[
+                "dividend_payout_ratio"
+            ] == Decimal("0.7")
+            continue
         assert "dividend_payout_ratio" not in calculate_metrics(
             read_filing(changed).facts
         )
