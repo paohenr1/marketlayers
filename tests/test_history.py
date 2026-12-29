@@ -3,11 +3,11 @@ from decimal import Decimal as D
 import pytest
 
 from marketlayers.history import (
+    History,
     compound_growth,
     growth,
     returns,
     standalone_quarter,
-    trailing,
     trailing_year,
 )
 from marketlayers.metrics import calculate_metrics
@@ -48,16 +48,51 @@ def test_trailing_recast_requires_compatible_annual_per_metric():
     current = filing("2024-01-01", "2024-06-30", revenue=18048, operating_cash_flow=130)
     recast = filing(prior.start, prior.end, revenue=16591, operating_cash_flow=100)
     reports = (Report(prior), Report(annual), Report(current, comparatives=(recast,)))
-    interim = trailing(reports)[-1]
+    interim = History(reports).trailing[-1]
     assert "revenue" not in interim.facts
     assert interim.facts["operating_cash_flow"] == 270
     updated = Report(
         filing("2024-01-01", "2024-12-31"),
         comparatives=(filing(annual.start, annual.end, revenue=35348),),
     )
-    assert trailing((*reports, updated))[-2].facts["revenue"] == 36805
+    history = History((*reports, updated))
+    assert history.trailing[-2].facts["revenue"] == 36805
+    assert history.annual[0].facts["revenue"] == 35348
+    stale = Report(current, comparatives=(prior,))
+    interim = History((Report(prior), Report(annual), stale, updated)).trailing[-2]
+    assert interim.facts == {"operating_cash_flow": 270}
     with pytest.raises(ValueError):
         trailing_year(prior, annual, current._replace(start="2024-01-02"))
+
+
+def test_quarters_keep_direct_values_until_comparable_revisions_exist():
+    first = filing("2024-01-01", "2024-03-31", revenue=100, gross_profit="51.2")
+    half = filing(first.start, "2024-06-30", revenue=210)
+    old = Report(
+        half, filing("2024-04-01", half.end, revenue=110, gross_profit="61.59")
+    )
+    current = filing("2025-01-01", "2025-03-31", revenue=98)
+    later = Report(
+        filing(current.start, "2025-06-30", revenue=194),
+        filing("2025-04-01", "2025-06-30", revenue=102),
+        comparatives=(filing(half.start, half.end, revenue=180),),
+    )
+    reports = (Report(first), old, Report(current, comparatives=(first,)))
+    assert History(reports).quarterly[-1].facts["revenue"] == 98
+    quarters = History((*reports, later)).quarterly
+    assert [q.facts["revenue"] for q in quarters] == [100, 110, 98, 102]
+    assert not quarters[1].calculated
+    revised = Report(
+        filing(current.start, "2025-12-31"),
+        comparatives=(
+            filing(first.start, first.end, revenue=90, gross_profit=52),
+            filing("2024-04-01", half.end, revenue=91, gross_profit=61),
+        ),
+    )
+    quarters = History((*reports, later, revised)).quarterly
+    assert quarters[0].facts == {"revenue": 90, "gross_profit": D("51.2")}
+    assert quarters[1].facts == {"revenue": 91, "gross_profit": D("61.59")}
+    assert not quarters[1].calculated
 
 
 def test_growth_and_capital_use_signed_base_and_historical_tax():
@@ -96,6 +131,8 @@ def test_long_fourth_quarter_and_same_split_basis():
         "2023-01-01", "2023-12-30", revenue=440, basic_eps=3, stock_split_ratio=2
     )
     fourth = standalone_quarter(annual, nine)
+    unadjusted = filing(nine.start, nine.end, revenue=300, basic_eps=4)
+    assert standalone_quarter(annual, unadjusted) == fourth
     assert fourth.start == "2023-09-10"
     assert fourth.facts == {"revenue": 140, "basic_eps": 1}
 
@@ -110,4 +147,7 @@ def test_four_reported_quarters_carry_closing_balances_and_exclude_eps():
             ("2024-07-01", "2024-09-30"),
         ]
     ]
-    assert trailing(tuple(quarters))[0].facts == {"revenue": 80, "total_assets": 100}
+    assert History(tuple(quarters)).trailing[0].facts == {
+        "revenue": 80,
+        "total_assets": 100,
+    }

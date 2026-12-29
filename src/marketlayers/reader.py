@@ -2,6 +2,7 @@ import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from math import prod
 from typing import NamedTuple
 
 from lxml import etree
@@ -11,6 +12,8 @@ from .models import Filing, Report, quarter_span
 _IX = "{http://www.xbrl.org/2013/inlineXBRL}"
 _X = "{http://www.xbrl.org/2003/instance}"
 _NIL = "{http://www.w3.org/2001/XMLSchema-instance}nil"
+_GAAP = ("http://fasb.org/us-gaap/", "https://fasb.org/us-gaap/")
+_DEI = ("http://xbrl.sec.gov/dei/", "https://xbrl.sec.gov/dei/")
 
 FLOW_TAGS = {
     "revenue": "RevenuesNetOfInterestExpense RegulatedAndUnregulatedOperatingRevenue Revenues SalesRevenueNet RevenueFromContractWithCustomerExcludingAssessedTax RevenueFromContractWithCustomerIncludingAssessedTax",
@@ -47,7 +50,7 @@ FLOW_TAGS = {
     "investment_income": "InvestmentIncomeNet",
     "operating_interest_expense": "InterestExpenseOperating",
     "noninterest_income": "NoninterestIncome",
-    "cash_flow_da": "DepreciationAndAmortization DepreciationDepletionAndAmortization",
+    "cash_flow_da": "DepreciationAndAmortization DepreciationDepletionAndAmortization DepreciationAmortizationAndAccretionNet",
     "depreciation": "Depreciation",
     "finance_lease_depreciation": "FinanceLeaseRightOfUseAssetAmortization",
     "intangible_amortization": "AmortizationOfIntangibleAssets",
@@ -56,8 +59,8 @@ FLOW_TAGS = {
     "financing_cash_flow": "NetCashProvidedByUsedInFinancingActivities",
     "ppe_purchases": "PaymentsToAcquirePropertyPlantAndEquipment",
     "productive_asset_purchases": "PaymentsToAcquireProductiveAssets",
-    "utility_plant": "PlantAndEquipmentExpendituresUtility PaymentsToAcquireUtilityPlant",
-    "nonutility_plant": "PlantAndEquipmentExpendituresNonUtility PaymentsToAcquireNonutilityPlant",
+    "utility_plant": "PaymentsToAcquireUtilityPlant",
+    "nonutility_plant": "PaymentsToAcquireNonutilityPlant",
     "capital_improvements": "PaymentsForCapitalImprovements",
     "construction_in_progress": "PaymentsForConstructionInProcess",
     "stock_split_ratio": "StockholdersEquityNoteStockSplitConversionRatio1",
@@ -88,6 +91,7 @@ BALANCE_TAGS = {
     "debt_noncurrent": "LongTermDebtNoncurrent",
     "long_term_borrowings": "LongTermDebt",
     "debt_and_leases": "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities",
+    "combined_current": "ShortTermDebtAndLongTermDebtCurrentMaturities",
     "total_debt": "DebtAndCapitalLeaseObligations",
     "current_maturities_with_leases": "LongTermDebtAndCapitalLeaseObligationsCurrent LongTermDebtAndFinanceLeaseObligationsCurrent",
     "noncurrent_debt_with_leases": "LongTermDebtAndCapitalLeaseObligations LongTermDebtAndCapitalLeaseObligationsNoncurrent LongTermDebtAndFinanceLeaseObligationsNoncurrent",
@@ -110,6 +114,12 @@ def _unit(name):
     if name in {"statutory_tax_rate", "stock_split_ratio"}:
         return "pure"
     return "USD"
+
+
+def _concept(node, qname, namespaces):
+    prefix, _, tag = (qname or "").strip().partition(":")
+    if node.nsmap.get(prefix, "").startswith(namespaces):
+        return tag
 
 
 def _measure(node):
@@ -163,7 +173,25 @@ def _number(node):
     fmt = node.get("format", "").split(":")[-1].replace("-", "").lower()
     text = "".join(node.itertext()).strip()
     if fmt == "numwordsen":
-        return Decimal(0) if text.lower() in {"no", "none"} else None
+        if text.lower() in {"no", "none"}:
+            return Decimal(0)
+        words = [
+            "zero",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+        ]
+        if text.lower() not in words:
+            return None
+        text = str(words.index(text.lower()))
+        fmt = ""
     if fmt in {"fixedzero", "zerodash", "numdash"}:
         return Decimal(0) if re.fullmatch(r"[—–‐‑−-]+|0(?:\.0+)?", text) else None
     if fmt not in {"", "numdotdecimal"}:
@@ -176,20 +204,46 @@ def _number(node):
     return Decimal(node.get("sign", "") + re.sub(r"[,\s]", "", text) + "E" + scale)
 
 
+_PARTS = {
+    "SubsequentEventTypeAxis": {"SubsequentEventMember": "subsequent"},
+    "BalanceSheetLocationAxis": {
+        "OtherCurrentLiabilitiesMember": "other_current_leases",
+        "OtherNoncurrentLiabilitiesMember": "other_noncurrent_leases",
+    },
+    "FiniteLivedIntangibleAssetsByMajorClassAxis": {
+        "ComputerSoftwareIntangibleAssetMember": "software_amortization",
+        "OtherIntangibleAssetsMember": "other_amortization",
+    },
+}
+
+
 class _Context(NamedTuple):
     cik: str
     start: date | None
     end: date
+    member: str = ""
 
 
 def _contexts(root):
     result = {}
     for key, node in _resources(root, "context"):
-        if (
-            node.find(".//" + _X + "segment") is not None
-            or node.find(_X + "scenario") is not None
-        ):
+        segment = node.find(f"{_X}entity/{_X}segment")
+        if node.find(_X + "scenario") is not None:
             continue
+        member = ""
+        if segment is not None:
+            if (
+                len(segment) != 1
+                or segment[0].tag != "{http://xbrl.org/2006/xbrldi}explicitMember"
+            ):
+                continue
+            part = segment[0]
+            axis = _concept(part, part.get("dimension"), _GAAP)
+            if axis not in _PARTS:
+                continue
+            member = _PARTS[axis].get(_concept(part, part.text, _GAAP))
+            if not member:
+                continue
         cik = node.findtext(f"{_X}entity/{_X}identifier", "").strip()
         if not re.fullmatch(r"[0-9]{1,10}", cik):
             continue
@@ -203,11 +257,20 @@ def _contexts(root):
                 cik.zfill(10),
                 date.fromisoformat(start) if start else None,
                 date.fromisoformat(end),
+                member,
             )
     return result
 
 
-def _cover_date(text):
+def _cover_date(node):
+    text = "".join(node.itertext())
+    if node.get("continuedAt"):
+        parts = {p.get("id"): p for p in node.getroottree().iter(_IX + "continuation")}
+        while ref := node.get("continuedAt"):
+            node = parts.pop(ref, None)
+            if node is None:
+                raise ValueError("Invalid filing date continuation")
+            text += "".join(node.itertext())
     text = " ".join(text.replace(",", " ").split())
     for fmt in ("%Y-%m-%d", "%B %d %Y", "%b %d %Y", "%m/%d/%Y", "%m-%d-%Y"):
         try:
@@ -219,25 +282,24 @@ def _cover_date(text):
 
 def _cover(root, contexts):
     covers = set()
+    issuers = set()
     for node in root.iter(_IX + "nonNumeric"):
-        if node.get("name") != "dei:DocumentPeriodEndDate":
-            continue
         ctx = contexts.get(node.get("contextRef"))
-        if ctx is None or not ctx.start:
+        if ctx is None or ctx.member:
             continue
-        if ctx.end != _cover_date("".join(node.itertext())) or ctx.start > ctx.end:
+        name = _concept(node, node.get("name"), _DEI)
+        if name == "EntityCentralIndexKey":
+            issuers.add("".join(node.itertext()).strip().zfill(10))
+        if name != "DocumentPeriodEndDate" or not ctx.start:
+            continue
+        if ctx.end != _cover_date(node) or ctx.start > ctx.end:
             raise ValueError("Inconsistent filing period")
         covers.add(ctx)
     if len(covers) != 1:
         raise ValueError("Missing or ambiguous filing period")
     cover = covers.pop()
-    for node in root.iter(_IX + "nonNumeric"):
-        if (
-            node.get("name") == "dei:EntityCentralIndexKey"
-            and contexts.get(node.get("contextRef"))
-            and "".join(node.itertext()).strip().zfill(10) != cover.cik
-        ):
-            raise ValueError("Inconsistent filing issuer")
+    if issuers - {cover.cik}:
+        raise ValueError("Inconsistent filing issuer")
     return cover
 
 
@@ -258,6 +320,186 @@ def _resolve(candidates):
         if "interest_expense" in result:
             result["operating_interest_expense"] = result.pop("interest_expense")
     return result
+
+
+_BALANCE = {"Assets", "LiabilitiesAndStockholdersEquity"}
+_CASH_FLOW = {
+    "NetCashProvidedByUsedInOperatingActivities",
+    "NetCashProvidedByUsedInInvestingActivities",
+}
+_TAX_EQUIVALENT = "InterestIncomeExpenseNetTaxableEquivalentBasis"
+_STATEMENT_ROWS = {
+    **dict.fromkeys(
+        (
+            "Cash",
+            "CashCashEquivalentsAndShortTermInvestments",
+            "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+            "CashAndCashEquivalentsExcludingTimeDeposits",
+        ),
+        ("cash_and_equivalents", r"cash and (?:cash )?equivalents"),
+    ),
+    "ShortTermDebtAndLongTermDebtCurrentMaturities": (
+        "debt_current",
+        "short term borrowings and current maturities of long term debt",
+    ),
+    "LongTermDebtAndFinanceLeasesCurrent": (
+        "combined_current",
+        "current portion of debt and finance leases",
+    ),
+    "LongTermDebtAndFinanceLeasesNoncurrent": (
+        "noncurrent_debt_with_leases",
+        "debt and finance leases net of current portion",
+    ),
+    "LongTermNotesAndLoans": (
+        "debt_noncurrent",
+        "notes payable and other borrowings non current",
+    ),
+    "ConvertibleLongTermNotesPayable": ("debt_noncurrent", "long term debt net"),
+    "DebtLongtermAndShorttermCombinedAmount": ("unclassified_borrowings", "debt"),
+    "PaymentsToAcquireOtherPropertyPlantAndEquipment": (
+        "ppe_purchases",
+        "purchases of property and equipment",
+    ),
+    "PlantAndEquipmentExpendituresUtility": (
+        "utility_plant",
+        "plant and equipment expenditures utility",
+    ),
+    "PlantAndEquipmentExpendituresNonUtility": (
+        "nonutility_plant",
+        "plant and equipment expenditures non utility",
+    ),
+}
+_EXTENSIONS = _STATEMENT_ROWS.keys() | {_TAX_EQUIVALENT}
+_RELEVANT = _TAGS.keys() | _BALANCE | _EXTENSIONS
+
+
+_IN_DEBT = {
+    "current_maturities": "current_maturities_with_leases",
+    "short_term_borrowings": "combined_current",
+    "debt_current": "combined_current",
+    "debt_noncurrent": "noncurrent_debt_with_leases",
+}
+
+
+def _labels(node):
+    for cell in next(node.iterancestors("{*}tr"), ()):
+        if next(cell.iter(_IX + "nonFraction"), None) is None:
+            words = re.findall("[a-z]+", "".join(cell.itertext()).lower())
+            if words:
+                yield " ".join(words)
+
+
+def _amounts(doc, contexts, cover, units):
+    groups = defaultdict(list)
+    lease_rows = defaultdict(set)
+    parts = defaultdict(list)
+    for node in doc.iter(_IX + "nonFraction"):
+        ctx = contexts.get(node.get("contextRef"))
+        if ctx is None or ctx.cik != cover.cik:
+            continue
+        prefix, _, tag = node.get("name", "").partition(":")
+        if tag not in _RELEVANT:
+            continue
+        namespace = node.nsmap.get(prefix, "")
+        standard = namespace.startswith(_GAAP)
+        if not namespace or (not standard and tag not in _EXTENSIONS):
+            continue
+        unit = units.get(node.get("unitRef"))
+        if unit != (_unit(_TAGS[tag][0]) if tag in _TAGS else "USD"):
+            continue
+        value = _number(node)
+        if value is None:
+            continue
+        table = next(node.iterancestors("{*}table"), None)
+        if ctx.member and ctx.member != "subsequent":
+            if ctx.member.endswith("_amortization") != bool(ctx.start):
+                continue
+            expected = (
+                "AmortizationOfIntangibleAssets"
+                if ctx.start
+                else "FinanceLeaseLiability"
+            )
+            if table is not None and tag == expected and ctx.end <= cover.end:
+                parts[ctx._replace(member=""), table].append((ctx.member, value))
+            continue
+        if tag == "StockholdersEquityNoteStockSplitConversionRatio1":
+            if (
+                ctx.end < cover.start
+                or value <= 0
+                or (ctx.start and ctx.start.replace(day=1) != ctx.end.replace(day=1))
+            ):
+                continue
+            if ctx.member == "subsequent" or ctx.end > cover.end:
+                paragraph = next(node.iterancestors("{*}p", "{*}div"), node)
+                text = " ".join("".join(paragraph.itertext()).lower().split())
+                if not re.search(r"retro(?:actively|spectively) adjusted", text):
+                    continue
+            yield ctx, "stock_split_ratio", (0, 0, value)
+            continue
+        if ctx.member == "subsequent" or ctx.end > cover.end:
+            continue
+        if tag in {"FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent"}:
+            lease_rows[ctx, tag.endswith("Noncurrent")].update(
+                label
+                for label in _labels(node)
+                if "debt" in label or "borrowings" in label
+            )
+        groups[ctx, table].append((tag, node, standard, value))
+
+    for (ctx, table), rows in groups.items():
+        tags = {row[0] for row in rows} if table is not None else set()
+        primary = (_CASH_FLOW if ctx.start else _BALANCE) <= tags
+        components = parts.get((ctx, table))
+        if components:
+            amounts = {tag: value for tag, _, _, value in rows}
+            total = sum(value for _, value in components)
+            if ctx.start:
+                valid = (
+                    "Depreciation" in amounts
+                    and amounts.get("DepreciationDepletionAndAmortization")
+                    == total + amounts["Depreciation"]
+                )
+            else:
+                valid = amounts.get("FinanceLeaseLiability") == total
+            if valid and len(components) == len(dict(components)) == 2:
+                for component, value in components:
+                    yield ctx, component, (0, 0, value)
+        for tag, node, standard, value in rows:
+            if tag == "Revenues" and _TAX_EQUIVALENT in tags:
+                continue
+            if (
+                primary
+                and tag in _STATEMENT_ROWS
+                and re.fullmatch(_STATEMENT_ROWS[tag][1], next(_labels(node), ""))
+            ):
+                name, rank = _STATEMENT_ROWS[tag][0], 0
+            elif standard and tag in _TAGS:
+                name, rank = _TAGS[tag]
+            else:
+                continue
+            if (ctx.start is None) != (
+                name in BALANCE_TAGS or name == "unclassified_borrowings"
+            ):
+                continue
+            if name == "cash_flow_da":
+                label = next(_labels(node), "")
+                if label and re.search(
+                    r"depletion|accretion|impairment|exclu|other", label
+                ):
+                    continue
+                if tag != "DepreciationAndAmortization" and not (
+                    "depreciation" in label and "amortization" in label
+                ):
+                    continue
+                if primary:
+                    rank = -1
+            if primary and name in _IN_DEBT:
+                locations = lease_rows.get((ctx, name == "debt_noncurrent"))
+                if locations and next(_labels(node), "") in locations:
+                    name = _IN_DEBT[name]
+            decimals = node.get("decimals", "INF")
+            precision = -int(decimals) if re.fullmatch(r"-?\d{1,2}", decimals) else -100
+            yield ctx, name, (rank, precision, value)
 
 
 def _read(document, annual_report, quarter=False):
@@ -286,51 +528,26 @@ def _read(document, annual_report, quarter=False):
         documents.append(attachment)
 
     periods = defaultdict(lambda: defaultdict(list))
+    splits = {}
     for doc in documents:
-        for node in doc.iter(_IX + "nonFraction"):
-            ctx = contexts.get(node.get("contextRef"))
-            if ctx is None or ctx.cik != cover.cik or ctx.end > cover.end:
-                continue
-            prefix, _, tag = node.get("name", "").partition(":")
-            if tag not in _TAGS or not node.nsmap.get(prefix, "").startswith(
-                ("http://fasb.org/us-gaap/", "https://fasb.org/us-gaap/")
-            ):
-                continue
-            name, rank = _TAGS[tag]
-            if tag == "Revenues":
-                table = next(node.iterancestors("{*}table"), None)
-                if table is not None and any(
-                    other.get("name", "").endswith(
-                        ":InterestIncomeExpenseNetTaxableEquivalentBasis"
-                    )
-                    and other.get("contextRef") == node.get("contextRef")
-                    for other in table.iter(_IX + "nonFraction")
-                ):
-                    continue
-            if tag == "DepreciationDepletionAndAmortization":
-                row = next(node.iterancestors("{*}tr"), None)
-                label = " ".join(row.itertext()).lower() if row is not None else ""
-                if (
-                    "depreciation" not in label
-                    or "amortization" not in label
-                    or re.search("depletion|accretion|impairment", label)
-                ):
-                    continue
-            if (ctx.start is None) != (name in BALANCE_TAGS) or units.get(
-                node.get("unitRef")
-            ) != _unit(name):
-                continue
-            value = _number(node)
-            if value is None:
-                continue
-            decimals = node.get("decimals", "INF")
-            precision = -int(decimals) if re.fullmatch(r"-?\d{1,2}", decimals) else -100
-            periods[ctx][name].append((rank, precision, value))
+        for ctx, name, candidate in _amounts(doc, contexts, cover, units):
+            if name == "stock_split_ratio":
+                ratio = candidate[2]
+                if splits.setdefault(ctx.end, ratio) != ratio:
+                    raise ValueError("Conflicting stock split ratios")
+            else:
+                periods[ctx][name].append(candidate)
+    if splits:
+        periods[cover]["stock_split_ratio"].append((0, 0, prod(splits.values())))
     if quarter:
         cover = _quarter(cover, periods)
         if cover is None:
             raise ValueError("No unambiguous reported quarter")
-    return cover, {ctx: _resolve(fields) for ctx, fields in periods.items()}
+    return (
+        cover,
+        {ctx: _resolve(fields) for ctx, fields in periods.items()},
+        tuple(splits.items()),
+    )
 
 
 def _filing(ctx, periods):
@@ -372,23 +589,31 @@ def _prior(cover, periods):
 
 
 def read_report(document: bytes, annual_report: bytes | None = None) -> Report:
-    cover, periods = _read(document, annual_report)
+    cover, periods, splits = _read(document, annual_report)
     opening = _filing(
         _Context(cover.cik, None, cover.start - timedelta(days=1)), periods
     )
     quarter = _quarter(cover, periods)
+    prior = _prior(cover, periods)
+    if quarter != cover:
+        prior += tuple(
+            _filing(ctx, periods)
+            for ctx in periods
+            if ctx.start and ctx.end < cover.end and quarter_span(ctx.start, ctx.end)
+        )
     return Report(
         _filing(cover, periods),
-        _filing(quarter, periods) if quarter else None,
+        _filing(quarter, periods) if quarter and quarter != cover else None,
         opening if opening.facts else None,
-        _prior(cover, periods),
+        prior,
+        splits,
     )
 
 
 def read_comparatives(
     document: bytes, *, quarter: bool = False, annual_report: bytes | None = None
 ) -> tuple[Filing, Filing | None]:
-    cover, periods = _read(document, annual_report, quarter)
+    cover, periods, _ = _read(document, annual_report, quarter)
     prior = _prior(cover, periods)
     return _filing(cover, periods), prior[0] if prior and (
         cover.end - date.fromisoformat(prior[0].end)
@@ -398,7 +623,8 @@ def read_comparatives(
 def read_filing(
     document: bytes, *, quarter: bool = False, annual_report: bytes | None = None
 ) -> Filing:
-    return _filing(*_read(document, annual_report, quarter))
+    cover, periods, _ = _read(document, annual_report, quarter)
+    return _filing(cover, periods)
 
 
 def read_facts(
@@ -409,7 +635,7 @@ def read_facts(
     end: str,
     annual_report: bytes | None = None,
 ) -> dict[str, Decimal]:
-    cover, periods = _read(document, annual_report)
+    cover, periods, _ = _read(document, annual_report)
     ctx = _Context(cik.zfill(10), date.fromisoformat(start), date.fromisoformat(end))
     if ctx.cik != cover.cik or ctx.start > ctx.end:
         raise ValueError("Invalid issuer or reporting period")

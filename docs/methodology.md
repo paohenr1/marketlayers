@@ -37,13 +37,13 @@ can report the same economic amount using different tags.
 
 | Group | Input fields |
 | --- | --- |
-| Income | `revenue`, `cost_of_revenue`, `gross_profit`, `operating_income`, `parent_net_income` |
+| Income | `revenue`, `net_interest_income`, `noninterest_income`, `cost_of_revenue`, `gross_profit`, `operating_income`, `parent_net_income` |
 | Per share | `basic_eps`, `diluted_eps`, `basic_shares`, `diluted_shares` |
 | Dividends | `common_income`, `common_dividends_paid`, `common_dividends_with_equivalents`, `dividends_paid`, `ordinary_dividends_paid`, `preferred_dividends_paid`, `preferred_income_claim`, `preferred_dividends`, `common_dividends_declared`, `common_cash_dividends_declared`, `dividend_per_share`, `declared_dividend_per_share` |
 | Equity | `common_shares`, `issued_shares`, `treasury_shares`, `preferred_equity`, `noncontrolling_equity`, `goodwill`, `other_intangibles`, `finite_intangibles`, `indefinite_intangibles`, `crypto_assets`, `licenses`, `trademarks`, `residual_intangibles` |
 | Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity`, `consolidated_equity` |
-| Earnings | `pretax_income`, `pretax_before_affiliates`, `statutory_tax_rate`, `continuing_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `operating_interest_expense`, `interest_income`, `investment_income` |
-| D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `finance_lease_depreciation`, `intangible_amortization` |
+| Earnings | `pretax_income`, `pretax_before_affiliates`, `statutory_tax_rate`, `national_tax_rate`, `continuing_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `operating_interest_expense`, `interest_income`, `investment_income` |
+| D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `finance_lease_depreciation`, `intangible_amortization`, `software_amortization`, `other_amortization` |
 | Borrowings | `debt_current`, `short_term_borrowings`, `short_term_bank_loans`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings` |
 | Debt including leases | `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
 | Finance leases | `finance_leases`, `current_finance_leases`, `noncurrent_finance_leases`, `other_current_leases`, `other_noncurrent_leases` |
@@ -219,8 +219,10 @@ undefined. A payout above 100% is possible.
 Use the latest comparable figures available for each metric, including
 revisions. For an as-of result, use only reports available by that date.
 A change in presentation matters when it changes what the amount includes.
-A rounding difference alone does not establish a revision. Retain the more
-precise amount when the figures agree at the reported precision.
+Keep the more precise figure when a later filing uses coarser units and
+the difference is less than one of those units. For example, keep $32.6
+million when the next filing shows $33 million rounded to whole millions.
+This can mask a small revision. A change at the same precision counts as a revision.
 
 Use comparisons in the filing first. Retrieve another filing only when the
 calculation needs historical inputs, never solely to improve precision.

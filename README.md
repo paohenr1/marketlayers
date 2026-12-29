@@ -68,7 +68,7 @@ identifier (CIK) and reporting dates from the filing's cover.
 ```python
 from pathlib import Path
 
-from marketlayers import gross_margin, read_filing
+from marketlayers import calculate_metrics, read_filing
 
 filing = read_filing(Path("gww-20231231.htm").read_bytes())
 print(f"{filing.cik}: {filing.start} to {filing.end}")
@@ -76,7 +76,7 @@ facts = filing.facts
 print(f"Revenue: {facts['revenue']:,.0f} USD")
 print(f"Total assets: {facts['total_assets']:,.0f} USD")
 print(f"Operating cash flow: {facts['operating_cash_flow']:,.0f} USD")
-print(f"Gross margin: {gross_margin(facts['revenue'], facts['cost_of_revenue']):.2%}")
+print(f"Gross margin: {calculate_metrics(filing)['gross_margin']:.2%}")
 ```
 
 ```text

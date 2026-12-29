@@ -17,6 +17,7 @@ def _document(extra=""):
           xmlns:xbrli="http://www.xbrl.org/2003/instance"
           xmlns:iso4217="http://www.xbrl.org/2003/iso4217"
           xmlns:us-gaap="http://fasb.org/us-gaap/2025"
+          xmlns:cover="http://xbrl.sec.gov/dei/2025"
           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
       <xbrli:unit id="u"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
       <xbrli:unit id="s"><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unit>
@@ -25,7 +26,7 @@ def _document(extra=""):
       {_context("prev", "2024-04-01", "2024-06-30")}
       {_context("opening", None, "2024-12-31")}
       {_context("part", "2025-01-01", "2025-06-30", "<xbrli:segment/>")}
-      <ix:nonNumeric name="dei:DocumentPeriodEndDate" contextRef="ytd">June 30, 2025</ix:nonNumeric>
+      <ix:nonNumeric name="cover:DocumentPeriodEndDate" contextRef="ytd">June 30, 2025</ix:nonNumeric>
       <ix:nonFraction name="us-gaap:Revenues" contextRef="ytd" unitRef="u" scale="3">1,234</ix:nonFraction>
       <ix:nonFraction name="us-gaap:Revenues" contextRef="q" unitRef="u">700000</ix:nonFraction>
       <ix:nonFraction name="us-gaap:Revenues" contextRef="prev" unitRef="u">400000</ix:nonFraction>
@@ -85,3 +86,21 @@ def test_ambiguous_resource_or_cover_is_refused():
         read_filing(_document(_context("q", "2025-03-30", "2025-06-30")))
     with pytest.raises(ValueError, match="period"):
         read_filing(_document().replace(b"June 30", b"June 29"))
+
+
+def test_statement_total_takes_precedence_over_partial_expense():
+    document = _document("""
+      <table>
+        <tr><td>Depreciation and amortization excluding cost of sales</td>
+          <td><ix:nonFraction name="us-gaap:DepreciationAndAmortization" contextRef="ytd" unitRef="u">30</ix:nonFraction></td></tr>
+      </table>
+      <table>
+        <tr><td>Depreciation and amortization</td>
+          <td><ix:nonFraction name="us-gaap:DepreciationDepletionAndAmortization" contextRef="ytd" unitRef="u">40</ix:nonFraction></td></tr>
+        <tr><td><ix:nonFraction name="us-gaap:NetCashProvidedByUsedInOperatingActivities" contextRef="ytd" unitRef="u">75</ix:nonFraction></td></tr>
+        <tr><td><ix:nonFraction name="us-gaap:NetCashProvidedByUsedInInvestingActivities" contextRef="ytd" unitRef="u">20</ix:nonFraction></td></tr>
+      </table>
+    """)
+    assert read_filing(document).facts["cash_flow_da"] == 40
+    mixed = document.replace(b"amortization</td>", b"amortization and impairment</td>")
+    assert "cash_flow_da" not in read_filing(mixed).facts

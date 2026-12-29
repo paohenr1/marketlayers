@@ -23,6 +23,7 @@ class Report(NamedTuple):
     quarter: Filing | None = None
     opening: Filing | None = None
     comparatives: tuple[Filing, ...] = ()
+    splits: tuple[tuple[date, Decimal], ...] = ()
 
 
 def is_annual(filing):

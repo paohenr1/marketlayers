@@ -18,6 +18,8 @@ def test_reported_profit_overrides_cost_and_signed_minority_loss():
     assert gross_margin(100, 59) == Decimal(".41")
     assert gross_margin(0, 3) is None
     assert results["operating_margin"] == Decimal(".30")
+    no_sales = {"gross_profit": 50, "operating_expenses": 10, "costs_and_expenses": 60}
+    assert calculate_metrics(no_sales)["operating_income"] == 40
     assert results["net_margin"] == Decimal(".13")
 
 
@@ -83,8 +85,67 @@ def test_debt_counts_maturities_once_and_limits_leverage_to_annual_periods():
         }
     )
     assert "total_debt" not in overlap
+    assert "total_debt" not in calculate_metrics({**facts, "current_liabilities": 9})
     invalid = calculate_metrics({**facts, "total_liabilities": 44, "total_assets": 100})
     assert not invalid.keys() & {"total_debt", "net_debt", "debt_to_assets"}
+
+
+def test_debt_includes_only_the_leases_outside_reported_subtotals():
+    facts = {
+        "current_maturities_with_leases": 10,
+        "debt_noncurrent": 20,
+        "finance_leases": 5,
+    }
+    assert calculate_metrics({**facts, "current_finance_leases": 2}) == {
+        "current_debt": 10,
+        "long_term_debt": 23,
+        "total_debt": 33,
+    }
+    assert calculate_metrics(facts) == {"current_debt": 10}
+    assert (
+        calculate_metrics({**facts, "noncurrent_debt_with_leases": 23})["total_debt"]
+        == 33
+    )
+
+
+def test_unsplit_debt_counts_only_borrowings_outside_the_total():
+    facts = {"current_maturities": 5, "debt_and_leases": 40}
+    assert calculate_metrics(facts)["total_debt"] == 40
+    assert calculate_metrics({**facts, "debt_current": 8})["total_debt"] == 43
+    assert calculate_metrics(
+        {"short_term_borrowings": 3, "long_term_borrowings": 40, "debt_noncurrent": 35}
+    ) == {"current_debt": 8, "long_term_debt": 35, "total_debt": 43}
+    assert calculate_metrics(
+        {"debt_current": 8, "debt_noncurrent": 32, "finance_leases": 3}
+    ) == {"total_debt": 43}
+
+
+def test_reported_amounts_and_ratios_take_precedence():
+    facts = {
+        "total_debt": 42,
+        "debt_current": 10,
+        "debt_noncurrent": 31,
+        "total_assets": 100,
+        "debt_to_assets": "0.4",
+        "net_debt": 37,
+        "cash_and_equivalents": 6,
+    }
+    result = calculate_metrics(facts)
+    assert result["total_debt"] == 42
+    assert result["debt_to_assets"] == Decimal(".4")
+    assert result["net_debt"] == 37
+    inclusive = {
+        "current_maturities_with_leases": 10,
+        "current_finance_leases": 2,
+        "noncurrent_debt_with_leases": 31,
+        "debt_and_leases": 40,
+    }
+    for name in ("debt_current", "combined_current"):
+        result = calculate_metrics({**inclusive, name: 10})
+        assert result["current_debt"] == 10
+        assert result["total_debt"] == 40
+    assert calculate_metrics({**inclusive, "combined_current": 13})["total_debt"] == 43
+    assert calculate_metrics({"net_debt": -2}) == {"net_debt": -2}
 
 
 def test_pooled_shares_support_book_value_only():

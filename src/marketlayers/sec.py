@@ -40,8 +40,9 @@ def _download(url):
 
 
 @contextmanager
-def _cached(root, url, ttl=_WEEK):
-    path = root / (sha256(url.encode()).hexdigest()[:32] + ".gz")
+def _cached(root, url, ttl=_WEEK, *, page=None):
+    key = url if page is None else url + json.dumps(page, sort_keys=True)
+    path = root / (sha256(key.encode()).hexdigest()[:32] + ".gz")
     try:
         if time.time() - path.stat().st_mtime < ttl:
             data = gzip.decompress(path.read_bytes())
@@ -54,6 +55,7 @@ def _cached(root, url, ttl=_WEEK):
         return
     data = _download(url)
     yield data
+    root.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=root) as folder:
         staged = Path(folder) / "download"
         staged.write_bytes(gzip.compress(data, compresslevel=1))
@@ -78,7 +80,6 @@ class Filings:
     @cached_property
     def cik(self):
         root = self.root
-        root.mkdir(parents=True, exist_ok=True)
         expiry = time.time() - _WEEK
         for path in root.glob("*.gz"):
             if re.fullmatch(r"[0-9a-f]{32}\.gz", path.name):
@@ -120,6 +121,7 @@ class Filings:
                 filings = company["filings"]
                 self._extend(filings["recent"])
                 self.files = list(reversed(filings["files"]))
+                self.files.sort(key=lambda page: page.get("filingTo", ""))
         needed = years if annual_only else years + 1
         while True:
             ends = sorted({end for end, form, _, _ in self.rows if form == "10-K"})
@@ -130,10 +132,11 @@ class Filings:
             )
             if enough or not self.files:
                 break
-            filename = self.files[-1]["name"]
+            page = self.files[-1]
+            filename = page["name"]
             if not re.fullmatch(rf"CIK{cik}-submissions-[0-9]+\.json", filename):
                 raise ValueError("Invalid SEC submissions filename")
-            with _cached(self.root, f"{_INDEX}/{filename}", 3600) as raw:
+            with _cached(self.root, f"{_INDEX}/{filename}", 3600, page=page) as raw:
                 self._extend(json.loads(raw))
             self.files.pop()
         if annual_only:
