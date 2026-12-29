@@ -1111,6 +1111,72 @@ def _cash_fallback(candidates, balance_tables):
     return {}
 
 
+def _classified_borrowings(table, values, contexts, usd):
+    amounts = {}
+    current = True
+    for fact in table.iter(_IX + "nonFraction"):
+        if (
+            contexts.get(fact.get("contextRef")) is not _INSTANT
+            or fact.get("unitRef") not in usd
+        ):
+            continue
+        ns, tag = _name(fact, fact.get("name", ""))
+        if not _GAAP.fullmatch(ns):
+            continue
+        if tag == "LiabilitiesCurrent":
+            if (
+                not current
+                or _row_words(fact).removeprefix("total ") != "current liabilities"
+            ):
+                return
+            current = False
+            continue
+        if tag in ("Liabilities", "LiabilitiesNoncurrent"):
+            break
+        if tag in amounts:
+            return
+        if current:
+            if (
+                tag != "NotesPayableCurrent"
+                or _row_words(fact) != "notes payable and other borrowings current"
+            ):
+                continue
+        elif tag in ("LongTermDebt", "ConvertibleLongTermNotesPayable"):
+            if not re.fullmatch(
+                r"(?:long term )?debt(?: net)?(?: [a-z])*", _row_words(fact)
+            ):
+                return
+        elif tag == "LongTermNotesAndLoans":
+            if (
+                _row_words(fact).replace("non current", "noncurrent")
+                != "notes payable and other borrowings noncurrent"
+            ):
+                return
+        elif tag not in (
+            "SecuredLongTermDebt",
+            "OtherLongTermDebtNoncurrent",
+        ) or not _row_words(fact).endswith("long term debt"):
+            continue
+        amounts[tag] = _amount(fact, tag)
+    else:
+        return
+    if current or any(amount < 0 for amount in amounts.values()):
+        return
+    if amounts.keys() == {"SecuredLongTermDebt", "OtherLongTermDebtNoncurrent"}:
+        total = sum(amounts.values())
+        if total + values.get("current_maturities", 0) == values.get(
+            "long_term_borrowings"
+        ):
+            return None, total
+    elif amounts.keys() == {"NotesPayableCurrent", "LongTermNotesAndLoans"}:
+        return amounts["NotesPayableCurrent"], amounts["LongTermNotesAndLoans"]
+    elif len(amounts) == 1 and amounts.keys() & {
+        "LongTermDebt",
+        "ConvertibleLongTermNotesPayable",
+    }:
+        return None, next(iter(amounts.values()))
+
+
 def _segment_debt(table, values, contexts, segments, usd):
     groups = {}
     totals = {}
@@ -2078,6 +2144,18 @@ def _values(
                 values["debt_and_leases"] = long
         elif "current_liabilities" not in values:
             _unclassified_borrowings(tables, values, contexts, usd)
+    if "current_liabilities" in values and values.keys().isdisjoint(
+        {"debt_noncurrent", "noncurrent_debt_with_leases", "debt_and_leases"}
+    ):
+        pairs = {
+            _classified_borrowings(t, values, contexts, usd) for t in balance_tables
+        }
+        pairs.discard(None)
+        if len(pairs) == 1:
+            due, later = pairs.pop()
+            if due is not None and values.setdefault("debt_current", due) != due:
+                raise ValueError("Conflicting current borrowings")
+            values["debt_noncurrent"] = later
     if values.keys().isdisjoint({"ppe_purchases", "productive_asset_purchases"}):
         for anchor in investing:
             rows = _investment_rows(anchor, contexts, usd)
