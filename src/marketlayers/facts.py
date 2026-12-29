@@ -1138,6 +1138,29 @@ def _cash_fallback(candidates, balance_tables):
     return {}
 
 
+def _prefer_debt_split(values, precision):
+    total = "debt_including_maturities"
+    due = "current_maturities_with_leases"
+    long = "debt_and_leases"
+    fields = {total, due, long, "debt_current", "debt_noncurrent"}
+    if (
+        not fields <= precision.keys()
+        or not fields <= values.keys()
+        or "debt_discount" in values
+    ):
+        return
+    if (
+        values[due] > values["debt_current"]
+        or values[long] != values["debt_noncurrent"]
+        or values[total] == values[due] + values[long]
+    ):
+        return
+    places = {str(d) for k in fields for _, d in precision[k]}
+    parts = {due: values[due], long: values[long]}
+    if _reconciles(parts, values[total], places, min(parts.values())):
+        del values[total]
+
+
 def _debt_schedule(table, contexts, usd):
     items = {}
     for fact in table.iter(_IX + "nonFraction"):
@@ -2393,6 +2416,7 @@ def _values(
             contexts,
             usd,
         )
+    _prefer_debt_split(values, precision)
     if "contract_revenue" in values:
         contracts = values.pop("contract_revenue")
         if values.setdefault("revenue", contracts) != contracts and not total_revenue:
