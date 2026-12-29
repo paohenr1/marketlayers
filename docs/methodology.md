@@ -445,10 +445,22 @@ Use the company's fiscal dates, including 52- and 53-week years. Compare amounts
 on the same accounting basis. Use period-end balances directly and recalculate
 ratios from quarterly inputs.
 
-For earnings per share (EPS), prefer reported quarterly EPS, then compatible
-quarterly earnings divided by the corresponding weighted-average shares.
-As a last resort, subtract cumulative EPS of the same type and label the result
-an estimate. Changes in share counts or dilution can make that estimate inaccurate.
+Reported quarterly EPS takes precedence. When only cumulative EPS is
+available, the reader estimates each quarter by subtracting the earlier EPS
+of the same type. Changes in dilution can affect the result.
+
+A split can put those amounts on different share bases. The reader considers
+a single unitless `stock_split_ratio` reported for the issuer within the
+period. It compares the available basic and diluted weighted-average share
+counts before using that ratio. If only the adjusted counts fit, it divides
+the earlier EPS by the ratio before subtraction and rounds the estimate to
+the later filing's precision. If both bases fit, or neither does, the estimate
+is unavailable. An increase in shares alone cannot establish a split.
+
+For example, annual diluted EPS of $2.53 after a ten-for-one split and
+nine-month EPS of $19.67 before the split give an estimated $0.56 for Q4.
+The adjustment applies to the calculation. Earlier filings retain their
+reported share basis.
 
 ### Returns
 

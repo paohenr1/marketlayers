@@ -80,6 +80,30 @@ def _period_inputs(facts):
     return facts
 
 
+def _matches_split(now, before, factor):
+    if factor < 1:
+        now, before, factor = before, now, 1 / Decimal(factor)
+    return 2 * abs(now - before * factor) < min(now, before)
+
+
+def _share_basis(current, previous):
+    split = current.get("stock_split_ratio")
+    candidates = [1]
+    if (
+        split
+        and split > 0
+        and split != 1
+        and split != previous.get("stock_split_ratio")
+    ):
+        candidates.append(split)
+    for k in ("basic_shares", "diluted_shares"):
+        if k in current and k in previous and current[k] > 0 and previous[k] > 0:
+            candidates = [
+                n for n in candidates if _matches_split(current[k], previous[k], n)
+            ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def standalone_quarter(
     current: Filing, previous: Filing, *, reported: Filing | None = None
 ) -> Period:
@@ -128,13 +152,20 @@ def standalone_quarter(
         calculated[key] = amount - prior
 
     estimates = {}
+    factor = _share_basis(current.facts, previous.facts)
     for basis in ("basic", "diluted"):
         key = basis + "_eps"
         if key in facts:
             continue
-        if key in current.facts and key in previous.facts:
-            calculated[key] = current.facts[key] - previous.facts[key]
-            estimates[key] = "difference of cumulative EPS"
+        if factor and key in current.facts and key in previous.facts:
+            amount = Decimal(current.facts[key])
+            difference = amount - Decimal(previous.facts[key]) / factor
+            calculated[key] = difference if factor == 1 else difference.quantize(amount)
+            estimates[key] = (
+                "difference of cumulative EPS"
+                if factor == 1
+                else "difference of split-adjusted cumulative EPS"
+            )
     return Period(*period, facts | calculated, frozenset(calculated), estimates)
 
 
