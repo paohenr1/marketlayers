@@ -169,3 +169,53 @@ def test_rounded_expenses_use_reconciled_subtotal_without_note_interest():
     facts["total_expenses"] = Decimal("140E3")
     facts["selling_general_administrative"] = Decimal("47E3")
     assert "operating_income" not in calculate_metrics(facts)
+
+
+def test_separate_finance_lease_depreciation_requires_a_reconciled_note():
+    lines = [
+        ("Depreciation", "Depreciation", 250),
+        ("Depletion", "Depletion", 40),
+        ("Accretion", "AssetRetirementObligationAccretionExpense", 15),
+        (
+            "Depreciation of finance leases",
+            "FinanceLeaseRightOfUseAssetAmortization",
+            12,
+        ),
+        ("Amortization of intangibles", "AmortizationOfIntangibleAssets", 20),
+        (
+            "Total depreciation, depletion, accretion and amortization",
+            "DepreciationDepletionAndAmortization",
+            337,
+        ),
+    ]
+    rows = "".join(
+        f'<tr><td>{label}</td><td><ix:nonFraction name="g:{tag}" contextRef="year" unitRef="money" decimals="-3" scale="3">{amount}</ix:nonFraction></td></tr>'
+        for label, tag, amount in lines
+    ).encode()
+    doc = COVER.replace(
+        b"</html>",
+        b'<ix:nonFraction name="g:OperatingIncomeLoss" contextRef="year" unitRef="money">500000</ix:nonFraction><table>'
+        + rows
+        + b"</table></html>",
+    )
+    for valid in (
+        doc,
+        doc.replace(b">337<", b">338<"),
+        doc.replace(b"Depreciation of finance leases", b"Finance lease depreciation"),
+        doc.replace(
+            b"Total depreciation, depletion, accretion and amortization", b"Total"
+        ),
+    ):
+        result = calculate_metrics(read_filing(valid))
+        assert result["depreciation_and_amortization"] == 282000
+        assert result["ebitda"] == 782000
+    for changed in (
+        doc.replace(b">337<", b">325<"),
+        doc.replace(b"Depreciation of finance leases", b"Operating lease expense"),
+        doc.replace(b">337<", b">339<"),
+        doc.replace(b">337<", b">338<").replace(b'decimals="-3"', b'decimals="INF"'),
+        doc.replace(b"<tr><td>Depletion", b"</table><table><tr><td>Depletion"),
+    ):
+        result = calculate_metrics(read_filing(changed))
+        assert result["depreciation_and_amortization"] == 270000
+        assert result["ebitda"] == 770000

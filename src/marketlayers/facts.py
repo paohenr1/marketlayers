@@ -585,6 +585,59 @@ def _investment_rows(anchor, contexts, usd):
     return rows
 
 
+def _separate_lease_depreciation(fact):
+    table = next(fact.iterancestors("{*}table"), None)
+    if table is None:
+        return False
+    captions = {
+        "Depreciation": ("depreciation",),
+        "Depletion": ("depletion",),
+        "AssetRetirementObligationAccretionExpense": ("accretion", "accretion expense"),
+        "FinanceLeaseRightOfUseAssetAmortization": (
+            "depreciation of finance leases",
+            "finance lease depreciation",
+        ),
+        "AmortizationOfIntangibleAssets": (
+            "amortization of intangibles",
+            "intangible asset amortization",
+        ),
+        "DepreciationDepletionAndAmortization": (
+            "total",
+            "total depreciation depletion accretion and amortization",
+        ),
+    }
+    amounts = {}
+    places = set()
+    for item in table.iter(_IX + "nonFraction"):
+        if any(item.get(key) != fact.get(key) for key in ("contextRef", "unitRef")):
+            continue
+        ns, tag = _name(item, item.get("name", ""))
+        if not _GAAP.fullmatch(ns) or tag not in captions:
+            continue
+        row = next(item.iterancestors("{*}tr"), None)
+        if (
+            row is None
+            or tag in amounts
+            or next(row.iterancestors("{*}table"), None) != table
+        ):
+            return False
+        label = " ".join(re.findall("[a-z]+", " ".join(row.itertext()).lower()))
+        if label not in captions[tag]:
+            return False
+        places.add(item.get("decimals", ""))
+        amounts[tag] = _amount(item, tag)
+    if amounts.keys() != captions.keys() or min(amounts.values()) < 0:
+        return False
+    total = amounts.pop("DepreciationDepletionAndAmortization")
+    difference = abs(sum(amounts.values()) - total)
+    if not difference:
+        return True
+    if len(places) != 1 or not re.fullmatch(r"-[0-9]+", next(iter(places))):
+        return False
+    unit = Decimal(1).scaleb(-int(places.pop()))
+    return difference <= unit < amounts["FinanceLeaseRightOfUseAssetAmortization"]
+
+
 def _da_source(fact, concept, contexts, usd):
     table = next(fact.iterancestors("{*}table"), None)
     if table is None:
@@ -593,11 +646,10 @@ def _da_source(fact, concept, contexts, usd):
     label = " ".join(row.itertext()).lower() if row is not None else ""
     if "impairment" in label or "lease expense" in label or "and other" in label:
         return None
+    if "depletion" in label or "accretion" in label:
+        return None
     if concept != "DepreciationAndAmortization" and not (
-        "depreciation" in label
-        and "amortization" in label
-        and "depletion" not in label
-        and "accretion" not in label
+        "depreciation" in label and "amortization" in label
     ):
         return None
     source = "note_da"
@@ -1234,6 +1286,10 @@ def _values(
                 re.IGNORECASE,
             ):
                 continue
+        if field == "finance_lease_depreciation" and not _separate_lease_depreciation(
+            fact
+        ):
+            continue
         if field == "da":
             field = _da_source(fact, concept, contexts, usd)
         if not field:

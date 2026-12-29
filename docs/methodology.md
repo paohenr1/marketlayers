@@ -42,7 +42,7 @@ must cover the exact date range. Balance sheet amounts use the closing date only
 | Equity | `common_shares`, `issued_shares`, `treasury_shares`, `preferred_equity`, `noncontrolling_equity`, `goodwill`, `other_intangibles`, `finite_intangibles`, `indefinite_intangibles`, `crypto_assets`, `licenses`, `trademarks`, `residual_intangibles` |
 | Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity`, `consolidated_equity` |
 | Earnings | `pretax_income`, `pretax_before_affiliates`, `statutory_tax_rate`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `interest_income`, `investment_income` |
-| D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `intangible_amortization` |
+| D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `finance_lease_depreciation`, `intangible_amortization` |
 | Borrowings | `debt_current`, `short_term_borrowings`, `short_term_bank_loans`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings` |
 | Debt including leases | `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
 | Finance leases | `finance_leases`, `current_finance_leases`, `noncurrent_finance_leases`, `other_current_leases`, `other_noncurrent_leases` |
@@ -254,9 +254,17 @@ when separable. A combined charge with inseparable impairment cannot serve as D&
 The reader uses the table's operating cash flow or operating income row to
 identify the statement. A tag that can include depletion or accretion needs a D&A caption
 that excludes both.
+
+Add finance lease depreciation to the component sum only when the note lists
+it separately from depreciation and intangible amortization. All five rows,
+including depletion and accretion, must reconcile to the same total. Allow
+one displayed unit of rounding when the rows share a reporting precision
+and the lease amount exceeds that unit. The calculation excludes depletion
+and accretion even if the issuer includes them in its own EBITDA.
+
 A broader investment income total cannot stand in for interest income.
 
-## Planned calculations
+## Calculation choices
 
 Each metric returns one value per fiscal period. Use the latest comparable figures
 available for that period, including revisions. Historical results can therefore

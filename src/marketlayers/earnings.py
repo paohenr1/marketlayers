@@ -13,6 +13,7 @@ EARNINGS_FIELDS = {
     "InvestmentIncomeInterest": "interest_income",
     "InvestmentIncomeNet": "investment_income",
     "Depreciation": "depreciation",
+    "FinanceLeaseRightOfUseAssetAmortization": "finance_lease_depreciation",
     "AmortizationOfIntangibleAssets": "intangible_amortization",
     "DepreciationAndAmortization": "da",
     "DepreciationAmortizationAndAccretionNet": "da",
@@ -95,6 +96,8 @@ def earnings_metrics(facts: Mapping[str, int | Decimal]) -> Metrics:
         depreciation = facts.get("depreciation")
         if depreciation is not None and "intangible_amortization" in facts:
             da = depreciation + facts["intangible_amortization"]
+            if "finance_lease_depreciation" in facts:
+                da += facts["finance_lease_depreciation"]
         elif "note_da" in facts:
             da = facts["note_da"]
         elif depreciation is not None:
