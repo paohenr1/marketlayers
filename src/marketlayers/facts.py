@@ -1873,7 +1873,14 @@ def _values(
             continue
         shares = values.get(field.replace("_eps", "_shares"))
         income = values.get("parent_net_income")
-        if not shares or shares < 0 or income is None:
+        if (
+            not shares
+            or shares < 0
+            or income is None
+            or values.get("common_income", income) != income
+            or values.get("preferred_income_claim")
+            or values.get("preferred_dividends")
+        ):
             del values[field]
             continue
         per_share = income / shares

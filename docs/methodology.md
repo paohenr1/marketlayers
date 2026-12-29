@@ -152,7 +152,7 @@ statement presents it as the total, without a separate discontinued result.
 If an EPS tag multiplies a displayed amount by a positive power of ten,
 check it against parent earnings divided by the corresponding weighted shares.
 Keep the printed or scaled value that reconciles at the displayed precision.
-Without corroboration, omit that EPS figure.
+If common earnings differ from parent earnings, preferred claims are present, or neither amount reconciles, omit that EPS figure.
 
 For calculation assumptions, check `metrics.estimates` on the dictionary returned
 by `metrics = calculate_metrics(filing.facts)`. It maps estimated metric names

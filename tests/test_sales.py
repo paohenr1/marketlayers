@@ -489,6 +489,12 @@ def test_scaled_eps_must_reconcile_with_earnings_and_shares():
     </table>"""
     doc = COVER.replace(b"</html>", SHARE_UNITS + table + b"</html>")
     assert read_filing(doc).facts["diluted_eps"] == Decimal("2.39")
+    for claim in (
+        b'<ix:nonFraction name="g:NetIncomeLossAvailableToCommonStockholdersBasic" contextRef="year" unitRef="money" scale="6">100</ix:nonFraction>',
+        b'<ix:nonFraction name="g:PreferredStockDividendsIncomeStatementImpact" contextRef="year" unitRef="money" scale="6">134</ix:nonFraction>',
+    ):
+        distinct_income = doc.replace(b"</html>", claim + b"</html>")
+        assert "diluted_eps" not in read_filing(distinct_income).facts
     for changed in (
         doc.replace(b">98<", b">70<"),
         doc.replace(b"WeightedAverageNumberOfDilutedSharesOutstanding", b"OtherShares"),
