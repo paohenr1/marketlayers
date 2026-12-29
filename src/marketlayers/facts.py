@@ -845,6 +845,18 @@ def _da_source(fact, concept, contexts, usd):
         return "note_da" if concept == "DepreciationAndAmortization" else None
     row = next(fact.iterancestors("{*}tr"), None)
     label = " ".join(row.itertext()).lower() if row is not None else ""
+    if _row_words(fact) == "total" and table.getparent().tag == _IX + "nonNumeric":
+        block = table.getparent()
+        heading = block.getprevious()
+        if heading is not None and all(
+            child is table or not "".join(child.itertext()).strip(" \n\t\r\xa0\u200b")
+            for child in block
+        ):
+            label = " ".join(" ".join(heading.itertext()).lower().split())
+            if not re.match(
+                r"depreciation and amortization (expense )?by segment for the ", label
+            ):
+                return None
     if "impairment" in label or "lease expense" in label or "and other" in label:
         return None
     if "depletion" in label or "accretion" in label:
@@ -1403,6 +1415,7 @@ def _values(
             )
             group[ref] = scope[4]
     sales_tables = {}
+    da_tables = {}
     cumulative = {
         ref: first
         for ref, (issuer, first, last) in periods.items()
@@ -1496,6 +1509,14 @@ def _values(
             if concepts is _INSTANT and concept in _CASH and fact.get("unitRef") in usd:
                 cash.append((fact, _CASH[concept]))
         elif (
+            concepts is _DURATION
+            and "amortiz" in concept.lower()
+            and namespace.startswith(("https://", "http://"))
+            and _row_words(fact)
+            == "amortization of intangible assets and product certification costs"
+        ):
+            field = "combined_amortization"
+        elif (
             concepts is _INSTANT
             and concept == "EntityCommonStockSharesOutstanding"
             and re.fullmatch(r"http://xbrl[.]sec[.]gov/dei/[0-9]{4}", namespace)
@@ -1561,6 +1582,12 @@ def _values(
             table = next(fact.iterancestors("{*}table"), None)
             if table is not None:
                 equity_tables.add(table)
+        if field in ("operating_cash_flow", "depreciation", "combined_amortization"):
+            table = next(fact.iterancestors("{*}table"), None)
+            if table is not None and (
+                field != "depreciation" or _row_words(fact) == "depreciation"
+            ):
+                da_tables.setdefault(table, set()).add(field)
         if field == "investing_cash_flow":
             investing.append(fact)
         if field in ("total_assets", "total_liabilities", "finance_leases"):
@@ -1657,6 +1684,11 @@ def _values(
         precision[field] = places, concept
         values[field] = value
 
+    amortization = values.pop("combined_amortization", None)
+    if amortization is not None and any(len(rows) == 3 for rows in da_tables.values()):
+        combined = values["depreciation"] + amortization
+        if values.setdefault("cash_flow_da", combined) != combined:
+            raise ValueError("Conflicting cash_flow_da facts")
     face = {
         table
         for table, rows in income_rows.items()

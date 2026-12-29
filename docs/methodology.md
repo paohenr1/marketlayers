@@ -294,6 +294,12 @@ The reader uses the table's operating cash flow or operating income row to
 identify the statement. A tag that can include depletion or accretion needs a D&A caption
 that excludes both.
 
+When the cash flow statement shows depreciation and a combined amortization
+row for intangible assets and product certification costs, add those two
+rows once. The narrower income statement charge omits the product costs.
+A segment table can supply consolidated D&A when its heading identifies
+the measure and its total has a company-wide context.
+
 Add finance lease depreciation to the component sum only when the note lists
 it separately from depreciation and intangible amortization. All five rows,
 including depletion and accretion, must reconcile to the same total. Allow

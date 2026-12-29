@@ -402,3 +402,46 @@ def test_continuing_income_excludes_discontinued_loss_from_ebit_and_tax_rate():
     )
     assert returns(capital)["return_on_invested_capital"] == Decimal("0.88")
     assert calculate_metrics({**f.facts, "pretax_income": 101})["ebit"] == 106
+
+
+def test_cash_flow_amortization_includes_product_costs_once():
+    doc = COVER.replace(
+        b"</html>",
+        b"""
+    <ix:nonFraction name="g:AmortizationOfIntangibleAssets" contextRef="year" unitRef="money">20</ix:nonFraction>
+    <table xmlns:a="https://example.com/accounts">
+    <tr><td>Depreciation</td><td><ix:nonFraction name="g:Depreciation" contextRef="year" unitRef="money">30</ix:nonFraction></td></tr>
+    <tr><td>Amortization of intangible assets and product certification costs</td><td><ix:nonFraction name="a:ProductCostAmortization" contextRef="year" unitRef="money">24</ix:nonFraction></td></tr>
+    <tr><td>Operating cash flow</td><td><ix:nonFraction name="g:NetCashProvidedByUsedInOperatingActivities" contextRef="year" unitRef="money">64</ix:nonFraction></td></tr>
+    </table></html>""",
+    )
+    assert calculate_metrics(read_filing(doc))["depreciation_and_amortization"] == 54
+    for change in (
+        doc.replace(b"product certification", b"debt issuance"),
+        doc.replace(b"OperatingActivities", b"OtherActivities"),
+        doc.replace(b'unitRef="money">24', b'unitRef="wrong">24'),
+    ):
+        assert (
+            calculate_metrics(read_filing(change))["depreciation_and_amortization"]
+            == 50
+        )
+
+
+def test_segment_da_total_needs_explicit_scope():
+    doc = COVER.replace(
+        b"</html>",
+        b"""
+    <p>Depreciation and amortization expense by segment for the year:</p>
+    <ix:nonNumeric name="g:SegmentDisclosureTextBlock" contextRef="year">
+    <table><tr><td>Total</td><td><ix:nonFraction name="g:DepreciationDepletionAndAmortization" contextRef="year" unitRef="money">45</ix:nonFraction></td></tr></table>
+    </ix:nonNumeric></html>""",
+    )
+    assert calculate_metrics(read_filing(doc))["depreciation_and_amortization"] == 45
+    for change in (
+        doc.replace(b"expense by", b"and depletion by"),
+        doc.replace(b"Total", b"Corporate"),
+        doc.replace(b"expense by", b"expense and impairment by"),
+    ):
+        assert "depreciation_and_amortization" not in calculate_metrics(
+            read_filing(change)
+        )
