@@ -1,15 +1,8 @@
 from datetime import date
 from functools import cached_property
 
-from .history import History, _capital, compound_growth, returns
-from .metrics import (
-    free_cash_flow,
-    margin,
-    operating_income,
-    parent_equity,
-    parent_income,
-    revenue,
-)
+from .history import History, _calculate_returns, compound_growth, returns
+from .metrics import free_cash_flow, margin, revenue
 from .models import is_annual
 from .reader import read_report
 from .sec import Filings
@@ -24,21 +17,19 @@ def _ordered(reports):
     return tuple(by_date[end] for end in sorted(by_date))
 
 
+def _snapshot(periods):
+    return tuple(p._replace(facts=p.facts.copy()) for p in periods)
+
+
 class Company:
     def __init__(self, source, *, years=1, cache_dir=None):
         if type(years) is not int or years < 1:
             raise ValueError("years must be a positive integer")
         self._years = years
-        self._return_report_count = 0
         self._merged = None
         self._sec = None
         if isinstance(source, str):
             self._sec = Filings(source, cache_dir)
-            self._opening_checks = {
-                "return_on_assets",
-                "return_on_equity",
-                "return_on_invested_capital",
-            }
         else:
             if isinstance(source, bytes):
                 source = [source]
@@ -66,9 +57,9 @@ class Company:
         return tuple(r for r in self._local if is_annual(r.filing))
 
     @cached_property
-    def _annual(self):
+    def _annual_history(self):
         if not self._sec:
-            return self._history.annual
+            return self._history
         reports = self._annuals(self._years)
         if self._merged is None:
             self._merged = History(reports)
@@ -77,17 +68,17 @@ class Company:
             and (r.splits or any(map(is_annual, (r.filing, *r.comparatives))))
             for r in self._merged.reports
         ):
-            return History(reports).annual
-        return self._merged.annual
+            return History(reports)
+        return self._merged
 
     def annual(self):
-        return self._annual
+        return _snapshot(self._annual_history.annual)
 
     def quarterly(self):
-        return self._history.quarterly
+        return _snapshot(self._history.quarterly)
 
     def trailing(self):
-        return self._history.trailing
+        return _snapshot(self._history.trailing)
 
     @cached_property
     def _latest(self):
@@ -130,55 +121,37 @@ class Company:
         if start is not None:
             return compound_growth(amount, start, years)
 
+    @cached_property
+    def _returns(self):
+        report = self._latest
+        prior = (
+            report.comparatives
+            if self._sec or len(self._local) == 1
+            else self._history.periods.values()
+        )
+        return _calculate_returns(
+            report.filing, report.opening, filter(is_annual, prior)
+        )
+
+    @cached_property
+    def _prior_returns(self):
+        report = self._latest
+        history = (
+            self._annual_history if self._years == 2 else History(self._annuals(2))
+        )
+        return returns(
+            report.filing,
+            report.opening,
+            history=filter(is_annual, history.periods.values()),
+        )
+
     def _return(self, metric):
-        if not (report := self._latest):
+        if not self._latest:
             return None
-        if self._sec and metric in self._opening_checks:
-            facts = report.filing.facts
-            opening = report.opening.facts if report.opening else {}
-            if metric == "return_on_invested_capital":
-                missing = (
-                    operating_income(facts) is not None
-                    and _capital(opening) is None
-                    and _capital(facts) is not None
-                )
-            elif {"consolidated_net_income", "parent_net_income"}.isdisjoint(facts):
-                return None
-            elif metric == "return_on_assets":
-                missing = "total_assets" in facts and "total_assets" not in opening
-            else:
-                parent = (
-                    parent_income(facts) is not None
-                    and parent_equity(facts) is not None
-                )
-                group = "consolidated_equity" in facts and (
-                    "consolidated_net_income" in facts
-                    or "noncontrolling_income" in facts
-                )
-                missing = (parent or group) and not (
-                    (parent and parent_equity(opening) is not None)
-                    or (group and "consolidated_equity" in opening)
-                )
-            if missing:
-                self._annuals(2)
-                self._opening_checks.clear()
-            else:
-                self._opening_checks.discard(metric)
-        reports = self._sec.loaded.values() if self._sec else self._local
-        count = len(reports)
-        if self._return_report_count != count:
-            if count == 1:
-                prior = report.comparatives
-            elif self._merged and len(self._merged.reports) == count:
-                prior = self._merged.periods.values()
-            else:
-                history = History(_ordered(reports)) if self._sec else self._history
-                prior = history.periods.values()
-            self._returns = returns(
-                report.filing, report.opening, history=filter(is_annual, prior)
-            )
-            self._return_report_count = count
-        return self._returns.get(metric)
+        values, missing = self._returns
+        if self._sec and metric in missing:
+            values = self._prior_returns
+        return values.get(metric)
 
     def roa(self):
         return self._return("return_on_assets")

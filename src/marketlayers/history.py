@@ -59,6 +59,17 @@ _FLOWS = (
     "property_deposits",
 }
 _QUARTER_FLOWS = _FLOWS | _EPS
+_CONTINUING_OPERATIONS = {
+    "revenue",
+    "cost_of_revenue",
+    "gross_profit",
+    "operating_income",
+    "operating_expenses",
+    "costs_and_expenses",
+    "pretax_income",
+    "pretax_before_affiliates",
+    "income_tax",
+}
 _GROWTH = _EPS | {
     "revenue",
     "gross_profit",
@@ -206,6 +217,10 @@ def _capital(facts):
 
 
 def returns(current, opening=None, *, history=()):
+    return _calculate_returns(current, opening, history)[0]
+
+
+def _calculate_returns(current, opening, history):
     facts = current.facts
     if opening and (opening.cik != current.cik or _next(opening.end) != current.start):
         raise ValueError("Expected the preceding balance sheet")
@@ -218,31 +233,39 @@ def returns(current, opening=None, *, history=()):
     group = facts.get("consolidated_net_income")
     if group is None and parent is not None and "noncontrolling_income" in facts:
         group = parent + facts["noncontrolling_income"]
-    result = {}
+    result, missing = {}, set()
     income = parent if group is None else group
-    if income is not None and "total_assets" in facts and "total_assets" in before:
-        assets = (facts["total_assets"] + before["total_assets"]) / 2
-        if assets:
+    if income is not None and "total_assets" in facts:
+        if "total_assets" not in before:
+            missing.add("return_on_assets")
+        elif assets := (facts["total_assets"] + before["total_assets"]) / 2:
             result["return_on_assets"] = income / assets
     for earnings, first, last in (
         (parent, parent_equity(before), parent_equity(facts)),
         (group, before.get("consolidated_equity"), facts.get("consolidated_equity")),
     ):
-        if None not in (earnings, first, last):
-            if first + last > 0:
-                result["return_on_equity"] = earnings / ((first + last) / 2)
-            break
+        if earnings is None or last is None:
+            continue
+        if first is None:
+            missing.add("return_on_equity")
+            continue
+        missing.discard("return_on_equity")
+        if first + last > 0:
+            result["return_on_equity"] = earnings / ((first + last) / 2)
+        break
     operating = operating_income(facts)
     if operating is None or (capital := _capital(facts)) is None:
-        return result
+        return result, missing
     initial = _capital(before)
-    if initial is not None:
+    if initial is None:
+        missing.add("return_on_invested_capital")
+    else:
         capital = (initial + capital) / 2
         funds = cash(before), cash(facts)
         if None not in funds:
             capital -= sum(funds) / 2
     if capital <= 0:
-        return result
+        return result, missing
     rate = _effective(facts)
     if rate is None:
         rate = facts.get("statutory_tax_rate")
@@ -251,7 +274,9 @@ def returns(current, opening=None, *, history=()):
         rate = median(rates) if rates else facts.get("national_tax_rate")
     if rate is not None and 0 <= rate <= 1:
         result["return_on_invested_capital"] = operating * (1 - rate) / capital
-    return result
+    else:
+        missing.add("return_on_invested_capital")
+    return result, missing
 
 
 class History:
@@ -287,6 +312,22 @@ class History:
                 previous = periods.setdefault(dates, Period(*p[:3], {}))
                 facts = previous.facts
                 seen = self.confirmed.setdefault(dates, {})
+                group = p.facts.get("consolidated_net_income")
+                if (
+                    p.end < filing.start
+                    and group is not None
+                    and p.facts.get("continuing_income", group) != group
+                ):
+                    end = date.fromisoformat(filing.start) - timedelta(days=1)
+                    year = periods.get((p.start, end.isoformat()))
+                    if (
+                        year
+                        and p.end < year.end
+                        and "continuing_income" not in year.facts
+                    ):
+                        added = p.facts.keys() - facts.keys()
+                        for key in added & _CONTINUING_OPERATIONS:
+                            self.revised.setdefault(dates, {})[key] = filing[1:3]
                 for key, value in p.facts.items():
                     if key == "stock_split_ratio" and report.splits:
                         continue
