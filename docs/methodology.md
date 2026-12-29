@@ -386,7 +386,15 @@ in date order. A reported quarter can still contribute sales or EPS without
 the preceding cash flow statement. A fourth quarter needs the corresponding
 nine-month statement. For trailing totals the reader uses a prior annual
 filing or an annual comparative column and the matching year-to-date periods.
-It does not infer a missing period by dividing an annual total by four.
+The interim filing's opening assets and discontinued operations help match the
+annual presentation. If a comparative amount changed beyond rounding, the
+calculation needs a compatible annual comparison for that amount. The reader
+omits a trailing window when neither annual presentation matches. If both
+match and the earlier interim filing is missing, only annual amounts that
+agree across both presentations are used.
+
+A later annual filing can therefore fill a gap in an earlier trailing series.
+For a point-in-time calculation, supply only filings available on that date.
 
 ### 3. Standalone quarters
 
