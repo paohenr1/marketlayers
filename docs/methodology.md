@@ -3,7 +3,6 @@
 ## Which inputs does each metric use?
 
 See [reported fields](#available-fields) and [calculated metrics](#calculated-metrics) for current support.
-The table includes preferred inputs for planned calculations.
 The sections below explain when to use an alternative or an estimate.
 
 | Result | Inputs |
@@ -119,6 +118,11 @@ omit only the affected results.
 | `depreciation_and_amortization` | Combined D&A or the sum of its components |
 | `ebitda` | EBIT plus D&A, with an operating income fallback |
 | `ebitda_margin` | EBITDA divided by revenue |
+| `dividend_payout_ratio` | Common dividends divided by positive earnings available to common shareholders |
+| `tangible_book_value` | Common equity less goodwill and other intangible assets |
+| `tangible_book_value_per_share` | Tangible book value divided by closing common shares |
+| `market_cap` | Closing price times closing common shares |
+| `enterprise_value` | Market capitalization plus net debt, preferred equity and noncontrolling equity |
 
 Use `calculate_metrics(filing.facts, capex=amount)` to supply a same-period
 CapEx amount in the same units. Otherwise the calculation prefers cash
@@ -145,6 +149,13 @@ available. An ordinary dictionary copy drops these labels.
 | `net_debt` | Total debt less cash and cash equivalents |
 | `debt_to_equity` | Total debt divided by equity attributable to the parent |
 | `debt_to_assets` | Total debt divided by total assets |
+| `debt_to_ebitda` | Closing total debt divided by positive full-year EBITDA |
+
+Pass the dated filing to `calculate_metrics(annual)` or use
+`calculate_metrics(trailing_year(prior, annual, current))`. A bare facts
+dictionary supplies no dates, so the reader cannot confirm the 364 to 371 days
+required for this multiple. An estimated debt or EBITDA input makes the
+multiple an estimate.
 
 Prefer a direct cash and equivalents amount. A broader cash tag can supply
 it when the balance sheet labels the row as cash and equivalents alone and
@@ -343,6 +354,24 @@ Use the first available capital measure in this order.
 
 A loss can produce a negative return. Zero or negative invested capital makes
 the return unavailable.
+
+### Market valuation
+
+Pass the USD closing price for the same company, class and period end to
+`calculate_metrics(filing, closing_price=Decimal("25.50"))`. This overrides
+any closing price in the filing. The library makes no market data requests.
+
+For a single listed class, the reader can use a tagged `closing_price` that
+names that class. If a conversion table reconciles all classes to the
+reported total, `converted_common_shares` sums the common classes on the
+listed basis. This produces an estimated market cap. Preferred shares stay
+outside that count. Without a conversion table, use matching period-end
+common shares. Never substitute weighted-average shares.
+
+Enterprise value requires net debt. It is an estimate because it uses
+carrying amounts for preferred and noncontrolling equity and assumes zero
+for missing claims. Missing cash prevents this calculation but leaves
+market capitalization available.
 
 ### Tangible book value
 

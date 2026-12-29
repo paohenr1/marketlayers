@@ -275,6 +275,22 @@ def _parse(document, annual_report=None):
                         period.findtext(_X + "endDate"),
                         label,
                     )
+                elif (
+                    _GAAP.fullmatch(ns)
+                    and axis == "StatementClassOfStockAxis"
+                    and domain
+                    and len(period) == 1
+                    and re.fullmatch(
+                        r"(CommonClass[A-Z0-9]+|Series[A-Z0-9]+PreferredStock)Member",
+                        label,
+                    )
+                ):
+                    classes[ctx.attrib["id"]] = (
+                        issuer.text,
+                        None,
+                        period.findtext(_X + "instant"),
+                        label,
+                    )
                 if (
                     _GAAP.fullmatch(ns)
                     and domain
@@ -329,6 +345,15 @@ def _parse(document, annual_report=None):
                 period.findtext(_X + "endDate"),
             )
     return root, contexts, locations, classes
+
+
+class Period(NamedTuple):
+    cik: str
+    start: str
+    end: str
+    facts: dict[str, Decimal]
+    calculated: frozenset[str]
+    estimates: dict[str, str]
 
 
 class Filing(NamedTuple):
@@ -868,6 +893,48 @@ def _unit(unit):
     return None
 
 
+def _converted_common_shares(total, classes, listed, cik, end, units):
+    table = next(total.iterancestors("{*}table"), None)
+    if table is None or units.get(total.get("unitRef")) != "shares":
+        return None
+    name = listed.removeprefix("CommonClass").removesuffix("Member")
+    text = " ".join(" ".join(table.itertext()).split()).lower()
+    if f"as-converted class {name.lower()} common stock" not in text:
+        return None
+    parts = {}
+    for fact in table.iter(_IX + "nonFraction"):
+        scope = classes.get(fact.get("contextRef"))
+        if (
+            not scope
+            or scope[:3] != (cik, None, end)
+            or fact.get("name") != total.get("name")
+        ):
+            continue
+        if units.get(fact.get("unitRef")) != "shares" or scope[3] in parts:
+            return None
+        row = next(fact.iterancestors("{*}tr"), None)
+        if row is None:
+            return None
+        label = " ".join(" ".join(row.itertext()).lower().split()).replace("-", "")
+        member = scope[3].removesuffix("Member")
+        if member.startswith("CommonClass"):
+            expected = f"class {member.removeprefix('CommonClass')} common stock"
+        else:
+            expected = f"series {member.removeprefix('Series').removesuffix('PreferredStock')} preferred stock"
+        if not label.startswith(expected.lower()):
+            return None
+        parts[scope[3]] = _amount(fact, "converted_shares")
+    if (
+        listed not in parts
+        or min(parts.values()) < 0
+        or sum(parts.values()) != _amount(total, "converted_shares")
+    ):
+        return None
+    return sum(
+        count for label, count in parts.items() if label.startswith("CommonClass")
+    )
+
+
 def _quarterly_declarations(declarations, periods, units, cik, start, end):
     quarters = set()
     for fact in declarations:
@@ -981,6 +1048,7 @@ def _values(
                     component_refs[key] = _EQUITY_COMPONENTS[label]
                 else:
                     contexts[key] = {"FinanceLeaseLiability": label}
+    listed = None
     if classes and duration is _DURATION:
         listed = _listed_class(root, periods, classes, cik, cover_end or end)
         contexts.update(
@@ -1034,6 +1102,14 @@ def _values(
                     re.IGNORECASE,
                 ):
                     field = "preferred_dividends"
+            if concepts is _INSTANT and concept == "SharePrice" and listed:
+                share_class = listed.removeprefix("CommonClass").removesuffix("Member")
+                if re.search(
+                    rf"\bclass {share_class} common stock closing (?:stock )?price\b",
+                    " ".join((fact.tail or "").split()),
+                    re.IGNORECASE,
+                ):
+                    field = "closing_price"
             if concepts is _INSTANT and concept in _CASH and fact.get("unitRef") in usd:
                 cash.append((fact, _CASH[concept]))
         elif (
@@ -1057,6 +1133,14 @@ def _values(
                 continue
             field = "common_dividends_paid"
         elif concepts is _INSTANT and namespace.startswith(("https://", "http://")):
+            if listed and concept == "SharesOutstandingAsConvertedBasis":
+                count = _converted_common_shares(fact, classes, listed, cik, end, units)
+                if (
+                    count
+                    and values.setdefault("converted_common_shares", count) != count
+                ):
+                    raise ValueError("Conflicting converted common shares")
+                continue
             field = _COMBINED.get(concept)
             if concept.startswith("LongTermDebtExcludingCurrentMaturities"):
                 row = next(fact.iterancestors("{*}tr"), None)
@@ -1077,7 +1161,7 @@ def _values(
         expected = (
             field.split("_")[-1] if field.endswith(("_shares", "_eps")) else "usd"
         )
-        if field.endswith("_per_share"):
+        if field == "closing_price" or field.endswith("_per_share"):
             expected = "eps"
         if field == "statutory_tax_rate":
             expected = "pure"

@@ -137,3 +137,33 @@ def add_equity_metrics(facts, result):
             result.estimates["tangible_book_value_per_share"] = result.estimates[
                 "tangible_book_value"
             ]
+
+
+def add_valuation(facts, result, closing_price):
+    if closing_price is None:
+        closing_price = facts.get("closing_price")
+    if closing_price is None:
+        return
+    price = Decimal(str(closing_price))
+    if not price.is_finite() or price <= 0:
+        raise ValueError("Closing price must be finite and positive")
+    shares = facts.get(
+        "converted_common_shares",
+        facts.get("common_shares", result.get("common_shares")),
+    )
+    if not shares or shares <= 0:
+        return
+    result["market_cap"] = price * shares
+    if "converted_common_shares" in facts:
+        result.estimates["market_cap"] = "common classes converted to listed shares"
+    if "net_debt" in result:
+        claims = facts.get("preferred_equity", 0) + facts.get(
+            "noncontrolling_equity", 0
+        )
+        result["enterprise_value"] = result["market_cap"] + result["net_debt"] + claims
+        reasons = [
+            "ownership claims at book value, missing claims assumed zero",
+            result.estimates.get("net_debt"),
+            result.estimates.get("market_cap"),
+        ]
+        result.estimates["enterprise_value"] = ", ".join(filter(None, reasons))

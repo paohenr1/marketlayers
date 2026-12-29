@@ -4,8 +4,7 @@ from decimal import Decimal
 from statistics import median
 
 from .earnings import Metrics
-from .facts import Filing
-from .quarters import Period
+from .facts import Filing, Period
 from .ratios import calculate_metrics
 
 

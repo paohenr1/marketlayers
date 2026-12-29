@@ -3,7 +3,7 @@ from decimal import Decimal
 import pytest
 from test_sales import FILING, PERIOD
 
-from marketlayers import calculate_metrics, read_facts
+from marketlayers import Filing, calculate_metrics, read_facts, trailing_year
 
 
 def balance(**amounts):
@@ -380,3 +380,21 @@ def test_separate_noncurrent_row_needs_a_matching_debt_schedule():
         ]
         == 62
     )
+
+
+def test_debt_multiple_requires_positive_full_year_earnings():
+    facts = {
+        "debt_noncurrent": 80,
+        "debt_current": 10,
+        "operating_income": 25,
+        "cash_flow_da": 5,
+    }
+    year = Filing("123", "2024-01-01", "2024-12-31", facts)
+    for period in year, trailing_year(year):
+        values = calculate_metrics(period)
+        assert values["debt_to_ebitda"] == 3
+        assert values.estimates["debt_to_ebitda"] == "operating income basis"
+    assert "debt_to_ebitda" not in calculate_metrics(facts)
+    assert "debt_to_ebitda" not in calculate_metrics(year._replace(start="2024-10-01"))
+    facts["operating_income"] = -5
+    assert "debt_to_ebitda" not in calculate_metrics(year)

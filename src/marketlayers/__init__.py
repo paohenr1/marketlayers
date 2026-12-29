@@ -1,13 +1,14 @@
 from .earnings import Metrics
 from .facts import (
     Filing,
+    Period,
     read_comparatives,
     read_facts,
     read_filing,
     read_sales,
     read_with_opening,
 )
-from .quarters import Period, compound_growth, growth, standalone_quarter, trailing_year
+from .quarters import compound_growth, growth, standalone_quarter, trailing_year
 from .ratios import calculate_metrics, gross_margin
 from .returns import returns
 

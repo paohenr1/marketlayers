@@ -1,9 +1,11 @@
 from collections.abc import Mapping
+from datetime import date
 from decimal import Decimal
 
 from .debt import debt_metrics
 from .earnings import Metrics, earnings_metrics
-from .equity import add_equity_metrics
+from .equity import add_equity_metrics, add_valuation
+from .facts import Filing, Period
 
 
 def gross_margin(revenue: int | Decimal, cost_of_revenue: int | Decimal) -> Decimal:
@@ -15,9 +17,19 @@ def gross_margin(revenue: int | Decimal, cost_of_revenue: int | Decimal) -> Deci
 
 
 def calculate_metrics(
-    facts: Mapping[str, int | Decimal], *, capex: int | Decimal | None = None
+    facts: Mapping[str, int | Decimal] | Filing | Period,
+    *,
+    capex: int | Decimal | None = None,
+    closing_price: int | Decimal | None = None,
 ) -> Metrics:
-    """Calculate available metrics for one period. Supply CapEx to override reported purchases."""
+    """Use a dated filing or period for annual leverage. Prices must match closing shares."""
+    annual = False
+    if isinstance(facts, (Filing, Period)):
+        days = (
+            date.fromisoformat(facts.end) - date.fromisoformat(facts.start)
+        ).days + 1
+        annual = 364 <= days <= 371
+        facts = facts.facts
     result = earnings_metrics(facts)
     add_equity_metrics(facts, result)
     cash = facts.get("cash_including_restricted")
@@ -53,6 +65,18 @@ def calculate_metrics(
                 "combined cash less reported restrictions",
             ]
             result.estimates[key] = ", ".join(filter(None, reasons))
+
+    if annual and "total_debt" in result and result.get("ebitda", 0) > 0:
+        result["debt_to_ebitda"] = result["total_debt"] / result["ebitda"]
+        reasons = [
+            result.estimates[k]
+            for k in ("total_debt", "ebitda")
+            if k in result.estimates
+        ]
+        if reasons:
+            result.estimates["debt_to_ebitda"] = ", ".join(reasons)
+
+    add_valuation(facts, result, closing_price)
 
     if capex is None:
         capex = facts.get("productive_asset_purchases", facts.get("ppe_purchases"))

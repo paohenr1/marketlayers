@@ -206,3 +206,70 @@ def test_per_share_declarations_must_cover_the_period_exactly():
         assert "dividend_payout_ratio" not in calculate_metrics(
             read_filing(doc.replace(b"2023-04-01", date)).facts
         )
+
+
+def test_valuation_uses_closing_common_shares_and_net_debt_once():
+    facts = {
+        "issued_shares": 110,
+        "treasury_shares": 10,
+        "basic_shares": 120,
+        "debt_current": 10,
+        "debt_noncurrent": 40,
+        "cash_and_equivalents": 80,
+        "preferred_equity": 20,
+        "noncontrolling_equity": 5,
+    }
+    values = calculate_metrics(facts, closing_price=Decimal("2.55"))
+    assert values["market_cap"] == 255
+    assert values["enterprise_value"] == 250
+    assert "enterprise_value" in values.estimates
+    assert "market_cap" not in calculate_metrics(facts)
+    del facts["cash_and_equivalents"]
+    assert "enterprise_value" not in calculate_metrics(facts, closing_price=3)
+    del facts["issued_shares"]
+    assert "market_cap" not in calculate_metrics(facts, closing_price=3)
+    for invalid in (0, -1, Decimal("NaN")):
+        with pytest.raises(ValueError, match="price"):
+            calculate_metrics(facts, closing_price=invalid)
+
+
+def test_converted_common_value_excludes_preferred_and_requires_matched_total():
+    members = {
+        "CommonClassBMember": ("Class B common stock", 20),
+        "CommonClassCMember": ("Class C common stock", 10),
+        "SeriesAPreferredStockMember": ("Series A preferred stock", 4),
+    }
+    rows = "".join(
+        f"""
+    <x:context id="{member}">
+    <x:entity><x:identifier scheme="http://www.sec.gov/CIK">0000000123</x:identifier>
+    <x:segment><d:explicitMember xmlns:d="http://xbrl.org/2006/xbrldi" dimension="g:StatementClassOfStockAxis">g:{member}</d:explicitMember></x:segment></x:entity>
+    <x:period><x:instant>2023-12-31</x:instant></x:period></x:context>
+    <tr><td>{title}</td><td><ix:nonFraction name="e:SharesOutstandingAsConvertedBasis" contextRef="{member}" unitRef="stock">{value}</ix:nonFraction></td></tr>
+    """
+        for member, (title, value) in members.items()
+    ).encode()
+    doc = COVER.replace(
+        b"</html>",
+        SHARE_UNITS
+        + b"""
+    <ix:nonNumeric xmlns:d="http://xbrl.sec.gov/dei/2023" name="d:Security12bTitle" contextRef="year">Class B Common Stock</ix:nonNumeric>
+    <ix:nonFraction name="g:SharePrice" contextRef="closing" unitRef="per">8</ix:nonFraction> Class B common stock closing price
+    <table xmlns:e="https://example.org/stock">
+    <tr><td>As-converted Class B Common Stock</td></tr>"""
+        + rows
+        + b"""
+    <tr><td>Total</td><td><ix:nonFraction name="e:SharesOutstandingAsConvertedBasis" contextRef="closing" unitRef="stock">34</ix:nonFraction></td></tr>
+    </table></html>""",
+    )
+    values = calculate_metrics(read_filing(doc))
+    assert values["market_cap"] == 240
+    assert "market_cap" in values.estimates
+    for changed in (
+        doc.replace(b">34<", b">35<"),
+        doc.replace(b"Class B common stock closing", b"Class A common stock closing"),
+        doc.replace(b"Series A preferred stock", b"Class A common stock"),
+    ):
+        filing = read_filing(changed)
+        assert "market_cap" not in calculate_metrics(filing)
+        assert filing.facts["total_assets"] == 92000
