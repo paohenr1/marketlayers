@@ -1,5 +1,5 @@
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import NamedTuple
 
@@ -55,6 +55,8 @@ _DURATION = {
     **_PER_SHARE,
     **_SALES,
     **EARNINGS_FIELDS,
+    "EffectiveIncomeTaxRateReconciliationAtFederalStatutoryIncomeTaxRate": "statutory_tax_rate",
+    "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments": "pretax_before_affiliates",
     "GrossProfit": "gross_profit",
     "OperatingIncomeLoss": "operating_income",
     "NetIncomeLoss": "parent_net_income",
@@ -77,6 +79,7 @@ _INSTANT = {
     "Liabilities": "total_liabilities",
     "LiabilitiesCurrent": "current_liabilities",
     "CashAndCashEquivalentsAtCarryingValue": "cash_and_equivalents",
+    "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest": "consolidated_equity",
     "StockholdersEquity": "parent_equity",
 }
 
@@ -303,6 +306,17 @@ def read_filing(
     """Read the cover period or the directly reported quarter ending on the same date."""
     parsed = _parse(document, annual_report)
     return _reported(parsed, _cover(parsed[0], parsed[1], quarter), quarter)
+
+
+def read_with_opening(
+    document: bytes, *, annual_report: bytes | None = None, quarter: bool = False
+) -> tuple[Filing, Filing]:
+    """Read the period and the balance sheet immediately before its first day."""
+    parsed = _parse(document, annual_report)
+    current = _reported(parsed, _cover(parsed[0], parsed[1], quarter), quarter)
+    day = (date.fromisoformat(current.start) - timedelta(days=1)).isoformat()
+    balances = _values(*parsed, current.cik, day, day, {}, _INSTANT)
+    return current, Filing(current.cik, day, day, balances)
 
 
 def _year_apart(later, earlier):
@@ -760,6 +774,8 @@ def _unit(unit):
 
     dollar = ("http://www.xbrl.org/2003/iso4217", "USD")
     share = (_X[1:-1], "shares")
+    if measure(unit) == (_X[1:-1], "pure"):
+        return "pure"
     if measure(unit) == dollar:
         return "usd"
     if measure(unit) == share:
@@ -843,6 +859,8 @@ def _values(
         if not field:
             continue
         expected = field.split("_")[-1] if concept in _PER_SHARE else "usd"
+        if field == "statutory_tax_rate":
+            expected = "pure"
         if units.get(fact.get("unitRef")) != expected:
             continue
         if concepts is _PER_SHARE:

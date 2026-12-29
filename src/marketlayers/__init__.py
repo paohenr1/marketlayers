@@ -1,7 +1,15 @@
 from .earnings import Metrics
-from .facts import Filing, read_comparatives, read_facts, read_filing, read_sales
+from .facts import (
+    Filing,
+    read_comparatives,
+    read_facts,
+    read_filing,
+    read_sales,
+    read_with_opening,
+)
 from .quarters import Period, compound_growth, growth, standalone_quarter, trailing_year
 from .ratios import calculate_metrics, gross_margin
+from .returns import returns
 
 __all__ = [
     "Filing",
@@ -15,6 +23,8 @@ __all__ = [
     "read_facts",
     "read_filing",
     "read_sales",
+    "read_with_opening",
+    "returns",
     "standalone_quarter",
     "trailing_year",
 ]

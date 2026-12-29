@@ -15,7 +15,9 @@ from .facts import (
 )
 from .ratios import calculate_metrics
 
-_ADDITIVE = (set(_DURATION.values()) - set(_PER_SHARE.values()) - {"da"}) | {
+_ADDITIVE = (
+    set(_DURATION.values()) - set(_PER_SHARE.values()) - {"da", "statutory_tax_rate"}
+) | {
     *_PLANT.values(),
     *_PROPERTY.values(),
     "cash_flow_da",
