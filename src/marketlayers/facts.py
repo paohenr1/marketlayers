@@ -295,17 +295,25 @@ def _parse(document, annual_report=None):
                         period.findtext(_X + "instant"),
                         label,
                     )
-                if (
-                    axis == "ComponentOfOtherNonoperatingIncomeExpenseAxis"
-                    and ns.startswith(("https://", "http://"))
-                    and domain
-                    and len(period) == 2
-                    and (label != "InterestIncomeMember" or _GAAP.fullmatch(domain))
+                if len(period) == 2 and (
+                    (
+                        axis == "ProductOrServiceAxis"
+                        and re.fullmatch(r"http://fasb[.]org/srt/[0-9]{4}", ns)
+                        and _GAAP.fullmatch(domain)
+                        and label in ("ProductMember", "ServiceMember")
+                    )
+                    or (
+                        axis == "ComponentOfOtherNonoperatingIncomeExpenseAxis"
+                        and ns.startswith(("https://", "http://"))
+                        and domain
+                        and (label != "InterestIncomeMember" or _GAAP.fullmatch(domain))
+                    )
                 ):
                     other_members[ctx.attrib["id"]] = (
                         issuer.text,
                         period.findtext(_X + "startDate"),
                         period.findtext(_X + "endDate"),
+                        axis,
                         label,
                     )
                 if (
@@ -1385,6 +1393,16 @@ def _values(
     values = {}
     share_rows = {}
     class_items = []
+    sales_members, interest_members = {}, {}
+    for ref, scope in other_members.items():
+        if scope[:3] == (cik, start, end):
+            group = (
+                sales_members
+                if scope[3] == "ProductOrServiceAxis"
+                else interest_members
+            )
+            group[ref] = scope[4]
+    sales_tables = {}
     for fact in root.iter(_IX + "nonFraction"):
         ref = fact.get("contextRef")
         concepts = contexts.get(ref)
@@ -1398,6 +1416,13 @@ def _values(
         ):
             class_items.append((fact, scope[1], scope[3]))
         if not concepts:
+            if ref in sales_members and fact.get("unitRef") in usd:
+                ns, tag = _name(fact, fact.get("name", ""))
+                table = next(fact.iterancestors("{*}table"), None)
+                if tag in _SALES and _GAAP.fullmatch(ns) and table is not None:
+                    sales_tables.setdefault(table, []).append(
+                        (sales_members[ref], tag, fact)
+                    )
             if fact.get("name", "").endswith("CommonStockDividendsPerShareDeclared"):
                 declarations.append(fact)
             if ref in component_refs and units.get(fact.get("unitRef")) == "shares":
@@ -1650,9 +1675,6 @@ def _values(
         and "interest_expense" in values
         and values.keys().isdisjoint({"interest_income", "interest_income_expense_net"})
     ):
-        members = {
-            k: v[3] for k, v in other_members.items() if v[:3] == (cik, start, end)
-        }
         offsets = set()
         for group in other_totals.values():
             if len(group) < 2:
@@ -1664,7 +1686,9 @@ def _values(
                 continue
             for table, item in group:
                 if table not in face and _amount(item, "other_income") in targets:
-                    offsets.add(_note_interest(table, item, contexts, members, usd))
+                    offsets.add(
+                        _note_interest(table, item, contexts, interest_members, usd)
+                    )
         offsets.discard(None)
         if len(offsets) == 1:
             values["interest_income"] = offsets.pop()
@@ -1767,4 +1791,29 @@ def _values(
             raise ValueError("Conflicting revenue facts")
     if "tax_inclusive_revenue" in values:
         values.setdefault("revenue", values.pop("tax_inclusive_revenue"))
+    if "cost_of_revenue" not in values and "revenue" in values:
+        costs = {_split_cost(rows, values["revenue"]) for rows in sales_tables.values()}
+        costs.discard(None)
+        if len(costs) == 1:
+            values["cost_of_revenue"] = costs.pop()
     return values
+
+
+def _split_cost(rows, revenue):
+    if len(rows) != 4 or len({tag for _, tag, _ in rows}) != 2:
+        return None
+    amounts = {}
+    for member, tag, fact in rows:
+        field = _SALES[tag]
+        key = "cost" if field == "cost_of_revenue" else "sales"
+        if (member, key) in amounts or re.search(
+            r"exclu(?:ding|sive)|before depreciation", _row_words(fact)
+        ):
+            return None
+        try:
+            amounts[member, key] = _amount(fact, field)
+        except ValueError:
+            return None
+    if amounts["ProductMember", "sales"] + amounts["ServiceMember", "sales"] == revenue:
+        return amounts["ProductMember", "cost"] + amounts["ServiceMember", "cost"]
+    return None

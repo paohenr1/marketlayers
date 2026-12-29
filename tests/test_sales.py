@@ -339,3 +339,50 @@ def test_reported_quarter_keeps_closing_balance_and_excludes_cumulative_sales():
         read_filing(
             COVER.replace(b"</html>", _short_context() + b"</html>"), quarter=True
         )
+
+
+def test_product_service_cost_requires_both_matching_revenue_components():
+    context = FILING[
+        FILING.index(b"<x:context") : FILING.index(b'<x:context id="closing"')
+    ]
+    doc = FILING.replace(b"g:CostOfGoodsAndServicesSold", b"g:Other")
+    rows = b""
+    for label, sales, cost in [
+        (b"Product", 900500000, 600000000),
+        (b"Service", 300000000, 120300000),
+    ]:
+        segment = (
+            b'<x:segment xmlns:d="http://xbrl.org/2006/xbrldi" xmlns:s="http://fasb.org/srt/2023">'
+            b'<d:explicitMember dimension="s:ProductOrServiceAxis">g:'
+            + label
+            + b"Member</d:explicitMember></x:segment>"
+        )
+        doc = doc.replace(
+            b"</html>",
+            context.replace(b"year", label).replace(
+                b"</x:entity>", segment + b"</x:entity>"
+            )
+            + b"</html>",
+        )
+        for tag, amount in [
+            (b"Revenues", sales),
+            (b"CostOfGoodsAndServicesSold", cost),
+        ]:
+            rows += (
+                b'<tr><td><ix:nonFraction name="g:%s" contextRef="%s" unitRef="money">%d</ix:nonFraction></td></tr>'
+                % (tag, label, amount)
+            )
+    doc = doc.replace(b"</html>", b"<table>" + rows + b"</table></html>")
+    assert read_sales(doc, **PERIOD).cost_of_revenue == 720300000
+    for old, new in [
+        (b">300000000", b">300000001"),
+        (b"<tr><td>", b"<tr><td>Cost exclusive of depreciation "),
+        (b"ProductOrServiceAxis", b"OtherAxis"),
+        (
+            b'contextRef="Service" unitRef="money">120300000',
+            b'contextRef="closing" unitRef="money">120300000',
+        ),
+    ]:
+        bad = doc.replace(old, new)
+        facts = read_facts(bad, **PERIOD)
+        assert facts["revenue"] == 1200500000 and "cost_of_revenue" not in facts

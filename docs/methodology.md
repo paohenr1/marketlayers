@@ -202,7 +202,11 @@ produces a negative ratio, which does not imply low leverage.
 
 ### Gross margin from sales and cost
 
-Divide revenue less cost of revenue by revenue. Enter cost as a positive expense.
+Prefer reported gross profit. Otherwise subtract cost of revenue from sales.
+When a filing splits both sales and costs between products and services,
+the reader adds the two costs if the sales reconcile to total revenue in
+the same period. It skips incomplete splits and costs explicitly excluding
+depreciation. Divide gross profit by revenue. Enter cost as a positive expense.
 Use the same period, currency and units for both amounts. The result is a decimal
 fraction. Zero revenue raises `ValueError`.
 
