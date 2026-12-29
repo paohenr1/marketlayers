@@ -89,7 +89,8 @@ the CIK and exact dates to `read_facts(document, cik=..., start=..., end=...)`.
 Use ten digits for the CIK and `YYYY-MM-DD` for dates.
 
 If an annual report shares its primary filing's contexts and units, pass its
-original bytes as `annual_report` to `read_filing`. Supply both documents from
+original bytes as `annual_report` to `read_filing`, `read_facts` or `read_sales`.
+Supply both documents from
 the same filing. The reader checks that the primary links to the report title
 with a `.htm` extension and that numeric facts reference the primary's resources.
 
