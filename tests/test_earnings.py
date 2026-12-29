@@ -488,3 +488,24 @@ def test_amortization_components_explain_mixed_total():
         assert (
             estimate.estimates["depreciation_and_amortization"] == "depreciation only"
         )
+
+
+def test_mixed_investment_row_prevents_gross_interest_addback():
+    doc = COVER.replace(
+        b"</html>",
+        b"""
+    <table>
+    <tr><td>Operating income</td><td><ix:nonFraction name="g:OperatingIncomeLoss" contextRef="year" unitRef="money">80</ix:nonFraction></td></tr>
+    <tr><td>Interest expense</td><td><ix:nonFraction name="g:InterestExpense" contextRef="year" unitRef="money">5</ix:nonFraction></td></tr>
+    <tr><td>Investment income (expense) and other</td><td><ix:nonFraction name="g:OtherNonoperatingIncomeExpense" contextRef="year" unitRef="money">9</ix:nonFraction></td></tr>
+    <tr><td>Income before tax</td><td><ix:nonFraction name="g:IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest" contextRef="year" unitRef="money">84</ix:nonFraction></td></tr>
+    <tr><td>Depreciation and amortization</td><td><ix:nonFraction name="g:DepreciationAndAmortization" contextRef="year" unitRef="money">10</ix:nonFraction></td></tr>
+    </table></html>""",
+    )
+    result = calculate_metrics(read_filing(doc))
+    assert "ebit" not in result and result["ebitda"] == 90
+    assert result.estimates["ebitda"] == "operating income basis"
+    other = doc.replace(
+        b"Investment income (expense) and other", b"Gain on asset sales"
+    )
+    assert calculate_metrics(read_filing(other))["ebit"] == 89

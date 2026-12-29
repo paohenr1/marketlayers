@@ -312,7 +312,9 @@ and other identified intangible assets when those two amounts and
 depreciation fully explain the total. Otherwise keep the depreciation-only
 estimate when available.
 
-A broader investment income total cannot stand in for interest income.
+A mixed investment income and other items row rules out the gross interest
+expense fallback. It can include interest income without isolating it.
+Use operating EBITDA when available.
 
 ## Calculation choices
 

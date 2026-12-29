@@ -1519,6 +1519,16 @@ def _values(
             field = concepts.get(concept)
             if (
                 concepts is _DURATION
+                and concept == "OtherNonoperatingIncomeExpense"
+                and _row_words(fact)
+                in (
+                    "investment income expense and other",
+                    "investment income and other",
+                )
+            ):
+                field = "investment_income_and_other"
+            if (
+                concepts is _DURATION
                 and concept in _INTEREST_ROWS
                 and fact.get("unitRef") in usd
             ):
