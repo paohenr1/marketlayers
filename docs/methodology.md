@@ -197,7 +197,13 @@ debt calculations can be unavailable.
 
 When only noncurrent debt is available, `metrics.estimates` flags total debt
 and related measures that assume zero current debt. Missing both amounts does not imply
-zero debt. A negative net debt value indicates net cash. Negative equity
+zero debt. A negative net debt value indicates net cash.
+
+Debt to equity uses the same parent equity as tangible book before
+deductions. If the parent subtotal is absent, subtract noncontrolling
+equity from consolidated equity. An unavailable noncontrolling amount
+is assumed zero and the ratio is marked as an estimate. Zero parent
+equity makes the ratio undefined. Negative equity
 produces a negative ratio, which does not imply low leverage.
 
 ### Gross margin from sales and cost

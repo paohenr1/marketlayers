@@ -147,8 +147,6 @@ def _totals(facts, result, total):
     result["total_debt"] = total
     if "cash_and_equivalents" in facts:
         result["net_debt"] = total - facts["cash_and_equivalents"]
-    if facts.get("parent_equity"):
-        result["debt_to_equity"] = total / facts["parent_equity"]
     if facts.get("total_assets"):
         result["debt_to_assets"] = total / facts["total_assets"]
     return result

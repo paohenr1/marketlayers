@@ -34,6 +34,24 @@ def test_combined_total_replaces_components():
     assert result["debt_to_assets"] == Decimal(100) / 92000
 
 
+def test_debt_and_book_use_the_same_parent_equity():
+    facts = balance(
+        DebtCurrent=10,
+        LongTermDebtNoncurrent=50,
+        StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest=40,
+        MinorityInterest=10,
+    )
+    values = calculate_metrics(facts)
+    assert values["debt_to_equity"] == 2 and values["tangible_book_value"] == 30
+    assert "debt_to_equity" not in values.estimates
+    del facts["noncontrolling_equity"]
+    estimate = calculate_metrics(facts)
+    assert estimate["debt_to_equity"] == Decimal("1.5")
+    assert "noncontrolling" in estimate.estimates["debt_to_equity"]
+    assert "debt_to_equity" not in calculate_metrics(dict(facts, parent_equity=0))
+    assert calculate_metrics(dict(facts, parent_equity=20))["debt_to_equity"] == 3
+
+
 def test_lease_included_in_debt_schedule():
     facts = balance(
         ShortTermBankLoansAndNotesPayable=349,
