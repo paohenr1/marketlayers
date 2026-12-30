@@ -34,10 +34,16 @@ def revenue(facts):
     return _add(facts.get("net_interest_income"), facts.get("noninterest_income"))
 
 
+def cost_of_revenue(facts):
+    if "cost_of_revenue" in facts:
+        return facts["cost_of_revenue"]
+    return _add(facts.get("product_cost"), facts.get("service_cost"))
+
+
 def _gross(facts, sales):
     if "gross_profit" in facts:
         return facts["gross_profit"]
-    return _less(sales, facts.get("cost_of_revenue"))
+    return _less(sales, cost_of_revenue(facts))
 
 
 def margin(facts):
@@ -45,6 +51,22 @@ def margin(facts):
         return facts["gross_margin"]
     sales = revenue(facts)
     return _ratio(_gross(facts, sales), sales)
+
+
+OPERATING_BREAKDOWN = {
+    "selling_general_administrative",
+    "research_and_development",
+    "acquired_research",
+    "restructuring_and_impairment",
+    "operating_amortization",
+}
+
+
+def operating_expenses(facts):
+    if "operating_expenses" in facts:
+        return facts["operating_expenses"]
+    if "selling_general_administrative" in facts:
+        return sum(facts[k] for k in OPERATING_BREAKDOWN if k in facts)
 
 
 def operating_income(facts, totals=None):
@@ -55,9 +77,10 @@ def operating_income(facts, totals=None):
         sales = revenue(facts) if totals is None else totals[0]
         if sales is not None:
             return _less(sales, facts["costs_and_expenses"])
-    elif totals is None and gross is None and "operating_expenses" in facts:
+    expenses = operating_expenses(facts)
+    if totals is None and gross is None and expenses is not None:
         gross = _gross(facts, revenue(facts))
-    return _less(gross, facts.get("operating_expenses"))
+    return _less(gross, expenses)
 
 
 def parent_income(facts):
@@ -71,9 +94,11 @@ def parent_income(facts):
 def pretax_income(facts):
     if "pretax_income" in facts:
         return facts["pretax_income"]
+    income = _first(facts, "continuing_income", "consolidated_net_income")
+    if income is not None and "income_tax" in facts:
+        return income + facts["income_tax"]
     return _add(
-        _first(facts, "continuing_income", "consolidated_net_income"),
-        facts.get("income_tax"),
+        facts.get("pretax_before_affiliates"), facts.get("equity_method_income")
     )
 
 
@@ -99,9 +124,13 @@ def _da(facts):
     combined = _first(
         facts, "depreciation_and_amortization", "cash_flow_da", "income_da", "note_da"
     )
-    if combined is not None or "depreciation" not in facts:
+    if combined is not None:
         return combined
-    return facts["depreciation"] + (amortization(facts) or 0)
+    amort = amortization(facts)
+    if "da_excluding_intangible_amortization" in facts and amort is not None:
+        return facts["da_excluding_intangible_amortization"] + amort
+    if "depreciation" in facts:
+        return facts["depreciation"] + (amort or 0)
 
 
 def free_cash_flow(facts):

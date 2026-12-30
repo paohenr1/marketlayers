@@ -34,13 +34,14 @@ price or a share conversion, must come from the caller.
 
 | Group | Input fields |
 | --- | --- |
-| Income | `revenue`, `net_interest_income`, `noninterest_income`, `cost_of_revenue`, `gross_profit`, `operating_income`, `operating_expenses`, `costs_and_expenses`, `parent_net_income` |
+| Income | `revenue`, `net_interest_income`, `noninterest_income`, `cost_of_revenue`, `product_cost`, `service_cost`, `gross_profit`, `operating_income`, `operating_expenses`, `costs_and_expenses`, `parent_net_income` |
+| Operating expense breakdown | `selling_general_administrative`, `research_and_development`, `acquired_research`, `restructuring_and_impairment`, `operating_amortization` |
 | Per share | `basic_eps`, `diluted_eps`, `basic_shares`, `diluted_shares` |
 | Dividends | `common_income`, `common_dividends_paid`, `common_dividends_with_equivalents`, `dividends_paid`, `ordinary_dividends_paid`, `preferred_dividends_paid`, `preferred_income_claim`, `preferred_dividends`, `common_dividends_declared`, `common_cash_dividends_declared`, `dividend_per_share`, `declared_dividend_per_share` |
 | Equity | `common_shares`, `issued_shares`, `treasury_shares`, `preferred_equity`, `noncontrolling_equity`, `goodwill`, `other_intangibles`, `finite_intangibles`, `indefinite_intangibles`, `crypto_assets`, `licenses`, `trademarks`, `residual_intangibles` |
 | Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity`, `consolidated_equity` |
-| Earnings | `pretax_income`, `pretax_before_affiliates`, `statutory_tax_rate`, `national_tax_rate`, `continuing_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `operating_interest_expense`, `interest_income`, `investment_income` |
-| D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `finance_lease_depreciation`, `intangible_amortization`, `software_amortization`, `other_amortization` |
+| Earnings | `pretax_income`, `pretax_before_affiliates`, `equity_method_income`, `statutory_tax_rate`, `national_tax_rate`, `continuing_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `operating_interest_expense`, `interest_income`, `investment_income` |
+| D&A | `cash_flow_da`, `income_da`, `note_da`, `da_excluding_intangible_amortization`, `depreciation`, `finance_lease_depreciation`, `intangible_amortization`, `software_amortization`, `other_amortization` |
 | Borrowings | `debt_current`, `additional_current_debt`, `short_term_borrowings`, `short_term_bank_loans`, `other_short_term_borrowings`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings`, `total_borrowings` |
 | Borrowing components | `secured_debt`, `unsecured_notes`, `drawn_credit` |
 | Debt including leases | `total_debt`, `unclassified_borrowings`, `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
@@ -61,7 +62,9 @@ period and scope for each ratio. A zero denominator makes the ratio undefined.
 ### Sales and margins
 
 Use total revenue or net sales. A component such as product sales represents
-the total only if it covers the entire business.
+the total only if it covers the entire business. When total cost of revenue
+is missing, add product and service costs only if the corresponding sales
+account for total revenue at the precision shown.
 
 For banks, use reported net revenue on the requested accounting basis, even
 when the components appear in a different table. If the only total is on a
@@ -79,15 +82,27 @@ income and noninterest income. Do not add operating interest back to earnings.
 | `ebitda_margin` | EBITDA divided by revenue |
 | `free_cash_flow_margin` | Free cash flow divided by revenue |
 
+When no operating subtotal or total expense is available, use the operating
+expenses listed on the income statement. The reader includes the breakdown
+only if gross profit less those expenses agrees with pretax income after
+removing the statement's nonoperating items at the precision shown. Count
+interest separately only when the statement lists it separately. If you
+supply a dictionary, provide a complete breakdown or the expense total.
+
 ### EBIT and EBITDA
 
 - **`ebit`** adds net financing interest expense to pretax income. If pretax
   income is missing, add income tax expense to continuing income, using
   consolidated net income when no separate continuing amount is available.
+  If neither route is available, a subtotal before tax and equity-method
+  earnings needs the signed affiliate income or loss on the same basis.
+  For a company with a financing business, use the interest on company
+  debt that excludes the financing operation's costs.
 - Use net interest expense directly or subtract interest income from gross
-  expense. If interest income cannot be isolated, use gross expense alone.
-  This can overstate EBIT. A mixed investment income line is not an interest
-  income amount.
+  expense. When filings switch between these presentations, put both periods
+  on a net basis before subtracting. This requires both parts of the split.
+  For a single period, use gross expense alone if interest income cannot be
+  isolated. This can overstate EBIT. Mixed investment income does not qualify.
 - **`depreciation_and_amortization`** uses combined D&A or the sum of
   non-overlapping components. Use the notes to separate amortization from
   unrelated charges when the breakdown reconciles. If amortization remains
@@ -188,6 +203,8 @@ use closing debt plus equity.
 
 Use closing common shares for book value and market capitalization. If the
 closing count is missing, subtract treasury shares from issued shares.
+Use counts stated net of repurchases as they stand. An equity column
+for common stock alone can show gross shares when treasury stock is separate.
 Use a disclosed conversion for share classes with different rights. Classes
 with equal economic participation can share a book value calculation even
 when their prices differ. Weighted-average shares belong to EPS calculations.
@@ -230,7 +247,9 @@ undefined. A payout above 100% is possible.
 ## Company history
 
 Use the latest comparable figures available for each metric, including
-revisions. For an as-of result, use only reports available by that date.
+revisions. If a later note revises assets without accompanying liabilities
+or equity, keep the earlier balance sheet's paired assets and liabilities.
+For an as-of result, use only reports available by that date.
 A change in presentation matters when it changes what the amount includes.
 Keep the more precise figure when a later filing uses coarser units and
 the difference is less than one of those units. For example, keep $32.6
