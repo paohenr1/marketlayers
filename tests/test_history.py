@@ -20,7 +20,12 @@ def filing(start, end, **facts):
 
 def test_quarter_preserves_reported_amounts_and_recomputes_ratios():
     q1 = filing(
-        "2024-01-01", "2024-03-31", revenue=100, operating_income=15, basic_shares=50
+        "2024-01-01",
+        "2024-03-31",
+        revenue=100,
+        operating_income=15,
+        basic_shares=50,
+        interest_income_expense_net=-4,
     )
     half = filing(
         "2024-01-01",
@@ -28,11 +33,14 @@ def test_quarter_preserves_reported_amounts_and_recomputes_ratios():
         revenue=215,
         operating_income=45,
         basic_shares=55,
+        interest_income=2,
+        interest_expense=12,
         total_assets=1000,
     )
-    q2 = filing("2024-04-01", "2024-06-30", revenue=120)
+    q2 = filing("2024-04-01", "2024-06-30", revenue=120, pretax_income=16)
     result = standalone_quarter(half, q1, q2)
     assert result.facts["revenue"] == 120
+    assert calculate_metrics(result)["ebit"] == 22
     assert calculate_metrics(result)["operating_margin"] == D("0.25")
     assert result.facts["total_assets"] == 1000
     assert "operating_income" in result.calculated

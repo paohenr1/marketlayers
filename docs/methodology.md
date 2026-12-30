@@ -40,7 +40,7 @@ price or a share conversion, must come from the caller.
 | Equity | `common_shares`, `issued_shares`, `treasury_shares`, `preferred_equity`, `noncontrolling_equity`, `goodwill`, `other_intangibles`, `finite_intangibles`, `indefinite_intangibles`, `crypto_assets`, `licenses`, `trademarks`, `residual_intangibles` |
 | Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity`, `consolidated_equity` |
 | Earnings | `pretax_income`, `pretax_before_affiliates`, `statutory_tax_rate`, `national_tax_rate`, `continuing_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `operating_interest_expense`, `interest_income`, `investment_income` |
-| D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `finance_lease_depreciation`, `intangible_amortization`, `software_amortization`, `other_amortization` |
+| D&A | `cash_flow_da`, `income_da`, `note_da`, `da_excluding_intangible_amortization`, `depreciation`, `finance_lease_depreciation`, `intangible_amortization`, `software_amortization`, `other_amortization` |
 | Borrowings | `debt_current`, `additional_current_debt`, `short_term_borrowings`, `short_term_bank_loans`, `other_short_term_borrowings`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings`, `total_borrowings` |
 | Borrowing components | `secured_debt`, `unsecured_notes`, `drawn_credit` |
 | Debt including leases | `total_debt`, `unclassified_borrowings`, `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
@@ -85,9 +85,10 @@ income and noninterest income. Do not add operating interest back to earnings.
   income is missing, add income tax expense to continuing income, using
   consolidated net income when no separate continuing amount is available.
 - Use net interest expense directly or subtract interest income from gross
-  expense. If interest income cannot be isolated, use gross expense alone.
-  This can overstate EBIT. A mixed investment income line is not an interest
-  income amount.
+  expense. When filings switch between these presentations, put both periods
+  on a net basis before subtracting. This requires both parts of the split.
+  For a single period, use gross expense alone if interest income cannot be
+  isolated. This can overstate EBIT. Mixed investment income does not qualify.
 - **`depreciation_and_amortization`** uses combined D&A or the sum of
   non-overlapping components. Use the notes to separate amortization from
   unrelated charges when the breakdown reconciles. If amortization remains
@@ -230,7 +231,9 @@ undefined. A payout above 100% is possible.
 ## Company history
 
 Use the latest comparable figures available for each metric, including
-revisions. For an as-of result, use only reports available by that date.
+revisions. If a later note revises assets without accompanying liabilities
+or equity, keep the earlier balance sheet's paired assets and liabilities.
+For an as-of result, use only reports available by that date.
 A change in presentation matters when it changes what the amount includes.
 Keep the more precise figure when a later filing uses coarser units and
 the difference is less than one of those units. For example, keep $32.6

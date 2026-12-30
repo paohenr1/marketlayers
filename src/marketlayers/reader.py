@@ -45,9 +45,9 @@ FLOW_TAGS = {
     "consolidated_net_income": "ProfitLoss",
     "noncontrolling_income": "NetIncomeLossAttributableToNoncontrollingInterest",
     "income_tax": "IncomeTaxExpenseBenefit",
-    "interest_income_expense_net": "InterestIncomeExpenseNet",
-    "interest_expense": "InterestExpenseNonoperating InterestExpense",
-    "interest_income": "InvestmentIncomeInterest InterestIncomeNonoperating",
+    "interest_income_expense_net": "InterestIncomeExpenseNonoperatingNet InterestIncomeExpenseNet",
+    "interest_expense": "InterestExpenseNonoperating InterestExpense InterestAndDebtExpense InterestExpenseDebt",
+    "interest_income": "InvestmentIncomeInterest InterestIncomeNonoperating InvestmentIncomeNonoperating",
     "investment_income": "InvestmentIncomeNet",
     "operating_interest_expense": "InterestExpenseOperating",
     "noninterest_income": "NoninterestIncome",
@@ -70,7 +70,7 @@ FLOW_TAGS = {
     "stock_split_ratio": "StockholdersEquityNoteStockSplitConversionRatio1",
 }
 BALANCE_TAGS = {
-    "common_shares": "CommonStockSharesOutstanding",
+    "common_shares": "CommonStockSharesOutstanding EntityCommonStockSharesOutstanding",
     "issued_shares": "CommonStockSharesIssued",
     "treasury_shares": "TreasuryStockCommonShares TreasuryStockShares",
     "preferred_equity": "PreferredStockValue",
@@ -357,6 +357,18 @@ _ISSUANCE_COSTS = "DeferredFinanceCostsNet"
 _PRINCIPAL_SCHEDULE = "LongTermDebtMaturitiesRepaymentsOfPrincipalInNextTwelveMonths"
 _TAX_EQUIVALENT = "InterestIncomeExpenseNetTaxableEquivalentBasis"
 _STATEMENT_ROWS = {
+    "DepreciationAndAmortizationIncludingDiscontinuedOperations": (
+        "cash_flow_da",
+        "depreciation and amortization",
+    ),
+    "DepreciationAndAmortizationExcludingAmortizationOfIntangibleAssets": (
+        "da_excluding_intangible_amortization",
+        "depreciation and amortization",
+    ),
+    "DepreciationNonproduction": (
+        "da_excluding_intangible_amortization",
+        "depreciation and amortization of premises and equipment",
+    ),
     **dict.fromkeys(
         (
             "Cash",
@@ -617,7 +629,10 @@ def _amounts(doc, contexts, cover, units, dates):
         if not unit or units.get(node.get("unitRef")) != unit:
             continue
         namespace = node.nsmap.get(prefix, "")
-        if not namespace.startswith(_GAAP):
+        if tag == "EntityCommonStockSharesOutstanding":
+            if not namespace.startswith(_DEI) or ctx.end != cover.end:
+                continue
+        elif not namespace.startswith(_GAAP):
             if not namespace or tag not in _EXTENSIONS:
                 continue
             name = None
@@ -712,6 +727,32 @@ def _amounts(doc, contexts, cover, units, dates):
                     costs = None
                 elif name in {"total_debt", "debt_and_leases"}:
                     continue
+            if (
+                tag == "InvestmentIncomeNonoperating"
+                and caption(node) != "interest income"
+            ):
+                continue
+            if name == "interest_income_expense_net":
+                interest = caption(node)
+                if interest == "interest income":
+                    name, rank = "interest_income", 3
+                elif "other" in interest and "debt" not in interest:
+                    continue
+            elif name == "interest_expense":
+                interest = caption(node)
+                if tag in {"InterestAndDebtExpense", "InterestExpenseDebt"} and (
+                    primary
+                    or amounts.keys().isdisjoint({"NetIncomeLoss", "ProfitLoss"})
+                    or interest
+                    not in {
+                        "interest expense",
+                        "interest and debt expense",
+                        "interest expense net of amounts capitalized",
+                    }
+                ):
+                    continue
+                if re.fullmatch(r"interest expense net(?: [a-z])?", interest):
+                    name, rank, value = "interest_income_expense_net", -1, -value
             if tag == "Revenues" and _TAX_EQUIVALENT in amounts:
                 continue
             if tag in _CREDIT_LINES:
@@ -723,6 +764,10 @@ def _amounts(doc, contexts, cover, units, dates):
             label = caption(node) if amounts and (row or name in debt_labels) else ""
             if row and re.fullmatch(row[1], label):
                 name, rank = row[0], 0
+                if name == "da_excluding_intangible_amortization":
+                    if ctx.start and "AmortizationOfIntangibleAssets" in amounts:
+                        yield ctx, name, (0, 0, value)
+                    continue
             else:
                 if name in _DEBT_FIELDS:
                     name = _debt_field(name, label, value, amounts)

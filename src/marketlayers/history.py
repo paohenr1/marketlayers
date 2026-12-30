@@ -58,6 +58,7 @@ _FLOWS = (
     "net_interest_income",
     "common_dividends_with_equivalents",
     "ordinary_dividends_paid",
+    "da_excluding_intangible_amortization",
     "income_da",
     "note_da",
     "property_purchases",
@@ -104,14 +105,25 @@ def _one_issuer(periods):
         raise ValueError("Mixed issuers")
 
 
-def _flows(facts):
-    if (
-        "software_amortization" in facts
-        and "intangible_amortization" not in facts
-        and (amount := amortization(facts)) is not None
-    ):
-        return facts | {"intangible_amortization": amount}
-    return facts
+def _flows(*periods):
+    net = "interest_income_expense_net"
+    use_net = any(net in p.facts for p in periods)
+    for period in periods:
+        facts = period.facts
+        if (
+            "software_amortization" in facts
+            and "intangible_amortization" not in facts
+            and (amount := amortization(facts)) is not None
+        ):
+            facts = facts | {"intangible_amortization": amount}
+        if (
+            use_net
+            and net not in facts
+            and "interest_income" in facts
+            and "interest_expense" in facts
+        ):
+            facts = facts | {net: facts["interest_income"] - facts["interest_expense"]}
+        yield facts
 
 
 def standalone_quarter(current, previous, reported=None):
@@ -130,8 +142,14 @@ def standalone_quarter(current, previous, reported=None):
     if previous:
         if previous[:2] != current[:2] or previous.end < current.start:
             raise ValueError("Expected matching cumulative periods")
-        now, before = _flows(current.facts), _flows(previous.facts)
+        now, before = _flows(current, previous)
         for key in _QUARTER_FLOWS.intersection(now, before).difference(amounts):
+            if (
+                key == "interest_income_expense_net"
+                and reported
+                and {"interest_expense", "interest_income"} <= reported.facts.keys()
+            ):
+                continue
             prior = before[key]
             if key in _EPS and "stock_split_ratio" in current.facts:
                 ratio = current.facts["stock_split_ratio"]
@@ -171,7 +189,7 @@ def trailing_year(*periods):
         )
     if not 364 <= _days(start, current.end) <= 371:
         raise ValueError("Trailing window must span a year")
-    flows = [_flows(p.facts) for p in periods]
+    flows = list(_flows(*periods))
     derived = {
         k: sum(sign * f[k] for sign, f in zip(signs, flows))
         for k in _FLOWS.intersection(*flows)
@@ -326,6 +344,20 @@ class History:
                 for k in (old.keys() & p.facts.keys()) - adjusted:
                     prior, value = Decimal(old[k]), Decimal(p.facts[k])
                     if prior == value and prior.same_quantum(value):
+                        continue
+                    if (
+                        k == "total_assets"
+                        and p.end < filing.start
+                        and "total_liabilities" in old
+                        and p.facts.keys().isdisjoint(
+                            {
+                                "total_liabilities",
+                                "consolidated_equity",
+                                "parent_equity",
+                            }
+                        )
+                    ):
+                        merged[k] = prior
                         continue
                     unit = Decimal(1).scaleb(value.as_tuple().exponent)
                     prior_unit = Decimal(1).scaleb(prior.as_tuple().exponent)

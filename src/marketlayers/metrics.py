@@ -99,9 +99,13 @@ def _da(facts):
     combined = _first(
         facts, "depreciation_and_amortization", "cash_flow_da", "income_da", "note_da"
     )
-    if combined is not None or "depreciation" not in facts:
+    if combined is not None:
         return combined
-    return facts["depreciation"] + (amortization(facts) or 0)
+    amort = amortization(facts)
+    if "da_excluding_intangible_amortization" in facts and amort is not None:
+        return facts["da_excluding_intangible_amortization"] + amort
+    if "depreciation" in facts:
+        return facts["depreciation"] + (amort or 0)
 
 
 def free_cash_flow(facts):
