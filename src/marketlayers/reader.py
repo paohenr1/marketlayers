@@ -142,34 +142,35 @@ def _measure(node):
     return ""
 
 
-def _resources(root, kind):
+def _resources(root):
+    contexts, units = {}, {}
     seen = set()
-    for node in root.iter(_X + kind):
+    for node in root.iter(_X + "context", _X + "unit"):
         key = node.get("id")
-        if not key or key in seen:
+        ref = node.tag, key
+        if not key or ref in seen:
+            kind = "unit" if node.tag == _X + "unit" else "context"
             raise ValueError(f"Missing or duplicate {kind} ID")
-        seen.add(key)
-        yield key, node
+        seen.add(ref)
+        if node.tag == _X + "unit":
+            if len(node) == 1:
+                units[key] = _read_unit(node[0])
+        elif context := _context(node):
+            contexts[key] = context
+    return contexts, units
 
 
-def _units(root):
-    units = {}
-    for key, u in _resources(root, "unit"):
-        if len(u) != 1:
-            continue
-        unit = u[0]
-        if (
-            unit.tag == _X + "divide"
-            and len(unit) == 2
-            and all(len(part) == 1 for part in unit)
-        ):
-            units[key] = "/".join(
-                _measure(unit.find(f"{_X}{part}/{_X}measure"))
-                for part in ("unitNumerator", "unitDenominator")
-            )
-        else:
-            units[key] = _measure(unit)
-    return units
+def _read_unit(unit):
+    if (
+        unit.tag == _X + "divide"
+        and len(unit) == 2
+        and all(len(part) == 1 for part in unit)
+    ):
+        return "/".join(
+            _measure(unit.find(f"{_X}{part}/{_X}measure"))
+            for part in ("unitNumerator", "unitDenominator")
+        )
+    return _measure(unit)
 
 
 _WORDS = {
@@ -231,38 +232,35 @@ class _Context(NamedTuple):
     member: str = ""
 
 
-def _contexts(root):
-    result = {}
-    for key, node in _resources(root, "context"):
-        segment = node.find(f"{_X}entity/{_X}segment")
-        member = ""
-        if segment is not None:
-            if (
-                len(segment) != 1
-                or segment[0].tag != "{http://xbrl.org/2006/xbrldi}explicitMember"
-            ):
-                continue
-            part = segment[0]
-            members = _part(part, part.get("dimension"), _PARTS)
-            member = members and _part(part, part.text, members)
-            if not member:
-                continue
-        cik = node.findtext(f"{_X}entity/{_X}identifier", "").strip()
-        if not re.fullmatch(r"[0-9]{1,10}", cik):
-            continue
-        period = node.find(_X + "period")
-        if period is None or node.find(_X + "scenario") is not None:
-            continue
-        start = period.findtext(_X + "startDate")
-        end = period.findtext(_X + "endDate" if start else _X + "instant")
-        if end:
-            result[key] = _Context(
-                cik.zfill(10),
-                date.fromisoformat(start) if start else None,
-                date.fromisoformat(end),
-                member,
-            )
-    return result
+def _context(node):
+    segment = node.find(f"{_X}entity/{_X}segment")
+    member = ""
+    if segment is not None:
+        if (
+            len(segment) != 1
+            or segment[0].tag != "{http://xbrl.org/2006/xbrldi}explicitMember"
+        ):
+            return None
+        part = segment[0]
+        members = _part(part, part.get("dimension"), _PARTS)
+        member = members and _part(part, part.text, members)
+        if not member:
+            return None
+    cik = node.findtext(f"{_X}entity/{_X}identifier", "").strip()
+    if not re.fullmatch(r"[0-9]{1,10}", cik):
+        return None
+    period = node.find(_X + "period")
+    if period is None or node.find(_X + "scenario") is not None:
+        return None
+    start = period.findtext(_X + "startDate")
+    end = period.findtext(_X + "endDate" if start else _X + "instant")
+    if end:
+        return _Context(
+            cik.zfill(10),
+            date.fromisoformat(start) if start else None,
+            date.fromisoformat(end),
+            member,
+        )
 
 
 def _cover_date(node):
@@ -954,8 +952,7 @@ def _quarter_summary(doc, cover, contexts, periods, candidates):
 def _read(document, annual_report, view="all"):
     parser = etree.XMLParser(resolve_entities=False, collect_ids=False)
     root = etree.fromstring(document, parser)
-    contexts = _contexts(root)
-    units = _units(root)
+    contexts, units = _resources(root)
     documents = [root]
     if annual_report is not None:
         attachment = etree.fromstring(annual_report, parser)
@@ -970,11 +967,11 @@ def _read(document, annual_report, view="all"):
             )
         ):
             raise ValueError("Unmatched annual report")
-        attached_contexts = _contexts(attachment)
+        attached_contexts, attached_units = _resources(attachment)
         for key, ctx in attached_contexts.items():
             if contexts.setdefault(key, ctx) != ctx:
                 raise ValueError("Conflicting annual report context")
-        for key, unit in _units(attachment).items():
+        for key, unit in attached_units.items():
             if units.setdefault(key, unit) != unit:
                 raise ValueError("Conflicting annual report unit")
         documents.append(attachment)

@@ -339,6 +339,8 @@ def _valuation(facts, equity, net_debt, price):
 
 
 def _decimal_facts(facts):
+    if type(facts) is dict and all(type(v) is Decimal for v in facts.values()):
+        return facts
     return {k: Decimal(v) for k, v in facts.items() if v is not None}
 
 
@@ -396,8 +398,6 @@ def calculate_metrics(facts, *, capex=None, closing_price=None):
         else _less(assets, due),
         dividend_payout_ratio=_payout(facts, amounts["parent_net_income"]),
     )
-    if capex is not None:
-        facts.pop("free_cash_flow_margin", None)
     ratios = {
         "gross_margin": (amounts["gross_profit"], sales),
         "operating_margin": (amounts["operating_income"], sales),
@@ -412,6 +412,7 @@ def calculate_metrics(facts, *, capex=None, closing_price=None):
     if annual and ebitda is not None and ebitda > 0:
         ratios["debt_to_ebitda"] = total, ebitda
     for name, inputs in ratios.items():
-        amounts[name] = facts[name] if name in facts else _ratio(*inputs)
+        reported = name in facts and (capex is None or name != "free_cash_flow_margin")
+        amounts[name] = facts[name] if reported else _ratio(*inputs)
     amounts.update(_valuation(facts, equity, amounts["net_debt"], closing_price))
     return {k: v for k, v in amounts.items() if v is not None}

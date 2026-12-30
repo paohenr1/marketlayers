@@ -56,8 +56,8 @@ Lookup errors surface when you first request data.
 Repeat lookups reuse compressed files in `%LOCALAPPDATA%\marketlayers\sec`
 on Windows or `~/.cache/marketlayers/sec` elsewhere. Pass `cache_dir` to
 choose a different parent folder. Lookups refresh the filing list after an
-hour and the ticker list after a day. The next lookup removes cache files
-older than seven days. You can delete the cache at any time.
+hour and the ticker list after a day. When the ticker list refreshes, MarketLayers
+removes cached files older than seven days. You can delete the cache at any time.
 
 ## Read a local filing
 
@@ -87,6 +87,10 @@ Operating cash flow: 2,031,000,000 USD
 Gross margin: 39.42%
 ```
 
+If you also need opening balances, call `read_with_opening(document)` once
+and unpack the result as `filing, opening`. Use `filing.facts` for sales and
+other reported amounts.
+
 Check the dates before comparing quarters. A second-quarter 10-Q can cover
 six months. Missing fields are omitted.
 
@@ -109,8 +113,10 @@ latest = company.annual()[-1]
 print(calculate_metrics(latest).get("free_cash_flow"))
 ```
 
-The example assumes at least one annual filing. Use `company.trailing()`
-for twelve-month periods. Each series runs from oldest to newest.
+The generator reads one filing at a time. Reuse the same `Company` for
+additional queries. The example assumes at least one annual filing.
+Use `company.trailing()` for twelve-month periods. Each series runs from
+oldest to newest.
 
 See the [field reference](docs/methodology.md#available-fields) for input names
 and date selection, and [financial methodology](docs/methodology.md)
