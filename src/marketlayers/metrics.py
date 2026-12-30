@@ -71,9 +71,11 @@ def parent_income(facts):
 def pretax_income(facts):
     if "pretax_income" in facts:
         return facts["pretax_income"]
+    income = _first(facts, "continuing_income", "consolidated_net_income")
+    if income is not None and "income_tax" in facts:
+        return income + facts["income_tax"]
     return _add(
-        _first(facts, "continuing_income", "consolidated_net_income"),
-        facts.get("income_tax"),
+        facts.get("pretax_before_affiliates"), facts.get("equity_method_income")
     )
 
 

@@ -39,7 +39,7 @@ price or a share conversion, must come from the caller.
 | Dividends | `common_income`, `common_dividends_paid`, `common_dividends_with_equivalents`, `dividends_paid`, `ordinary_dividends_paid`, `preferred_dividends_paid`, `preferred_income_claim`, `preferred_dividends`, `common_dividends_declared`, `common_cash_dividends_declared`, `dividend_per_share`, `declared_dividend_per_share` |
 | Equity | `common_shares`, `issued_shares`, `treasury_shares`, `preferred_equity`, `noncontrolling_equity`, `goodwill`, `other_intangibles`, `finite_intangibles`, `indefinite_intangibles`, `crypto_assets`, `licenses`, `trademarks`, `residual_intangibles` |
 | Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity`, `consolidated_equity` |
-| Earnings | `pretax_income`, `pretax_before_affiliates`, `statutory_tax_rate`, `national_tax_rate`, `continuing_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `operating_interest_expense`, `interest_income`, `investment_income` |
+| Earnings | `pretax_income`, `pretax_before_affiliates`, `equity_method_income`, `statutory_tax_rate`, `national_tax_rate`, `continuing_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `operating_interest_expense`, `interest_income`, `investment_income` |
 | D&A | `cash_flow_da`, `income_da`, `note_da`, `da_excluding_intangible_amortization`, `depreciation`, `finance_lease_depreciation`, `intangible_amortization`, `software_amortization`, `other_amortization` |
 | Borrowings | `debt_current`, `additional_current_debt`, `short_term_borrowings`, `short_term_bank_loans`, `other_short_term_borrowings`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings`, `total_borrowings` |
 | Borrowing components | `secured_debt`, `unsecured_notes`, `drawn_credit` |
@@ -84,6 +84,10 @@ income and noninterest income. Do not add operating interest back to earnings.
 - **`ebit`** adds net financing interest expense to pretax income. If pretax
   income is missing, add income tax expense to continuing income, using
   consolidated net income when no separate continuing amount is available.
+  If neither route is available, a subtotal before tax and equity-method
+  earnings needs the signed affiliate income or loss on the same basis.
+  For a company with a financing business, use the interest on company
+  debt that excludes the financing operation's costs.
 - Use net interest expense directly or subtract interest income from gross
   expense. When filings switch between these presentations, put both periods
   on a net basis before subtracting. This requires both parts of the split.

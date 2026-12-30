@@ -34,6 +34,9 @@ def test_operating_interest_and_mixed_investment_income():
     )
     assert bank["revenue"] == 80
     assert bank["ebit"] == 35
+    subtotal = {"pretax_before_affiliates": 23, "interest_expense": 4}
+    assert "ebit" not in calculate_metrics(subtotal)
+    assert calculate_metrics(subtotal | {"equity_method_income": -2})["ebit"] == 25
     facts = {
         "continuing_income": 15,
         "income_tax": 5,

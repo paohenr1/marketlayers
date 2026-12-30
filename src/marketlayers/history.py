@@ -74,6 +74,7 @@ _CONTINUING_OPERATIONS = {
     "costs_and_expenses",
     "pretax_income",
     "pretax_before_affiliates",
+    "equity_method_income",
     "income_tax",
 }
 _GROWTH = _EPS | {
