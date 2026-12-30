@@ -55,9 +55,11 @@ Lookup errors surface when you first request data.
 
 Repeat lookups reuse compressed files in `%LOCALAPPDATA%\marketlayers\sec`
 on Windows or `~/.cache/marketlayers/sec` elsewhere. Pass `cache_dir` to
-choose a different parent folder. Lookups refresh the filing list after an
-hour and the ticker list after a day. When the ticker list refreshes, MarketLayers
-removes cached files older than seven days. You can delete the cache at any time.
+choose a different parent folder. Filing lists expire after an hour and ticker
+lists after a day. Create a new `Company` to refresh expired metadata; existing
+instances reuse the metadata and reports they have loaded. When the ticker
+list refreshes, MarketLayers removes cached files older than seven days.
+You can delete the cache at any time.
 
 ## Read a local filing
 
