@@ -372,6 +372,21 @@ class History:
                                 else filing[1:3]
                             )
                     facts[key] = value
+                changes = self.revised.get(dates)
+                if (
+                    changes
+                    and is_annual(p)
+                    and p.end < filing.start
+                    and "net_interest_income" in p.facts
+                    and changes.get("noninterest_income")
+                    == changes.get("revenue")
+                    == filing[1:3]
+                ):
+                    self.revised.setdefault(filing[1:3], {}).update(
+                        (k, v)
+                        for k, v in changes.items()
+                        if v == filing[1:3] and k in _QUARTER_FLOWS
+                    )
                 if previous.calculated:
                     periods[dates] = previous._replace(
                         calculated=previous.calculated.difference(p.facts)
@@ -483,6 +498,7 @@ class History:
                 result.append(current)
                 continue
             year = years.get(current.start)
+            baseline = None
             if year:
                 prior = next(
                     (
@@ -493,9 +509,11 @@ class History:
                     None,
                 )
                 if prior:
-                    prior = self._compatible(prior, year, current)
-                    result.append(trailing_year(prior, year, current))
-                    continue
+                    compatible = self._compatible(prior, year, current)
+                    baseline = trailing_year(compatible, year, current)
+                    result.append(baseline)
+                    if prior.facts.keys() == compatible.facts.keys():
+                        continue
             if quarter_ends is None:
                 if index < 3:
                     continue
@@ -508,5 +526,12 @@ class History:
                 _next(a.end) == b.start for a, b in pairwise(four)
             ):
                 first = self._compatible(*four)
-                result.append(trailing_year(first, *four[1:]))
+                summed = trailing_year(first, *four[1:])
+                if baseline is None:
+                    result.append(summed)
+                elif baseline.start == summed.start:
+                    result[-1] = baseline._replace(
+                        facts=summed.facts | baseline.facts,
+                        calculated=baseline.calculated | summed.calculated,
+                    )
         return tuple(result)

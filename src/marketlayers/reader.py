@@ -2,6 +2,7 @@ import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from itertools import chain
 from math import prod
 from typing import NamedTuple
 
@@ -679,6 +680,187 @@ def _amounts(doc, contexts, cover, units):
             yield ctx, name, (rank, precision, value)
 
 
+_QUARTER_FIELDS = {
+    "total revenues": "revenue",
+    "total revenues and other income": "revenue",
+    "total revenue, net of interest expense": "revenue",
+    "net interest income": "net_interest_income",
+    "noninterest income": "noninterest_income",
+    "income before income taxes": "pretax_income",
+    "income tax expense": "income_tax",
+    "net income": "parent_net_income",
+    "net income applicable to common shareholders": "common_income",
+    "earnings": "basic_eps",
+    "diluted earnings": "diluted_eps",
+}
+
+
+_HIDDEN = re.compile(
+    r"display:none|visibility:hidden|opacity:0(?:\.0+)?(?:;|$|!)|font-size:0\b"
+)
+
+
+def _quarter_rows(table):
+    rows = []
+    for node in chain(table.iterancestors(), table.iter()):
+        style = "".join(node.get("style", "").lower().split())
+        if node.tag == _IX + "nonFraction" or (
+            (node.get("hidden") is not None or _HIDDEN.search(style))
+            and "".join(node.itertext()).strip()
+        ):
+            return []
+    for tr in table.iter("{*}tr"):
+        cells, start = [], 0
+        for cell in tr:
+            if "display:none" in "".join(cell.get("style", "").lower().split()):
+                continue
+            span = cell.get("colspan", "1")
+            if not re.fullmatch("[1-9][0-9]?", span) or cell.get("rowspan", "1") != "1":
+                return []
+            end = start + int(span)
+            text = " ".join("".join(cell.itertext()).lower().split())
+            if text and text != "$":
+                cells.append((text, range(start, end)))
+            start = end
+        if cells:
+            rows.append(cells)
+    return rows
+
+
+def _quarter_table(table, cover, periods):
+    rows = _quarter_rows(table)
+    if len(rows) < 4:
+        return {}
+    if rows[0][-1][0].endswith("quarterly financial data"):
+        rows.pop(0)
+    years, (units, *cols) = rows[:2]
+    order = [k for k, _ in cols]
+    if not re.fullmatch(
+        r"\(?(?:in )?millions(?: of dollars)?, except per[ -](?:common )?share (?:information|amounts|data)\)?",
+        units[0],
+    ):
+        return {}
+    if order == ["first", "second", "third", "fourth"]:
+        if (
+            len(years) != 1
+            or years[0][0] != "quarter"
+            or rows[2][0][0].split("(")[0] != str(cover.end.year)
+        ):
+            return {}
+    elif (
+        order
+        in (
+            ["fourth", "third", "second", "first"] * len(years),
+            ["4th q", "3rd q", "2nd q", "1st q"] * len(years),
+        )
+        and len(years) <= 2
+    ):
+        for j, (title, span) in enumerate(years):
+            if (
+                title.removesuffix(" quarters") != str(cover.end.year - j)
+                or cols[4 * j][1].start not in span
+                or cols[4 * j + 3][1][-1] not in span
+            ):
+                return {}
+    else:
+        return {}
+    data = {}
+    for i, ((label, _), *cells) in enumerate(rows):
+        if not (key := _QUARTER_FIELDS.get(label)):
+            continue
+        if key in data or len(cells) != len(cols):
+            return {}
+        if key.endswith("_eps") and rows[i - 1][0][0] != (
+            "earnings" if key == "diluted_eps" else "per common share data"
+        ):
+            return {}
+        values = data[key] = []
+        for (text, pos), (_, col) in zip(cells, cols):
+            if pos.start not in col or pos[-1] not in col:
+                return {}
+            text = re.sub(r"^\(([^()]+)\)$", r"-\1", text)
+            pattern = (
+                r"-?\d+\.\d{2}"
+                if key.endswith("_eps")
+                else r"-?(?:\d+|\d{1,3}(?:,\d{3})+)"
+            )
+            if not re.fullmatch(pattern, text):
+                return {}
+            values.append(
+                Decimal(text.replace(",", "")).scaleb(0 if key.endswith("_eps") else 6)
+            )
+        if order[0] == "first":
+            values.reverse()
+        if not key.endswith("_eps"):
+            for j in range(len(years)):
+                y = cover.end.year - j
+                annual = periods.get(
+                    _Context(cover.cik, date(y, 1, 1), date(y, 12, 31)), {}
+                )
+                if sum(values[j * 4 : j * 4 + 4]) != annual.get(key):
+                    return {}
+    if "net_interest_income" in periods.get(cover, {}):
+        for a, b, k in (
+            ("net_interest_income", "noninterest_income", "revenue"),
+            ("income_tax", "parent_net_income", "pretax_income"),
+        ):
+            if (
+                a not in data
+                or b not in data
+                or [x + y for x, y in zip(data[a], data[b])] != data.get(k)
+            ):
+                return {}
+    return data if "revenue" in data else {}
+
+
+def _quarter_summary(doc, cover, contexts, periods, candidates):
+    headings = doc.xpath(
+        "//*[normalize-space(text())='Quarterly Results' or normalize-space(text())='Quarterly Financial Data'"
+        " or normalize-space(text())='Selected Quarterly Financial Data'"
+        " or normalize-space(text())='Selected Quarterly Financial Data (Unaudited)']"
+        "[not(ancestor-or-self::*[local-name()='a'])]"
+    )
+    result = {}
+    for heading in headings:
+        table = next(heading.iterancestors("{*}table"), None)
+        if table is None:
+            matches = heading.xpath(
+                "following::*[local-name()='table' and normalize-space()][1]"
+            )
+            if not matches:
+                continue
+            table = matches[0]
+        data = _quarter_table(table, cover, periods)
+        if not data:
+            continue
+        periods_in_year = {
+            c for c in contexts.values() if c.cik == cover.cik and not c.member
+        }
+        span = cover
+        for pos in range(4):
+            q = _quarter(span, periods_in_year)
+            if not q:
+                break
+            span = span._replace(end=q.start - timedelta(days=1))
+            for j in range(pos, len(data["revenue"]), 4):
+                if j >= 4:
+                    if q.start != date(cover.end.year, 10 - 3 * pos, 1):
+                        break
+                    q = _Context(
+                        q.cik,
+                        q.start.replace(year=q.start.year - 1),
+                        q.end.replace(year=q.end.year - 1),
+                    )
+                values = {k: v[j] for k, v in data.items()}
+                if q in result or any(
+                    periods[q].get(k) != values[k]
+                    for k in candidates.get(q, {}).keys() & values.keys()
+                ):
+                    return {}
+                result[q] = values
+    return result
+
+
 def _read(document, annual_report, quarter=False):
     parser = etree.XMLParser(resolve_entities=False, collect_ids=False)
     root = etree.fromstring(document, parser)
@@ -726,15 +908,23 @@ def _read(document, annual_report, quarter=False):
                 periods[ctx][name].append(candidate)
     if splits:
         periods[cover]["stock_split_ratio"].append((0, 0, prod(splits.values())))
+    resolved = {ctx: _resolve(fields) for ctx, fields in periods.items()}
+    if (
+        cover.start == date(cover.end.year, 1, 1)
+        and cover.end.month == 12
+        and cover.end.day == 31
+    ):
+        for doc, raw in zip(documents, (document, annual_report)):
+            if b"Quarterly Financial Data" in raw or b"Quarterly Results" in raw:
+                for ctx, facts in _quarter_summary(
+                    doc, cover, contexts, resolved, periods
+                ).items():
+                    resolved[ctx] = facts | resolved.get(ctx, {})
     if quarter:
-        cover = _quarter(cover, periods)
+        cover = _quarter(cover, resolved)
         if cover is None:
             raise ValueError("No unambiguous reported quarter")
-    return (
-        cover,
-        {ctx: _resolve(fields) for ctx, fields in periods.items()},
-        tuple(splits.items()),
-    )
+    return cover, resolved, tuple(splits.items())
 
 
 def _filing(ctx, periods):
