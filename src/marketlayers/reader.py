@@ -492,12 +492,52 @@ def _debt_field(name, node, value, table):
     return name
 
 
+def _quarter_dates(doc, contexts, cover):
+    if (cover.end - cover.start).days < 363:
+        return {}
+    for note in doc.iter(_IX + "nonNumeric"):
+        prefix, _, name = note.get("name", "").partition(":")
+        if name != "ScheduleOfQuarterlyFinancialInformationTableTextBlock" or not (
+            note.nsmap.get(prefix, "").startswith(_GAAP)
+            and contexts.get(note.get("contextRef")) == cover
+        ):
+            continue
+        text = " ".join(" ".join(note.itertext()).lower().split())
+        if "first quarter second quarter third quarter fourth quarter" not in text:
+            continue
+        rows = defaultdict(list)
+        for node in note.iter(_IX + "nonFraction"):
+            ctx = contexts.get(node.get("contextRef"))
+            if ctx and ctx.start and ctx.start >= cover.start and ctx.end <= cover.end:
+                rows[node.get("name")].append((node, ctx))
+        dates = {tuple(c for _, c in row) for row in rows.values()}
+        if len(dates) != 1 or len(group := dates.pop()) != 4:
+            continue
+        a, b, c, d = group
+        start = c.end + timedelta(days=1)
+        if (
+            all(
+                q.cik == cover.cik and not q.member and quarter_span(q.start, q.end)
+                for q in group
+            )
+            and a.start == cover.start
+            and d.end == cover.end
+            and a.end + timedelta(days=1) == b.start
+            and b.end + timedelta(days=1) == c.start
+            and d.start > start
+            and quarter_span(start, d.end)
+        ):
+            return {row[-1][0]: d._replace(start=start) for row in rows.values()}
+    return {}
+
+
 def _amounts(doc, contexts, cover, units):
+    dates = _quarter_dates(doc, contexts, cover)
     groups = defaultdict(list)
     lease_rows = defaultdict(set)
     parts = defaultdict(list)
     for node in doc.iter(_IX + "nonFraction"):
-        ctx = contexts.get(node.get("contextRef"))
+        ctx = dates.get(node) or contexts.get(node.get("contextRef"))
         if ctx is None or ctx.cik != cover.cik:
             continue
         prefix, _, tag = node.get("name", "").partition(":")
@@ -606,7 +646,10 @@ def _amounts(doc, contexts, cover, units):
             ):
                 continue
             if name == "revenue":
-                rank = (not _INCOME <= amounts.keys(), rank)
+                note = next(
+                    node.iterancestors(_IX + "nonNumeric", _IX + "continuation"), None
+                )
+                rank = (not _INCOME <= amounts.keys(), note is not None, rank)
             elif name == "cash_flow_da":
                 label = next(_labels(node), "")
                 if re.search(r"depletion|accretion|impairment|exclu|other", label):

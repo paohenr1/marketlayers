@@ -391,10 +391,10 @@ class History:
                     break
             else:
                 previous = None
-            if report.quarter:
-                reported = periods[report.quarter[1:3]]
-            elif previous:
+            if previous:
                 reported = periods.get((_next(previous.end), current.end))
+            elif report.quarter:
+                reported = periods[report.quarter[1:3]]
             else:
                 reported = quarters.get(current.end)
                 if reported is None:
