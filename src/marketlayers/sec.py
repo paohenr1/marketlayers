@@ -17,6 +17,7 @@ from .reader import read_report
 
 _SEC = "https://www.sec.gov"
 _INDEX = "https://data.sec.gov/submissions"
+_TICKERS = f"{_SEC}/files/company_tickers.json"
 _WEEK = 7 * 86400
 _lock = Lock()
 _last = 0.0
@@ -59,6 +60,18 @@ def _cached(root, url, ttl=_WEEK, *, page=None):
         yield data
         data = gzip.compress(data, compresslevel=1)
     root.mkdir(parents=True, exist_ok=True)
+    if url == _TICKERS:
+        expiry = time.time() - _WEEK
+        with suppress(FileNotFoundError), os.scandir(root) as files:
+            for entry in files:
+                if not re.fullmatch(r"[0-9a-f]{32}\.gz", entry.name):
+                    continue
+                with suppress(FileNotFoundError):
+                    if (
+                        entry.is_file(follow_symlinks=False)
+                        and entry.stat().st_mtime < expiry
+                    ):
+                        os.unlink(entry.path)
     with TemporaryDirectory(dir=root) as folder:
         staged = Path(folder) / "download"
         staged.write_bytes(data)
@@ -82,19 +95,7 @@ class Filings:
 
     @cached_property
     def cik(self):
-        root = self.root
-        expiry = time.time() - _WEEK
-        with suppress(FileNotFoundError), os.scandir(root) as files:
-            for entry in files:
-                if not re.fullmatch(r"[0-9a-f]{32}\.gz", entry.name):
-                    continue
-                with suppress(FileNotFoundError):
-                    if (
-                        entry.is_file(follow_symlinks=False)
-                        and entry.stat().st_mtime < expiry
-                    ):
-                        os.unlink(entry.path)
-        with _cached(root, f"{_SEC}/files/company_tickers.json", 86400) as raw:
+        with _cached(self.root, _TICKERS, 86400) as raw:
             matches = {
                 str(entry["cik_str"]).zfill(10)
                 for entry in json.loads(raw).values()
