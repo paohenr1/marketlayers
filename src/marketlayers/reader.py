@@ -17,7 +17,7 @@ _GAAP = ("http://fasb.org/us-gaap/", "https://fasb.org/us-gaap/")
 _DEI = ("http://xbrl.sec.gov/dei/", "https://xbrl.sec.gov/dei/")
 
 FLOW_TAGS = {
-    "revenue": "RevenuesNetOfInterestExpense RegulatedAndUnregulatedOperatingRevenue Revenues SalesRevenueNet RevenueFromContractWithCustomerExcludingAssessedTax RevenueFromContractWithCustomerIncludingAssessedTax",
+    "revenue": "RevenuesNetOfInterestExpense RegulatedAndUnregulatedOperatingRevenue Revenues SalesRevenueNet RevenueFromContractWithCustomerExcludingAssessedTax RevenueFromContractWithCustomerIncludingAssessedTax OperatingLeaseLeaseIncome",
     "cost_of_revenue": "CostOfRevenue CostOfGoodsAndServicesSold CostOfGoodsSold",
     "gross_profit": "GrossProfit",
     "operating_income": "OperatingIncomeLoss",
@@ -124,7 +124,12 @@ def _unit(name):
 
 def _part(node, qname, choices):
     prefix, _, tag = (qname or "").strip().partition(":")
-    if tag in choices and node.nsmap.get(prefix, "").startswith(_GAAP):
+    namespaces = (
+        ("http://fasb.org/srt/", "https://fasb.org/srt/")
+        if tag == "ConsolidationItemsAxis"
+        else _GAAP
+    )
+    if tag in choices and node.nsmap.get(prefix, "").startswith(namespaces):
         return choices[tag]
 
 
@@ -209,6 +214,7 @@ def _number(node):
 
 
 _PARTS = {
+    "ConsolidationItemsAxis": {"OperatingSegmentsMember": "segment_assets"},
     "SubsequentEventTypeAxis": {"SubsequentEventMember": "subsequent"},
     "BalanceSheetLocationAxis": {
         "OtherCurrentLiabilitiesMember": "other_current_leases",
@@ -326,6 +332,13 @@ def _resolve(candidates):
             for r, p, x in values
         ):
             result[name] = value
+    segment = result.pop("segment_assets", None)
+    if (
+        result.pop("liabilities_and_equity", None) == segment
+        and segment is not None
+        and "total_assets" not in candidates
+    ):
+        result["total_assets"] = segment
     if "noninterest_income" in result:
         if "interest_income_expense_net" in result:
             result["net_interest_income"] = result.pop("interest_income_expense_net")
@@ -533,6 +546,19 @@ def _quarter_dates(doc, contexts, cover):
     return {}
 
 
+def _only_rent(node):
+    if next(_labels(node), "") != "rental income":
+        return False
+    row = next(node.iterancestors("{*}tr"))
+
+    def neighbor(before):
+        for other in row.itersiblings(preceding=before):
+            if text := "".join(other.itertext()).strip():
+                return text.lower()
+
+    return neighbor(True) == "revenues" and neighbor(False) == "expenses"
+
+
 def _amounts(doc, contexts, cover, units):
     dates = _quarter_dates(doc, contexts, cover)
     groups = defaultdict(list)
@@ -555,6 +581,15 @@ def _amounts(doc, contexts, cover, units):
             continue
         subsequent = ctx.member == "subsequent" or ctx.end > cover.end
         table = next(node.iterancestors("{*}table"), None)
+        if ctx.member == "segment_assets":
+            if (
+                tag == "Assets"
+                and not ctx.start
+                and not subsequent
+                and next(_labels(node), "") == "total assets"
+            ):
+                yield ctx._replace(member=""), ctx.member, (0, 0, value)
+            continue
         if ctx.member not in {"", "subsequent"}:
             if ctx.member.endswith("_amortization") != bool(ctx.start):
                 continue
@@ -582,6 +617,8 @@ def _amounts(doc, contexts, cover, units):
             continue
         if subsequent:
             continue
+        if tag == "LiabilitiesAndStockholdersEquity" and not ctx.start:
+            yield ctx, "liabilities_and_equity", (0, 0, value)
         if tag == "CommercialPaper" and table is None:
             paragraph = next(node.iterancestors("{*}p", "{*}div"), node)
             text = " ".join("".join(paragraph.itertext()).lower().split())
@@ -651,6 +688,12 @@ def _amounts(doc, contexts, cover, units):
                 note = next(
                     node.iterancestors(_IX + "nonNumeric", _IX + "continuation"), None
                 )
+                if tag == "OperatingLeaseLeaseIncome" and (
+                    note is not None
+                    or not {"CostsAndExpenses", "NetIncomeLoss"} <= amounts.keys()
+                    or not _only_rent(node)
+                ):
+                    continue
                 rank = (not _INCOME <= amounts.keys(), note is not None, rank)
             elif name == "cash_flow_da":
                 label = next(_labels(node), "")
