@@ -41,7 +41,8 @@ price or a share conversion, must come from the caller.
 | Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity`, `consolidated_equity` |
 | Earnings | `pretax_income`, `pretax_before_affiliates`, `statutory_tax_rate`, `national_tax_rate`, `continuing_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `operating_interest_expense`, `interest_income`, `investment_income` |
 | D&A | `cash_flow_da`, `income_da`, `note_da`, `depreciation`, `finance_lease_depreciation`, `intangible_amortization`, `software_amortization`, `other_amortization` |
-| Borrowings | `debt_current`, `short_term_borrowings`, `short_term_bank_loans`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings` |
+| Borrowings | `debt_current`, `short_term_borrowings`, `short_term_bank_loans`, `other_short_term_borrowings`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings`, `total_borrowings` |
+| Borrowing components | `secured_debt`, `unsecured_notes`, `drawn_credit` |
 | Debt including leases | `total_debt`, `unclassified_borrowings`, `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
 | Finance leases | `finance_leases`, `current_finance_leases`, `noncurrent_finance_leases`, `other_current_leases`, `other_noncurrent_leases` |
 | Cash flow | `operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `ppe_purchases`, `productive_asset_purchases` |
@@ -115,8 +116,10 @@ Negative free cash flow is valid.
 Use a matching total before combining components. Count each borrowing,
 current maturity and finance lease once. Exclude operating leases, undrawn
 credit and customer deposits. A borrowing already in a subtotal stays there.
-Use disclosed balances to resolve overlap. Debt cannot exceed liabilities
-for the same issuer, date and scope.
+Use carrying amounts. Principal repayment schedules can omit discounts
+and issuance costs. Combine secured debt, unsecured notes and drawn credit
+only when the balance sheet presents them separately. Debt cannot exceed
+liabilities for the same issuer, date and scope.
 
 | Metric | Calculation |
 | --- | --- |

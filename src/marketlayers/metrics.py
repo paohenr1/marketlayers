@@ -160,41 +160,74 @@ def _short_term(facts, current):
         return facts["debt_current"] - facts["current_maturities"]
     if "short_term_borrowings" in facts:
         return facts["short_term_borrowings"]
-    if "short_term_bank_loans" in facts or "commercial_paper" in facts:
-        return facts.get("short_term_bank_loans", 0) + facts.get("commercial_paper", 0)
+    other = _first(facts, "other_short_term_borrowings", "short_term_bank_loans")
+    if other is not None or "commercial_paper" in facts:
+        return (other or 0) + facts.get("commercial_paper", 0)
 
 
 def debt(facts):
+    liabilities = facts.get("total_liabilities", Decimal("Infinity"))
+    limit = min(liabilities, facts.get("current_liabilities", liabilities))
     current = _first(facts, "current_debt", "combined_current")
     long = _first(
         facts, "long_term_debt", "combined_noncurrent", "noncurrent_debt_with_leases"
     )
     total = _first(facts, "total_debt", "unclassified_borrowings")
-    liabilities = facts.get("total_liabilities", Decimal("Infinity"))
-    limit = min(liabilities, facts.get("current_liabilities", liabilities))
     due = facts.get("debt_current")
     inclusive = facts.get("current_maturities_with_leases")
     if current is None and due == inclusive:
         current = inclusive
+
     if (
         current is None
         or long is None
-        or (total is None and inclusive is not None and "debt_and_leases" in facts)
+        or total is None
+        and inclusive is not None
+        and "debt_and_leases" in facts
     ):
-        short = _short_term(facts, current)
+        current_lease, long_lease, leases = _lease_balances(facts)
         later = facts.get("debt_noncurrent")
+        subtotal = facts.get("total_borrowings")
+        if (
+            subtotal is None
+            and "long_term_borrowings" not in facts
+            and "secured_debt" in facts
+        ):
+            subtotal = _sum(
+                facts["secured_debt"],
+                facts.get("unsecured_notes"),
+                facts.get("drawn_credit"),
+            )
+        if (
+            long is not None
+            and long == later
+            and (
+                "other_noncurrent_leases" in facts
+                or due is not None
+                and subtotal == due + later
+            )
+        ):
+            long = None
+        if total is None and long is None and subtotal is not None:
+            total = subtotal + leases
+            if later is None:
+                later = _less(subtotal, due)
+
+        short = _short_term(
+            facts, current if current is not None else _sum(due, current_lease)
+        )
         maturity = facts.get("current_maturities")
+        term = facts.get("long_term_borrowings")
         if current is None and due is None:
             if inclusive is not None:
                 current = (short or 0) + inclusive
             else:
                 if maturity is None:
-                    maturity = _less(facts.get("long_term_borrowings"), later)
+                    maturity = _less(term, later)
                 if short is not None or maturity is not None:
                     due = (short or 0) + (maturity or 0)
             short = short or 0
 
-        current_lease, long_lease, leases = _lease_balances(facts)
         extra = facts.get("additional_noncurrent_debt", 0)
         separate = current is None and long is None
         if current is None and (due is not None or current_lease):
@@ -207,14 +240,16 @@ def debt(facts):
             total is None
             and 0 <= (current if current is not None else due or 0) <= limit
         ):
-            if short is not None and "debt_and_leases" in facts:
-                total = short + facts["debt_and_leases"]
-            elif separate and short is not None and "long_term_borrowings" in facts:
-                total = short + facts["long_term_borrowings"] + extra + leases
-            elif separate and later is not None:
-                total = (due or 0) + later + extra + leases
-            elif due is None and current is None and current_lease == 0:
-                total = long
+            complete = current is not None and long is not None
+            if not complete or inclusive is not None:
+                total = _sum(short, facts.get("debt_and_leases"))
+            if total is None and not complete:
+                if separate and later is not None:
+                    total = (due or 0) + later + extra + leases
+                elif separate and term is not None and short is not None:
+                    total = short + term + extra + leases
+                elif due is None and current is None and current_lease == 0:
+                    total = long
 
     result = {}
     if current is not None and 0 <= current <= limit:

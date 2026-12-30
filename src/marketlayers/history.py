@@ -29,6 +29,7 @@ _BALANCES = BALANCE_TAGS.keys() | {
     "other_current_leases",
     "other_noncurrent_leases",
     "unclassified_borrowings",
+    "total_borrowings",
     "converted_common_shares",
     "pooled_common_shares",
     "closing_price",

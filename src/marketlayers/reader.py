@@ -84,8 +84,12 @@ BALANCE_TAGS = {
     "current_liabilities": "LiabilitiesCurrent",
     "parent_equity": "StockholdersEquity",
     "consolidated_equity": "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+    "secured_debt": "SecuredDebt",
+    "unsecured_notes": "UnsecuredDebt",
+    "drawn_credit": "LineOfCredit",
     "debt_current": "DebtCurrent",
     "short_term_borrowings": "ShortTermBorrowings NotesAndLoansPayable",
+    "other_short_term_borrowings": "OtherShortTermBorrowings",
     "commercial_paper": "CommercialPaper",
     "current_maturities": "LongTermDebtCurrent",
     "debt_noncurrent": "LongTermDebtNoncurrent",
@@ -320,10 +324,12 @@ def _resolve(candidates):
 
 
 _BALANCE = {"Assets", "LiabilitiesAndStockholdersEquity"}
+_INCOME = {"GrossProfit", "OperatingIncomeLoss", "NetIncomeLoss"}
 _CASH_FLOW = {
     "NetCashProvidedByUsedInOperatingActivities",
     "NetCashProvidedByUsedInInvestingActivities",
 }
+_PRINCIPAL_SCHEDULE = "LongTermDebtMaturitiesRepaymentsOfPrincipalInNextTwelveMonths"
 _TAX_EQUIVALENT = "InterestIncomeExpenseNetTaxableEquivalentBasis"
 _STATEMENT_ROWS = {
     **dict.fromkeys(
@@ -367,9 +373,9 @@ _STATEMENT_ROWS = {
     ),
 }
 _EXTENSIONS = _STATEMENT_ROWS.keys() | {_TAX_EQUIVALENT}
-_EXPECTED_UNIT = dict.fromkeys(_BALANCE | _EXTENSIONS, "USD") | {
-    tag: _unit(name) for tag, (name, _) in _TAGS.items()
-}
+_EXPECTED_UNIT = dict.fromkeys(
+    _BALANCE | _EXTENSIONS | {_PRINCIPAL_SCHEDULE}, "USD"
+) | {tag: _unit(name) for tag, (name, _) in _TAGS.items()}
 
 
 _IN_DEBT = {
@@ -386,6 +392,98 @@ def _labels(node):
             words = re.findall("[a-z]+", "".join(cell.itertext()).lower())
             if words:
                 yield " ".join(words)
+
+
+_CREDIT_LINES = {"SecuredDebt", "UnsecuredDebt", "LineOfCredit"}
+_LIABILITIES = {"LiabilitiesCurrent", "LiabilitiesAndStockholdersEquity"}
+_NONCURRENT = {
+    "long_term_borrowings": "debt_noncurrent",
+    "debt_and_leases": "noncurrent_debt_with_leases",
+}
+_DEBT_FIELDS = (
+    _NONCURRENT.keys()
+    | _IN_DEBT.keys()
+    | {"current_maturities_with_leases", "total_debt", "other_short_term_borrowings"}
+)
+
+
+def _debt_field(name, node, value, table):
+    if name == "other_short_term_borrowings":
+        if _BALANCE <= table.keys():
+            return name if "CommercialPaper" in table else "short_term_borrowings"
+        return None
+
+    due = table.get("LongTermDebtCurrent")
+    inclusive = table.get("LongTermDebtAndCapitalLeaseObligationsCurrent")
+    long = table.get("LongTermDebtAndCapitalLeaseObligations")
+    if _LIABILITIES <= table.keys():
+        label = next(_labels(node), "").removesuffix(" note")
+        if label == "long term debt":
+            return _NONCURRENT.get(name, name)
+        if (
+            name == "short_term_borrowings"
+            and due is None
+            and inclusive is None
+            and label
+            in {
+                "short term debt",
+                "short term debt obligations",
+                "current portion of long term debt net",
+            }
+        ):
+            return "debt_current"
+        if (
+            name in {"debt_current", "current_maturities_with_leases"}
+            and long is not None
+            and label
+            in {
+                "short term debt and current maturities of long term debt",
+                "debt maturing within one year",
+                "debt due within one year",
+            }
+        ):
+            return "combined_current"
+        return name
+
+    combined = table.get(BALANCE_TAGS["debt_and_leases"])
+    term = table.get("LongTermDebt")
+    if long is not None:
+        short = table.get("ShortTermBorrowings", table.get("CommercialPaper"))
+        total = table.get("DebtAndCapitalLeaseObligations")
+        if name == "total_debt" and short is None and "DebtCurrent" not in table:
+            portion = due if inclusive is None else inclusive
+            return (
+                "debt_and_leases"
+                if portion is not None and long + portion == value
+                else None
+            )
+        if (
+            name == "current_maturities"
+            and short is not None
+            and total == short + value + long
+        ):
+            return "current_maturities_with_leases"
+        if name == "debt_current":
+            leases = table.get("FinanceLeaseLiability")
+            if value + long in (total, combined) or (
+                leases is not None and value + long - leases == term
+            ):
+                return "combined_current"
+
+    if name == "long_term_borrowings":
+        label = next(_labels(node), "")
+        if _PRINCIPAL_SCHEDULE in table and "carrying" not in label:
+            return None
+        if label == "total debt net" or (
+            label == "total debt" and "LongTermDebtNoncurrent" not in table
+        ):
+            return "total_borrowings"
+    if due is not None:
+        if name == "debt_noncurrent" and next(_labels(node), "") == "total debt":
+            return "total_borrowings" if value - due in (term, combined) else None
+        if name in _NONCURRENT and value + due == table.get("LongTermDebtNoncurrent"):
+            return "debt_noncurrent"
+    return name
 
 
 def _amounts(doc, contexts, cover, units):
@@ -440,7 +538,7 @@ def _amounts(doc, contexts, cover, units):
             lease_rows[ctx, tag.endswith("Noncurrent")].update(
                 label
                 for label in _labels(node)
-                if "debt" in label or "borrowings" in label
+                if "debt" in label or "borrowings" in label or "liabilities" in label
             )
         groups[ctx, table].append((tag, node, standard, value))
 
@@ -470,13 +568,44 @@ def _amounts(doc, contexts, cover, units):
                 name, rank = row[0], 0
             elif standard and tag in _TAGS:
                 name, rank = _TAGS[tag]
+                if tag in _CREDIT_LINES:
+                    if not primary or not _CREDIT_LINES <= amounts.keys():
+                        continue
+                    if tag == "UnsecuredDebt" and "notes" not in next(
+                        _labels(node), ""
+                    ):
+                        continue
+                if name in _DEBT_FIELDS:
+                    name = _debt_field(name, node, value, amounts)
+                    if name is None:
+                        continue
+                if primary and name in {
+                    "current_maturities",
+                    "debt_noncurrent",
+                    "noncurrent_debt_with_leases",
+                }:
+                    rank = -1
+                if tag == "CommercialPaper" and table is None:
+                    paragraph = next(node.iterancestors("{*}p", "{*}div"), node)
+                    text = " ".join("".join(paragraph.itertext()).lower().split())
+                    number = re.escape("".join(node.itertext()).strip())
+                    if not re.search(
+                        r"outstanding|totaled|borrowings", text
+                    ) or re.search(
+                        rf"(?<![\d.]){number}\s*(?:million|billion)?\s*commercial paper program",
+                        text,
+                    ):
+                        continue
             else:
                 continue
             if (ctx.start is None) != (
-                name in BALANCE_TAGS or name == "unclassified_borrowings"
+                name in BALANCE_TAGS
+                or name in {"unclassified_borrowings", "total_borrowings"}
             ):
                 continue
-            if name == "cash_flow_da":
+            if name == "revenue":
+                rank = (not _INCOME <= amounts.keys(), rank)
+            elif name == "cash_flow_da":
                 label = next(_labels(node), "")
                 if re.search(r"depletion|accretion|impairment|exclu|other", label):
                     continue
@@ -486,6 +615,15 @@ def _amounts(doc, contexts, cover, units):
                     continue
                 if primary:
                     rank = -1
+            if name in {"current_finance_leases", "noncurrent_finance_leases"}:
+                later = name == "noncurrent_finance_leases"
+                if any(
+                    "other" in label and "liabilities" in label
+                    for label in lease_rows[ctx, later]
+                ):
+                    name = (
+                        "other_noncurrent_leases" if later else "other_current_leases"
+                    )
             if primary and name in _IN_DEBT:
                 locations = lease_rows.get((ctx, name == "debt_noncurrent"))
                 if locations and next(_labels(node), "") in locations:
