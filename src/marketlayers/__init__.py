@@ -1,23 +1,17 @@
 from .company import Company
-from .earnings import Metrics
-from .facts import (
-    Filing,
-    Period,
-    read_comparatives,
-    read_facts,
-    read_filing,
-    read_sales,
-    read_with_opening,
-)
-from .quarters import (
-    Quarter,
-    compound_growth,
-    growth,
-    standalone_quarter,
-    trailing_year,
-)
-from .ratios import calculate_metrics, gross_margin
-from .returns import returns
+from .history import compound_growth, growth, returns, standalone_quarter, trailing_year
+from .metrics import calculate_metrics, gross_margin
+from .models import Filing, Period
+from .reader import read_comparatives, read_facts, read_filing, read_report, read_sales
+
+Quarter = Period
+Metrics = dict
+
+
+def read_with_opening(document, *, annual_report=None):
+    report = read_report(document, annual_report)
+    return report.filing, report.opening
+
 
 __all__ = [
     "Company",

@@ -5,13 +5,15 @@ import re
 import time
 import urllib.request
 import zlib
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import date
 from functools import cached_property
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
+
+from .reader import read_report
 
 _SEC = "https://www.sec.gov"
 _INDEX = "https://data.sec.gov/submissions"
@@ -33,13 +35,13 @@ def _download(url):
         time.sleep(max(0, _last + 0.2 - time.monotonic()))
         _last = time.monotonic()
         with urllib.request.urlopen(request, timeout=30) as response:
-            raw = response.read()
-    return gzip.decompress(raw) if raw.startswith(b"\x1f\x8b") else raw
+            return response.read()
 
 
 @contextmanager
-def _cached(root, url, ttl=_WEEK):
-    path = root / (sha256(url.encode()).hexdigest()[:32] + ".gz")
+def _cached(root, url, ttl=_WEEK, *, page=None):
+    key = url if page is None else url + json.dumps(page, sort_keys=True)
+    path = root / (sha256(key.encode()).hexdigest()[:32] + ".gz")
     try:
         if time.time() - path.stat().st_mtime < ttl:
             data = gzip.decompress(path.read_bytes())
@@ -51,15 +53,20 @@ def _cached(root, url, ttl=_WEEK):
         yield data
         return
     data = _download(url)
-    yield data
+    if data.startswith(b"\x1f\x8b"):
+        yield gzip.decompress(data)
+    else:
+        yield data
+        data = gzip.compress(data, compresslevel=1)
+    root.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=root) as folder:
         staged = Path(folder) / "download"
-        staged.write_bytes(gzip.compress(data, compresslevel=1))
+        staged.write_bytes(data)
         staged.replace(path)
 
 
 class Filings:
-    def __init__(self, ticker, cache_dir, read):
+    def __init__(self, ticker, cache_dir):
         ticker = ticker.strip().upper().replace(".", "-")
         if not re.fullmatch(r"[A-Z0-9]+(?:-[A-Z0-9]+)*", ticker):
             raise ValueError("Invalid ticker")
@@ -69,7 +76,6 @@ class Filings:
             / "sec"
         )
         self.ticker = ticker
-        self.read = read
         self.rows = []
         self.files = None
         self.loaded = {}
@@ -77,15 +83,17 @@ class Filings:
     @cached_property
     def cik(self):
         root = self.root
-        root.mkdir(parents=True, exist_ok=True)
         expiry = time.time() - _WEEK
-        for path in root.glob("*.gz"):
-            if re.fullmatch(r"[0-9a-f]{32}\.gz", path.name):
-                try:
-                    if path.stat().st_mtime < expiry:
-                        path.unlink()
-                except FileNotFoundError:
-                    pass
+        with suppress(FileNotFoundError), os.scandir(root) as files:
+            for entry in files:
+                if not re.fullmatch(r"[0-9a-f]{32}\.gz", entry.name):
+                    continue
+                with suppress(FileNotFoundError):
+                    if (
+                        entry.is_file(follow_symlinks=False)
+                        and entry.stat().st_mtime < expiry
+                    ):
+                        os.unlink(entry.path)
         with _cached(root, f"{_SEC}/files/company_tickers.json", 86400) as raw:
             matches = {
                 str(entry["cik_str"]).zfill(10)
@@ -119,15 +127,22 @@ class Filings:
                 filings = company["filings"]
                 self._extend(filings["recent"])
                 self.files = list(reversed(filings["files"]))
+                self.files.sort(key=lambda page: page.get("filingTo", ""))
         needed = years if annual_only else years + 1
         while True:
             ends = sorted({end for end, form, _, _ in self.rows if form == "10-K"})
-            if len(ends) >= needed or not self.files:
+            enough = (
+                ends and (ends[-1] - ends[0]).days >= 364 * (years - 1)
+                if endpoints
+                else len(ends) >= needed
+            )
+            if enough or not self.files:
                 break
-            filename = self.files[-1]["name"]
+            page = self.files[-1]
+            filename = page["name"]
             if not re.fullmatch(rf"CIK{cik}-submissions-[0-9]+\.json", filename):
                 raise ValueError("Invalid SEC submissions filename")
-            with _cached(self.root, f"{_INDEX}/{filename}", 3600) as raw:
+            with _cached(self.root, f"{_INDEX}/{filename}", 3600, page=page) as raw:
                 self._extend(json.loads(raw))
             self.files.pop()
         if annual_only:
@@ -136,14 +151,13 @@ class Filings:
                 if not ends:
                     return
                 last = ends[-1]
-                candidates = [
+                selected = [
                     end
                     for end in ends[:-1]
                     if 364 * (years - 1) <= (last - end).days <= 371 * (years - 1)
                 ]
-                if len(candidates) != 1:
+                if len(selected) != 1:
                     return
-                selected = [candidates[0], last]
             entries = (r for r in self.rows if r[1] == "10-K" and r[0] in selected)
         else:
             entries = (
@@ -163,13 +177,14 @@ class Filings:
             raise ValueError("Invalid SEC filing location")
         base = f"{_SEC}/Archives/edgar/data/{int(cik)}/{number.replace('-', '')}/"
         with _cached(root, base + name) as document:
-            linked = Path(name).stem + "_d2.htm"
+            stem = Path(name).stem
+            linked = (stem[:-3] if stem.endswith("_d2") else stem + "_d2") + ".htm"
             extra = form == "10-K" and re.search(
                 rb"""href\s*=\s*['"]""" + re.escape(linked.encode()) + rb"""['"]""",
                 document,
             )
             with _cached(root, base + linked) if extra else nullcontext(None) as report:
-                row = self.read((document, report) if report else document)
+                row = read_report(document, report)
                 if row.filing.cik != cik or row.filing.end != end.isoformat():
                     raise ValueError("Filing does not match SEC issuer and report date")
         self.loaded[entry] = row

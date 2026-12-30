@@ -4,6 +4,10 @@ MarketLayers is a Python library for calculating financial metrics from SEC fili
 Look up a ticker or supply local Inline XBRL filings.
 No API key is required.
 
+The library is in development. The reader covers standard US GAAP tags in
+Inline XBRL. Company-specific tags and reclassifications can leave gaps or
+make periods incomparable. Check the filing before relying on a result.
+
 ## Installation
 
 From the repository root, use Python 3.11 or later in a virtual environment.
@@ -32,8 +36,9 @@ print(apple.roic(), apple.roe(), apple.roa())
 Creating a company makes no requests. The first two calls share the latest
 10-K and any linked annual report. Free cash flow is in dollars. Gross margin
 and growth are fractions. Revenue growth uses reported revenue at the two
-endpoints, even if the company changed its business mix. It fetches the older
-annual filing on demand. Missing inputs return `None`.
+endpoints, even if the company changed its business mix. It uses a matching comparative
+from the latest 10-K first and fetches an older 10-K only when needed.
+Missing inputs return `None`.
 
 Annual returns are fractions. `roe()` and `roa()` use average equity and
 average assets. `roic()` estimates after-tax operating income divided by
@@ -45,7 +50,7 @@ unavailable, `roic()` can use closing debt plus equity.
 Use `Company("AAPL", years=3)` for up to three fiscal years of history.
 `annual()` loads annual reports. `quarterly()` and `trailing()` also load
 10-Q filings, including newer quarters. The default is one fiscal year.
-The reader supports Inline XBRL filings and skips amendment forms.
+Ticker lookups skip amendment forms.
 Lookup errors surface when you first request data.
 
 Repeat lookups reuse compressed files in `%LOCALAPPDATA%\marketlayers\sec`
@@ -63,7 +68,7 @@ identifier (CIK) and reporting dates from the filing's cover.
 ```python
 from pathlib import Path
 
-from marketlayers import gross_margin, read_filing
+from marketlayers import calculate_metrics, read_filing
 
 filing = read_filing(Path("gww-20231231.htm").read_bytes())
 print(f"{filing.cik}: {filing.start} to {filing.end}")
@@ -71,7 +76,7 @@ facts = filing.facts
 print(f"Revenue: {facts['revenue']:,.0f} USD")
 print(f"Total assets: {facts['total_assets']:,.0f} USD")
 print(f"Operating cash flow: {facts['operating_cash_flow']:,.0f} USD")
-print(f"Gross margin: {gross_margin(facts['revenue'], facts['cost_of_revenue']):.2%}")
+print(f"Gross margin: {calculate_metrics(filing)['gross_margin']:.2%}")
 ```
 
 ```text
@@ -87,7 +92,7 @@ six months. Missing fields are omitted.
 
 ## Read one company's history
 
-Put the company's 10-K and 10-Q primary documents in one directory. Supply
+Put one original 10-K or 10-Q per reporting date in a directory. Supply
 a filing together with its annual report if its financial statements are in
 a separate exhibit. The local reader makes no network requests.
 
@@ -107,14 +112,13 @@ print(calculate_metrics(latest).get("free_cash_flow"))
 The example assumes at least one annual filing. Use `company.trailing()`
 for twelve-month periods. Each series runs from oldest to newest.
 
-See the [field reference](docs/methodology.md#available-fields) for supported
-tags and date selection, and [financial methodology](docs/methodology.md)
+See the [field reference](docs/methodology.md#available-fields) for input names
+and date selection, and [financial methodology](docs/methodology.md)
 for formulas and planned calculations.
 
 ## Development
 
-Install the development tools with pip 25.1 or later. The tests run offline
-using figures from [Apple's 2024 Form 10-K](https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm) and [NVIDIA's 2024 Form 10-K](https://www.sec.gov/Archives/edgar/data/1045810/000104581024000029/nvda-20240128.htm).
+Install the development tools with pip 25.1 or later. The tests run offline.
 
 ```sh
 python -m pip install --group dev -e .
