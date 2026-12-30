@@ -39,15 +39,16 @@ FLOW_TAGS = {
     "dividend_per_share": "CommonStockDividendsPerShareCashPaid",
     "declared_dividend_per_share": "CommonStockDividendsPerShareDeclared",
     "pretax_income": "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+    "equity_method_income": "IncomeLossFromEquityMethodInvestments",
     "pretax_before_affiliates": "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments",
     "statutory_tax_rate": "EffectiveIncomeTaxRateReconciliationAtFederalStatutoryIncomeTaxRate IncomeTaxReconciliationIncomeTaxExpenseBenefitAtFederalStatutoryIncomeTaxRate",
     "continuing_income": "IncomeLossFromContinuingOperationsIncludingPortionAttributableToNoncontrollingInterest",
     "consolidated_net_income": "ProfitLoss",
     "noncontrolling_income": "NetIncomeLossAttributableToNoncontrollingInterest",
     "income_tax": "IncomeTaxExpenseBenefit",
-    "interest_income_expense_net": "InterestIncomeExpenseNet",
-    "interest_expense": "InterestExpenseNonoperating InterestExpense",
-    "interest_income": "InvestmentIncomeInterest InterestIncomeNonoperating",
+    "interest_income_expense_net": "InterestIncomeExpenseNonoperatingNet InterestIncomeExpenseNet",
+    "interest_expense": "InterestExpenseNonoperating InterestExpense InterestAndDebtExpense InterestExpenseDebt",
+    "interest_income": "InvestmentIncomeInterest InterestIncomeNonoperating InvestmentIncomeNonoperating",
     "investment_income": "InvestmentIncomeNet",
     "operating_interest_expense": "InterestExpenseOperating",
     "noninterest_income": "NoninterestIncome",
@@ -70,7 +71,7 @@ FLOW_TAGS = {
     "stock_split_ratio": "StockholdersEquityNoteStockSplitConversionRatio1",
 }
 BALANCE_TAGS = {
-    "common_shares": "CommonStockSharesOutstanding",
+    "common_shares": "CommonStockSharesOutstanding EntityCommonStockSharesOutstanding",
     "issued_shares": "CommonStockSharesIssued",
     "treasury_shares": "TreasuryStockCommonShares TreasuryStockShares",
     "preferred_equity": "PreferredStockValue",
@@ -117,17 +118,6 @@ def _unit(name):
     if name in {"statutory_tax_rate", "stock_split_ratio"}:
         return "pure"
     return "USD"
-
-
-def _part(node, qname, choices):
-    prefix, _, tag = (qname or "").strip().partition(":")
-    namespaces = (
-        ("http://fasb.org/srt/", "https://fasb.org/srt/")
-        if tag == "ConsolidationItemsAxis"
-        else _GAAP
-    )
-    if tag in choices and node.nsmap.get(prefix, "").startswith(namespaces):
-        return choices[tag]
 
 
 def _measure(node):
@@ -213,6 +203,14 @@ def _number(node):
 
 _PARTS = {
     "ConsolidationItemsAxis": {"OperatingSegmentsMember": "segment_assets"},
+    "StatementBusinessSegmentsAxis": {},
+    "ProductOrServiceAxis": {"ProductMember": "product", "ServiceMember": "service"},
+    "StatementEquityComponentsAxis": {
+        "CommonStockMember": "common_shares",
+        "CommonStockIncludingAdditionalPaidInCapitalMember": "common_shares",
+        "TreasuryStockCommonMember": "treasury_shares",
+        "TreasuryStockMember": "treasury_shares",
+    },
     "SubsequentEventTypeAxis": {"SubsequentEventMember": "subsequent"},
     "BalanceSheetLocationAxis": {
         "OtherCurrentLiabilitiesMember": "other_current_leases",
@@ -223,6 +221,33 @@ _PARTS = {
         "OtherIntangibleAssetsMember": "other_amortization",
     },
 }
+
+
+def _member(part):
+    axis_prefix, _, axis = part.get("dimension", "").strip().partition(":")
+    if axis not in _PARTS:
+        return
+    prefix, _, tag = (part.text or "").strip().partition(":")
+    member = _PARTS[axis].get(tag)
+    if not member:
+        if axis not in {"StatementBusinessSegmentsAxis", "ProductOrServiceAxis"}:
+            return
+        exclusion = re.fullmatch(r"(?:AllOther|Company)(Excluding\w+)Member", tag)
+        if not exclusion:
+            return
+    namespaces = part.nsmap
+    expected = (
+        ("http://fasb.org/srt/", "https://fasb.org/srt/")
+        if axis in {"ConsolidationItemsAxis", "ProductOrServiceAxis"}
+        else _GAAP
+    )
+    if not namespaces.get(axis_prefix, "").startswith(expected):
+        return
+    source = namespaces.get(prefix, "")
+    if member:
+        return member if source.startswith(_GAAP) else None
+    if source:
+        return exclusion[1].lower()
 
 
 class _Context(NamedTuple):
@@ -241,9 +266,7 @@ def _context(node):
             or segment[0].tag != "{http://xbrl.org/2006/xbrldi}explicitMember"
         ):
             return None
-        part = segment[0]
-        members = _part(part, part.get("dimension"), _PARTS)
-        member = members and _part(part, part.text, members)
+        member = _member(segment[0])
         if not member:
             return None
     cik = node.findtext(f"{_X}entity/{_X}identifier", "").strip()
@@ -324,6 +347,10 @@ def _cover(documents, contexts):
 def _resolve(candidates):
     result = {}
     for name, values in candidates.items():
+        if name == "common_stock_column":
+            if "common_shares" in candidates or "treasury_shares" in candidates:
+                continue
+            name = "common_shares"
         rank, precision, value = min(values)
         if all(
             r != rank
@@ -357,6 +384,18 @@ _ISSUANCE_COSTS = "DeferredFinanceCostsNet"
 _PRINCIPAL_SCHEDULE = "LongTermDebtMaturitiesRepaymentsOfPrincipalInNextTwelveMonths"
 _TAX_EQUIVALENT = "InterestIncomeExpenseNetTaxableEquivalentBasis"
 _STATEMENT_ROWS = {
+    "DepreciationAndAmortizationIncludingDiscontinuedOperations": (
+        "cash_flow_da",
+        "depreciation and amortization",
+    ),
+    "DepreciationAndAmortizationExcludingAmortizationOfIntangibleAssets": (
+        "da_excluding_intangible_amortization",
+        "depreciation and amortization",
+    ),
+    "DepreciationNonproduction": (
+        "da_excluding_intangible_amortization",
+        "depreciation and amortization of premises and equipment",
+    ),
     **dict.fromkeys(
         (
             "Cash",
@@ -405,7 +444,52 @@ _STATEMENT_ROWS = {
         "plant and equipment expenditures non utility",
     ),
 }
-_EXTENSIONS = _STATEMENT_ROWS.keys() | {_TAX_EQUIVALENT}
+_INCOME_ROWS = {
+    **dict.fromkeys(
+        (
+            "IncomeLossAttributableToParent",
+            "IncomeLossFromContinuingOperationsIncludingNoncontrollingInterestBeforeIncomeTaxesExtraordinaryItems",
+            "IncomeLossFromContinuingOperationsBeforeIncomeTaxesAndAfterEquityMethodInvestmentsAndNoncontrollingInterest",
+        ),
+        ("pretax_income", r"income before income taxes|pre tax income"),
+    ),
+    "InterestExpenseAggregateExpenses": ("interest_expense", "interest expense"),
+    "InterestExpenseBorrowings": ("interest_expense", "interest expense"),
+    "InterestExpenseOther": (
+        "interest_expense",
+        r"interest expense (?:on company debt )?excluding (?:financial (?:products|services)|[a-z ]+ credit)",
+    ),
+    "InterestExpenseNet": (
+        "interest_income_expense_net",
+        r"interest (?:income expense |expense )?net",
+    ),
+    "InterestRevenueExpenseNet": (
+        "interest_income_expense_net",
+        r"interest (?:(?:expense income|income expense) )?net",
+    ),
+    "InvestmentIncomeInterest": ("interest_income_expense_net", "interest income net"),
+}
+_OPERATING_COSTS = {
+    "SellingGeneralAndAdministrativeExpense": "selling_general_administrative",
+    "ResearchAndDevelopmentExpense": "research_and_development",
+    "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost": "research_and_development",
+    "ResearchAndDevelopmentAssetAcquiredOtherThanThroughBusinessCombinationWrittenOff": "acquired_research",
+    "ResearchAndDevelopmentInProcess": "acquired_research",
+    "ResearchAndDevelopmentInProcess1": "acquired_research",
+    "AcquiredInProcessResearchAndDevelopment": "acquired_research",
+    "RestructuringSettlementAndImpairmentProvisions": "restructuring_and_impairment",
+    "RestructuringCharges": "restructuring_and_impairment",
+    "RestructuringChargesAndAcquisitionRelatedCosts": "restructuring_and_impairment",
+    "AmortizationOfDeferredCharges": "operating_amortization",
+    "AmortizationOfIntangibleAssetsNotAssociatedWithSingleFunction": "operating_amortization",
+}
+_NONOPERATING = {"NonoperatingIncomeExpense", "OtherNonoperatingIncomeExpense"}
+_EXTENSIONS = (
+    _STATEMENT_ROWS.keys()
+    | _INCOME_ROWS.keys()
+    | _OPERATING_COSTS.keys()
+    | {_TAX_EQUIVALENT}
+)
 _OPERATING_PARTS = {
     FLOW_TAGS["continuing_operating_cash_flow"],
     FLOW_TAGS["discontinued_operating_cash_flow"],
@@ -418,13 +502,17 @@ _CASH_COMPONENTS = {
     _CASH_CHANGE,
 }
 _TAGS = dict.fromkeys(
-    _BALANCE | _EXTENSIONS | {_PRINCIPAL_SCHEDULE, _ISSUANCE_COSTS, _CASH_CHANGE},
+    _BALANCE
+    | _EXTENSIONS
+    | _NONOPERATING
+    | {_PRINCIPAL_SCHEDULE, _ISSUANCE_COSTS, _CASH_CHANGE},
     (None, 0, "USD"),
 ) | {
     tag: (name, rank, _unit(name))
     for name, tags in (FLOW_TAGS | BALANCE_TAGS).items()
     for rank, tag in enumerate(tags.split())
 }
+_TAGS.update(dict.fromkeys(("SharesIssued", "SharesOutstanding"), (None, 0, "shares")))
 _LEASES = {
     "current_finance_leases": "other_current_leases",
     "noncurrent_finance_leases": "other_noncurrent_leases",
@@ -610,17 +698,114 @@ def _operating_total(label, value, rows):
     return len(amounts) == 3 and change == value + sum(amounts.values())
 
 
+def _reconciles(*terms):
+    if not (difference := sum(terms)):
+        return True
+    rounding = sum(
+        Decimal("0.5").scaleb(scale)
+        for value in terms
+        if (scale := value.as_tuple().exponent) > 0
+    )
+    return abs(difference) <= rounding
+
+
+def _statement_value(amounts, field):
+    return next(
+        (amounts[tag] for tag in FLOW_TAGS[field].split() if tag in amounts), None
+    )
+
+
+def _operating_breakdown(rows, amounts, components):
+    pretax = amounts.get(FLOW_TAGS["pretax_income"])
+    if (
+        pretax is None
+        or amounts.keys()
+        & {"OperatingIncomeLoss", "CostsAndExpenses", "OperatingExpenses"}
+        or any(amounts[tag] != v for tag, _, _, _, v in rows)
+    ):
+        return
+    costs = {name: _number(node) for name, node in components}
+    if (
+        len(costs) != len(components)
+        or None in costs.values()
+        or "selling_general_administrative" not in costs
+    ):
+        return
+    if (net := costs.pop("nonoperating", None)) is None:
+        return
+    interest = [
+        -value if name == "interest_expense" else value
+        for _, _, name, _, value in rows
+        if name
+        in {"interest_income", "interest_expense", "interest_income_expense_net"}
+    ]
+    if "GrossProfit" in amounts:
+        gross = [amounts["GrossProfit"]]
+    else:
+        sales = _statement_value(amounts, "revenue")
+        cost = _statement_value(amounts, "cost_of_revenue")
+        if sales is None or cost is None:
+            return
+        gross = [sales, -cost]
+    if _reconciles(*gross, *interest, net, -pretax, *(-v for v in costs.values())):
+        return costs
+
+
+def _matched_parts(parts, amounts, income):
+    values = dict(parts)
+    if len(values) != len(parts):
+        return {}
+    if values.keys() == {"other_current_leases", "other_noncurrent_leases"}:
+        return (
+            values
+            if sum(values.values()) == amounts.get("FinanceLeaseLiability")
+            else {}
+        )
+    if (
+        values.keys() == {"other_amortization", "software_amortization"}
+        and "Depreciation" in amounts
+        and amounts.get("DepreciationDepletionAndAmortization")
+        == amounts["Depreciation"] + sum(values.values())
+    ):
+        return values
+    if income and values.keys() == {
+        "product_revenue",
+        "service_revenue",
+        "product_cost",
+        "service_cost",
+    }:
+        if (
+            "GrossProfit" in amounts
+            or _statement_value(amounts, "cost_of_revenue") is not None
+        ):
+            return {}
+        sales = [amounts[tag] for tag in FLOW_TAGS["revenue"].split() if tag in amounts]
+        if len(sales) == 1 and _reconciles(
+            sales[0], -values.pop("product_revenue"), -values.pop("service_revenue")
+        ):
+            return values
+    return {}
+
+
 def _amounts(doc, contexts, cover, units, dates, lease_locations, included_leases):
     groups = defaultdict(list)
     lease_rows = defaultdict(set)
     parts = defaultdict(list)
-    captions = {}
+    expenses = defaultdict(list)
+    texts = {}
+    net_share_tables = set()
 
     def caption(node):
         row = next(node.iterancestors("{*}tr"), ())
-        if row not in captions:
-            captions[row] = next(_labels(row), "")
-        return captions[row]
+        if row not in texts:
+            texts[row] = next(_labels(row), "")
+        return texts[row]
+
+    def prose(node, *containers):
+        block = next(node.iterancestors(*containers), node)
+        if block not in texts:
+            texts[block] = " ".join("".join(block.itertext()).lower().split())
+        return texts[block]
 
     for node in doc.iter(_IX + "nonFraction"):
         ctx = dates.get(node) or contexts.get(node.get("contextRef"))
@@ -630,13 +815,26 @@ def _amounts(doc, contexts, cover, units, dates, lease_locations, included_lease
         name, rank, unit = _TAGS.get(tag, (None, 0, None))
         if not unit or units.get(node.get("unitRef")) != unit:
             continue
+        share_column = ctx.member in {"common_shares", "treasury_shares"}
+        if share_column and (unit != "shares" or ctx.start or ctx.end != cover.end):
+            continue
         namespace = node.nsmap.get(prefix, "")
-        if not namespace.startswith(_GAAP):
+        if tag == "EntityCommonStockSharesOutstanding":
+            if not namespace.startswith(_DEI) or ctx.end != cover.end:
+                continue
+        elif not namespace.startswith(_GAAP):
             if not namespace or tag not in _EXTENSIONS:
                 continue
             name = None
         subsequent = ctx.member == "subsequent" or ctx.end > cover.end
         if subsequent and name != "stock_split_ratio":
+            continue
+        table = next(node.iterancestors("{*}table"), None)
+        if tag in _OPERATING_COSTS or tag in _NONOPERATING:
+            if table is not None and not ctx.member and ctx.start:
+                expenses[ctx, table].append(
+                    (_OPERATING_COSTS.get(tag, "nonoperating"), node)
+                )
             continue
         value = _number(node)
         if value is None:
@@ -649,15 +847,36 @@ def _amounts(doc, contexts, cover, units, dates, lease_locations, included_lease
                 or (ctx.start and ctx.start.replace(day=1) != ctx.end.replace(day=1))
             ):
                 continue
-            if subsequent:
-                paragraph = next(node.iterancestors("{*}p", "{*}div"), node)
-                text = " ".join("".join(paragraph.itertext()).lower().split())
-                if not re.search(r"retro(?:actively|spectively) adjusted", text):
-                    continue
+            if subsequent and not re.search(
+                r"retro(?:actively|spectively) adjusted", prose(node, "{*}p", "{*}div")
+            ):
+                continue
             yield ctx, name, (0, 0, value)
             continue
-        table = next(node.iterancestors("{*}table"), None)
-        if ctx.member:
+        if share_column:
+            if table is None:
+                continue
+            if tag == "SharesOutstanding":
+                name = ctx.member
+            if ctx.member == "common_shares" and tag in {
+                "SharesIssued",
+                "CommonStockSharesIssued",
+            }:
+                name = "issued_shares"
+            elif name != ctx.member:
+                continue
+            if name == "treasury_shares":
+                tag, value = name, abs(value)
+            elif name == "common_shares":
+                name = "common_stock_column"
+            ctx, rank = ctx._replace(member=""), 2
+        elif ctx.member.startswith("excluding"):
+            if name != "interest_expense" or not caption(node).replace(
+                " ", ""
+            ).endswith(ctx.member):
+                continue
+            ctx, tag, name = ctx._replace(member=""), "InterestExpenseOther", None
+        elif ctx.member:
             plain = ctx._replace(member="")
             if ctx.member == "segment_assets":
                 if (
@@ -666,6 +885,15 @@ def _amounts(doc, contexts, cover, units, dates, lease_locations, included_lease
                     and caption(node) == "total assets"
                 ):
                     yield plain, ctx.member, (0, 0, value)
+            elif ctx.member in {"product", "service"}:
+                if ctx.start and table is not None:
+                    if name == "revenue":
+                        parts[plain, table].append((ctx.member + "_revenue", value))
+                    elif name == "cost_of_revenue" and re.fullmatch(
+                        r"cost of (?:sales|services?|products?|(?:product|service) revenues?)",
+                        caption(node),
+                    ):
+                        parts[plain, table].append((ctx.member + "_cost", value))
             elif (
                 table is not None
                 and ctx.member.endswith("_amortization") == bool(ctx.start)
@@ -677,8 +905,7 @@ def _amounts(doc, contexts, cover, units, dates, lease_locations, included_lease
         if tag == "LiabilitiesAndStockholdersEquity" and not ctx.start:
             yield ctx, "liabilities_and_equity", (0, 0, value)
         if table is None and name in {"commercial_paper", "total_debt"}:
-            paragraph = next(node.iterancestors("{*}p", "{*}div"), node)
-            text = " ".join("".join(paragraph.itertext()).lower().split())
+            text = prose(node, "{*}p", "{*}div")
             number = re.escape("".join(node.itertext()).strip())
             if name == "total_debt":
                 amount = re.compile(rf"(?<![\d.]){number}(?!\d)")
@@ -692,6 +919,16 @@ def _amounts(doc, contexts, cover, units, dates, lease_locations, included_lease
                 text,
             ):
                 continue
+        if (
+            name == "issued_shares"
+            and not ctx.start
+            and table is not None
+            and re.search(
+                r"\bissued,? net of (?:repurchased|treasury) (?:common )?(?:stock|shares)\b",
+                prose(node, "{*}td"),
+            )
+        ):
+            net_share_tables.add(table)
         if name in _LEASES:
             labels = {
                 label
@@ -706,29 +943,79 @@ def _amounts(doc, contexts, cover, units, dates, lease_locations, included_lease
     for (ctx, table), rows in groups.items():
         amounts = {tag: v for tag, _, _, _, v in rows} if table is not None else {}
         primary = (_CASH_FLOW if ctx.start else _BALANCE) <= amounts.keys()
+        income = (
+            ctx.start
+            and "IncomeTaxExpenseBenefit" in amounts
+            and ("NetIncomeLoss" in amounts or "ProfitLoss" in amounts)
+        )
+        statement_rows = _STATEMENT_ROWS if primary else _INCOME_ROWS if income else {}
         balance = not ctx.start and (primary or _LIABILITIES <= amounts.keys())
         debt_labels = _DEBT_FIELDS if balance else _NOTE_DEBT
-        components = parts.get((ctx, table), ())
-        if len(components) == 2 and len(dict(components)) == 2:
-            total = sum(value for _, value in components)
-            if ctx.start:
-                valid = (
-                    "Depreciation" in amounts
-                    and amounts.get("DepreciationDepletionAndAmortization")
-                    == total + amounts["Depreciation"]
-                )
-            else:
-                valid = amounts.get("FinanceLeaseLiability") == total
-            if valid:
-                for component, value in components:
-                    yield ctx, component, (0, 0, value)
+        if (
+            income
+            and (items := expenses.get((ctx, table)))
+            and (costs := _operating_breakdown(rows, amounts, items))
+        ):
+            for field, value in costs.items():
+                yield ctx, field, (0, 0, value)
+        if components := parts.get((ctx, table)):
+            for component, value in _matched_parts(components, amounts, income).items():
+                yield ctx, component, (0, 0, value)
         costs = not primary and amounts.get(_ISSUANCE_COSTS)
         for tag, node, name, rank, value in rows:
+            if tag == "SharesIssued" and "treasury_shares" not in amounts:
+                continue
+            if name == "issued_shares" and table in net_share_tables and balance:
+                name = "common_shares"
+            if name == "common_stock_column" and any(
+                _BALANCE <= {row[0] for row in groups.get((ctx, t), ())}
+                for t in net_share_tables
+            ):
+                name = "common_shares"
             if costs:
                 if tag == _ISSUANCE_COSTS:
                     costs = None
                 elif name in {"total_debt", "debt_and_leases"}:
                     continue
+            if (
+                tag == "InvestmentIncomeNonoperating"
+                and caption(node) != "interest income"
+            ):
+                continue
+            if name == "equity_method_income" and not (
+                income
+                and FLOW_TAGS["pretax_before_affiliates"] in amounts
+                and "equity" in caption(node)
+            ):
+                continue
+            if name == "interest_income_expense_net":
+                interest = caption(node)
+                if interest == "interest income":
+                    name, rank = "interest_income", 3
+                elif "other" in interest and "debt" not in interest:
+                    continue
+            elif name == "interest_expense":
+                interest = caption(node)
+                if tag == "InterestExpenseDebt" and table is None:
+                    text = prose(node, "{*}p", "{*}div")
+                    if not re.match(
+                        r"interest expense(?:,? primarily | was | totaled ).+ (?:is|was) included in other income\b",
+                        text,
+                    ):
+                        continue
+                elif tag in {"InterestAndDebtExpense", "InterestExpenseDebt"} and (
+                    primary
+                    or amounts.keys().isdisjoint({"NetIncomeLoss", "ProfitLoss"})
+                    or interest
+                    not in {
+                        "interest expense",
+                        "interest and debt expense",
+                        "interest expense net of amounts capitalized",
+                    }
+                ):
+                    continue
+                if re.fullmatch(r"interest expense net(?: [a-z])?", interest):
+                    name, rank, value = "interest_income_expense_net", -1, -value
             if tag == "Revenues" and _TAX_EQUIVALENT in amounts:
                 continue
             if tag in _CREDIT_LINES:
@@ -736,10 +1023,16 @@ def _amounts(doc, contexts, cover, units, dates, lease_locations, included_lease
                     continue
                 if tag == "UnsecuredDebt" and "notes" not in caption(node):
                     continue
-            row = _STATEMENT_ROWS.get(tag) if primary else None
+            row = statement_rows.get(tag)
             label = caption(node) if amounts and (row or name in debt_labels) else ""
             if row and re.fullmatch(row[1], label):
                 name, rank = row[0], 0
+                if tag == "InterestExpenseNet":
+                    value = -value
+                if name == "da_excluding_intangible_amortization":
+                    if ctx.start and "AmortizationOfIntangibleAssets" in amounts:
+                        yield ctx, name, (0, 0, value)
+                    continue
             else:
                 if name in _DEBT_FIELDS:
                     name = _debt_field(name, label, value, amounts)

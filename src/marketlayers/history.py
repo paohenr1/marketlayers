@@ -6,11 +6,14 @@ from itertools import pairwise
 from statistics import median
 
 from .metrics import (
+    OPERATING_BREAKDOWN,
     _decimal_facts,
     _income_amounts,
     amortization,
     cash,
+    cost_of_revenue,
     debt,
+    operating_expenses,
     operating_income,
     parent_equity,
     parent_income,
@@ -57,8 +60,11 @@ _FLOWS = (
     FLOW_TAGS.keys() - _SPLIT_FIELDS - {"statutory_tax_rate", "stock_split_ratio"}
 ) | {
     "net_interest_income",
+    "product_cost",
+    "service_cost",
     "common_dividends_with_equivalents",
     "ordinary_dividends_paid",
+    "da_excluding_intangible_amortization",
     "income_da",
     "note_da",
     "property_purchases",
@@ -68,12 +74,16 @@ _QUARTER_FLOWS = _FLOWS | _EPS
 _CONTINUING_OPERATIONS = {
     "revenue",
     "cost_of_revenue",
+    "product_cost",
+    "service_cost",
     "gross_profit",
     "operating_income",
+    *OPERATING_BREAKDOWN,
     "operating_expenses",
     "costs_and_expenses",
     "pretax_income",
     "pretax_before_affiliates",
+    "equity_method_income",
     "income_tax",
 }
 _GROWTH = _EPS | {
@@ -105,14 +115,37 @@ def _one_issuer(periods):
         raise ValueError("Mixed issuers")
 
 
-def _flows(facts):
-    if (
-        "software_amortization" in facts
-        and "intangible_amortization" not in facts
-        and (amount := amortization(facts)) is not None
-    ):
-        return facts | {"intangible_amortization": amount}
-    return facts
+def _flows(*periods):
+    net = "interest_income_expense_net"
+    use_net = any(net in p.facts for p in periods)
+    use_cost = any("cost_of_revenue" in p.facts for p in periods)
+    for period in periods:
+        facts = period.facts
+        if (
+            "selling_general_administrative" in facts
+            and "operating_expenses" not in facts
+        ):
+            facts = facts | {"operating_expenses": operating_expenses(facts)}
+        if (
+            use_cost
+            and "cost_of_revenue" not in facts
+            and (cost := cost_of_revenue(facts)) is not None
+        ):
+            facts = facts | {"cost_of_revenue": cost}
+        if (
+            "software_amortization" in facts
+            and "intangible_amortization" not in facts
+            and (amount := amortization(facts)) is not None
+        ):
+            facts = facts | {"intangible_amortization": amount}
+        if (
+            use_net
+            and net not in facts
+            and "interest_income" in facts
+            and "interest_expense" in facts
+        ):
+            facts = facts | {net: facts["interest_income"] - facts["interest_expense"]}
+        yield facts
 
 
 def _missing_quarter_fields(available, facts):
@@ -139,10 +172,15 @@ def standalone_quarter(current, previous, reported=None):
     if previous:
         if previous[:2] != current[:2] or previous.end < current.start:
             raise ValueError("Expected matching cumulative periods")
-        now, before = _flows(current.facts), _flows(previous.facts)
+        now, before = _flows(current, previous)
         for key in _missing_quarter_fields(
             _QUARTER_FLOWS.intersection(now, before), amounts
         ):
+            if (
+                key == "operating_expenses"
+                and "selling_general_administrative" in amounts
+            ):
+                continue
             prior = before[key]
             if key in _EPS and "stock_split_ratio" in current.facts:
                 ratio = current.facts["stock_split_ratio"]
@@ -182,7 +220,7 @@ def trailing_year(*periods):
         )
     if not 364 <= _days(start, current.end) <= 371:
         raise ValueError("Trailing window must span a year")
-    flows = [_flows(p.facts) for p in periods]
+    flows = list(_flows(*periods))
     derived = {
         k: sum(sign * f[k] for sign, f in zip(signs, flows))
         for k in _FLOWS.intersection(*flows)
@@ -329,6 +367,9 @@ class History:
                 old = previous.facts if previous else {}
                 adjusted = previous.calculated if previous else frozenset()
                 merged = old | p.facts
+                if "selling_general_administrative" in p.facts:
+                    for k in OPERATING_BREAKDOWN.intersection(old).difference(p.facts):
+                        del merged[k]
                 if report.splits:
                     merged.pop("stock_split_ratio", None)
                 if p.end < filing.end:
@@ -337,6 +378,20 @@ class History:
                 for k in (old.keys() & p.facts.keys()) - adjusted:
                     prior, value = Decimal(old[k]), Decimal(p.facts[k])
                     if prior == value and prior.same_quantum(value):
+                        continue
+                    if (
+                        k == "total_assets"
+                        and p.end < filing.start
+                        and "total_liabilities" in old
+                        and p.facts.keys().isdisjoint(
+                            {
+                                "total_liabilities",
+                                "consolidated_equity",
+                                "parent_equity",
+                            }
+                        )
+                    ):
+                        merged[k] = prior
                         continue
                     unit = Decimal(1).scaleb(value.as_tuple().exponent)
                     prior_unit = Decimal(1).scaleb(prior.as_tuple().exponent)
@@ -414,7 +469,10 @@ class History:
                 blocked[key] = basis
         if not blocked:
             return first, blocked
-        facts = {k: v for k, v in first.facts.items() if k not in blocked}
+        rejected = blocked.keys()
+        if not OPERATING_BREAKDOWN.isdisjoint(blocked):
+            rejected = rejected | OPERATING_BREAKDOWN
+        facts = {k: v for k, v in first.facts.items() if k not in rejected}
         return first._replace(facts=facts), blocked
 
     @cached_property
