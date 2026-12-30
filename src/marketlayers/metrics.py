@@ -45,15 +45,15 @@ def margin(facts):
     return _ratio(_gross(facts, sales), sales)
 
 
-def operating_income(facts):
+def operating_income(facts, totals=None):
     if "operating_income" in facts:
         return facts["operating_income"]
-    gross = facts.get("gross_profit")
+    gross = facts.get("gross_profit") if totals is None else totals[1]
     if "costs_and_expenses" in facts:
-        sales = revenue(facts)
+        sales = revenue(facts) if totals is None else totals[0]
         if sales is not None:
             return _less(sales, facts["costs_and_expenses"])
-    elif "operating_expenses" in facts and "gross_profit" not in facts:
+    elif totals is None and gross is None and "operating_expenses" in facts:
         gross = _gross(facts, revenue(facts))
     return _less(gross, facts.get("operating_expenses"))
 
@@ -103,21 +103,22 @@ def _da(facts):
 
 
 def free_cash_flow(facts, capex=None):
+    if capex is None and "free_cash_flow" in facts:
+        return facts["free_cash_flow"]
+    if "operating_cash_flow" not in facts:
+        return None
     if capex is None:
-        if "free_cash_flow" in facts:
-            return facts["free_cash_flow"]
         capex = _first(facts, "productive_asset_purchases", "ppe_purchases")
-    if capex is None:
-        for pair in (
-            ("utility_plant", "nonutility_plant"),
-            ("property_purchases", "capital_improvements"),
-            ("construction_in_progress", "capital_improvements"),
-        ):
-            if all(key in facts for key in pair):
-                capex = sum(abs(facts[key]) for key in pair)
-                break
     if capex is not None:
-        return _less(facts.get("operating_cash_flow"), abs(capex))
+        return _less(facts["operating_cash_flow"], abs(capex))
+    for first, second in (
+        ("utility_plant", "nonutility_plant"),
+        ("property_purchases", "capital_improvements"),
+        ("construction_in_progress", "capital_improvements"),
+    ):
+        if first in facts and second in facts:
+            capex = sum((abs(facts[first]), abs(facts[second])))
+            return _less(facts["operating_cash_flow"], capex)
 
 
 def cash(facts):
@@ -175,21 +176,16 @@ def debt(facts):
         current = inclusive
 
     schedule = facts.get("debt_and_leases")
-    if (
-        current is None
-        or long is None
-        or (total is None and inclusive is not None and schedule is not None)
+    if None in (current, long) or (
+        total is None and inclusive is not None and schedule is not None
     ):
         current_lease, long_lease, leases = _lease_balances(facts)
         term = facts.get("long_term_borrowings")
         later = facts.get("debt_noncurrent")
         subtotal = facts.get("total_borrowings")
         if subtotal is None and term is None and "secured_debt" in facts:
-            subtotal = _sum(
-                facts["secured_debt"],
-                facts.get("unsecured_notes"),
-                facts.get("drawn_credit"),
-            )
+            components = ("secured_debt", "unsecured_notes", "drawn_credit")
+            subtotal = _sum(*map(facts.get, components))
         if long == later and (
             "other_noncurrent_leases" in facts
             or (subtotal is not None and subtotal == _sum(due, later))
@@ -200,43 +196,43 @@ def debt(facts):
             if later is None:
                 later = _less(subtotal, due)
 
-        short = _short_term(facts)
         maturity = facts.get("current_maturities")
+        separate = current is None and long is None
+        if current is None and due is not None:
+            current = _sum(due, current_lease)
+        if current is not None and inclusive is not None:
+            short = current - inclusive
+        elif due is not None and maturity is not None:
+            short = due - maturity
+        else:
+            short = _short_term(facts)
+
         if current is None and due is None:
             if inclusive is None and maturity is None:
                 maturity = _less(term, later)
             if inclusive is not None:
                 current = (short or 0) + inclusive
-            elif short is not None or maturity is not None:
+                separate = False
+            elif short is not None or maturity is not None or current_lease:
                 due = (short or 0) + (maturity or 0)
+                current = _sum(due, current_lease)
             short = short or 0
 
         extra = facts.get("additional_noncurrent_debt", 0)
-        separate = current is None and long is None
-        if current is None and (due is not None or current_lease):
-            current = _sum(due or 0, current_lease)
         if long is None:
             long = _sum(later, long_lease, extra)
-
-        if current is not None and inclusive is not None:
-            short = current - inclusive
-        elif due is not None and maturity is not None:
-            short = due - maturity
         current_amount = current if current is not None else due or 0
         if min(short or 0, maturity or 0) < 0:
             current = None
         elif total is None and 0 <= current_amount <= limit:
-            missing_split = current is None or long is None
-            if missing_split or inclusive is not None:
-                total = _sum(short, schedule)
-            if total is None and missing_split:
-                if separate:
-                    borrowings = (
-                        (due or 0) + later if later is not None else _sum(short, term)
-                    )
-                    total = _sum(borrowings, extra, leases)
-                elif current is None and due is None and current_lease == 0:
-                    total = long
+            missing = None in (current, long)
+            if (missing or inclusive is not None) and None not in (short, schedule):
+                total = sum((short, schedule))
+            elif missing and separate:
+                base = (due or 0) + later if later is not None else _sum(short, term)
+                total = _sum(base, extra, leases)
+            elif current is None and due is None and current_lease == 0:
+                total = long
 
     result = {}
     if current is not None and 0 <= current <= limit:
@@ -313,27 +309,25 @@ def _valuation(facts, equity, net_debt, price):
             - intangible
             - facts.get("crypto_assets", 0)
         )
-    if book is not None:
-        yield "tangible_book_value", book
+    yield "tangible_book_value", book
+    per_share = facts.get("tangible_book_value_per_share")
     count = facts.get("pooled_common_shares", shares)
-    if "tangible_book_value_per_share" in facts:
-        yield "tangible_book_value_per_share", facts["tangible_book_value_per_share"]
-    elif book is not None and count is not None and count > 0:
-        yield "tangible_book_value_per_share", book / count
-    enterprise = facts.get("enterprise_value") if price is None else None
+    if per_share is None and book is not None and count is not None and count > 0:
+        per_share = book / count
+    yield "tangible_book_value_per_share", per_share
+
     market = facts.get("market_cap") if price is None else None
+    enterprise = facts.get("enterprise_value") if price is None else None
     if market is None and price is None:
         price = facts.get("closing_price")
     if price is not None and shares is not None and shares > 0:
         market = price * shares
-    if market is not None:
-        yield "market_cap", market
-        if enterprise is None and net_debt is not None:
-            enterprise = (
-                market + net_debt + preferred + facts.get("noncontrolling_equity", 0)
-            )
-    if enterprise is not None:
-        yield "enterprise_value", enterprise
+    yield "market_cap", market
+    if enterprise is None and market is not None and net_debt is not None:
+        enterprise = (
+            market + net_debt + preferred + facts.get("noncontrolling_equity", 0)
+        )
+    yield "enterprise_value", enterprise
 
 
 def _decimal_facts(facts):
@@ -343,8 +337,7 @@ def _decimal_facts(facts):
 def _income_amounts(facts, capex=None):
     sales = revenue(facts)
     gross = _gross(facts, sales)
-    facts.update(revenue=sales, gross_profit=gross)
-    operating = operating_income(facts)
+    operating = operating_income(facts, (sales, gross))
     ebit = _ebit(facts)
     da = _da(facts)
     ebitda = facts.get("ebitda")
@@ -356,8 +349,6 @@ def _income_amounts(facts, capex=None):
             facts.get("continuing_operating_cash_flow"),
             facts.get("discontinued_operating_cash_flow"),
         )
-        if capex is not None:
-            facts["operating_cash_flow"] = cash_flow
     return {
         "revenue": sales,
         "gross_profit": gross,
@@ -367,7 +358,9 @@ def _income_amounts(facts, capex=None):
         "depreciation_and_amortization": da,
         "ebitda": ebitda,
         "operating_cash_flow": cash_flow,
-        "free_cash_flow": free_cash_flow(facts, capex),
+        "free_cash_flow": free_cash_flow(facts)
+        if capex is None
+        else _less(cash_flow, abs(capex)),
     }
 
 
@@ -412,5 +405,5 @@ def calculate_metrics(facts, *, capex=None, closing_price=None):
         ratios["debt_to_ebitda"] = total, ebitda
     for name, inputs in ratios.items():
         amounts[name] = facts[name] if name in facts else _ratio(*inputs)
-    amounts.update(_valuation(facts, equity, amounts.get("net_debt"), closing_price))
+    amounts.update(_valuation(facts, equity, amounts["net_debt"], closing_price))
     return {k: v for k, v in amounts.items() if v is not None}

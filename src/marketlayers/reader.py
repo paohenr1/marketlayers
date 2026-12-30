@@ -107,11 +107,6 @@ BALANCE_TAGS = {
     "current_finance_leases": "FinanceLeaseLiabilityCurrent",
     "noncurrent_finance_leases": "FinanceLeaseLiabilityNoncurrent",
 }
-_TAGS = {
-    tag: (name, rank)
-    for name, tags in (FLOW_TAGS | BALANCE_TAGS).items()
-    for rank, tag in enumerate(tags.split())
-}
 
 
 def _unit(name):
@@ -299,12 +294,17 @@ def _cover_date(node):
 def _cover(documents, contexts):
     covers = set()
     issuers = set()
+    schedules = defaultdict(list)
     for root in documents:
         for node in root.iter(_IX + "nonNumeric"):
             ctx = contexts.get(node.get("contextRef"))
             if ctx is None or ctx.member:
                 continue
             prefix, _, name = node.get("name", "").strip().partition(":")
+            if name == "ScheduleOfQuarterlyFinancialInformationTableTextBlock":
+                if node.nsmap.get(prefix, "").startswith(_GAAP):
+                    schedules[root, ctx].append(node)
+                continue
             if name not in {"EntityCentralIndexKey", "DocumentPeriodEndDate"}:
                 continue
             if not node.nsmap.get(prefix, "").startswith(_DEI):
@@ -320,7 +320,7 @@ def _cover(documents, contexts):
     cover = covers.pop()
     if issuers - {cover.cik}:
         raise ValueError("Inconsistent filing issuer")
-    return cover
+    return cover, schedules
 
 
 def _resolve(candidates):
@@ -404,21 +404,34 @@ _OPERATING_PARTS = {
     FLOW_TAGS["discontinued_operating_cash_flow"],
 }
 _CASH_CHANGE = "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsPeriodIncreaseDecreaseIncludingExchangeRateEffect"
-_EXPECTED_UNIT = dict.fromkeys(
-    _BALANCE | _EXTENSIONS | {_PRINCIPAL_SCHEDULE, _CASH_CHANGE}, "USD"
-) | {tag: _unit(name) for tag, (name, _) in _TAGS.items()}
-
-
+_CASH_COMPONENTS = {
+    "investing_cash_flow",
+    "financing_cash_flow",
+    "exchange_rate_effect",
+    _CASH_CHANGE,
+}
+_TAGS = dict.fromkeys(
+    _BALANCE | _EXTENSIONS | {_PRINCIPAL_SCHEDULE, _CASH_CHANGE},
+    (None, 0, "USD"),
+) | {
+    tag: (name, rank, _unit(name))
+    for name, tags in (FLOW_TAGS | BALANCE_TAGS).items()
+    for rank, tag in enumerate(tags.split())
+}
+_LEASES = {
+    "current_finance_leases": "other_current_leases",
+    "noncurrent_finance_leases": "other_noncurrent_leases",
+}
 _IN_DEBT = {
-    "current_maturities": "current_maturities_with_leases",
-    "short_term_borrowings": "combined_current",
-    "debt_current": "combined_current",
-    "debt_noncurrent": "noncurrent_debt_with_leases",
+    "current_maturities": ("current_maturities_with_leases", "current_finance_leases"),
+    "short_term_borrowings": ("combined_current", "current_finance_leases"),
+    "debt_current": ("combined_current", "current_finance_leases"),
+    "debt_noncurrent": ("noncurrent_debt_with_leases", "noncurrent_finance_leases"),
 }
 
 
-def _labels(node):
-    for cell in next(node.iterancestors("{*}tr"), ()):
+def _labels(row):
+    for cell in row:
         if next(cell.iter(_IX + "nonFraction"), None) is None:
             words = re.findall("[a-z]+", "".join(cell.itertext()).lower())
             if words:
@@ -431,6 +444,11 @@ _NONCURRENT = {
     "long_term_borrowings": "debt_noncurrent",
     "debt_and_leases": "noncurrent_debt_with_leases",
 }
+_DEBT_BALANCES = {
+    "current_maturities",
+    "debt_noncurrent",
+    "noncurrent_debt_with_leases",
+}
 _DEBT_FIELDS = (
     _NONCURRENT.keys()
     | _IN_DEBT.keys()
@@ -438,7 +456,7 @@ _DEBT_FIELDS = (
 )
 
 
-def _debt_field(name, node, value, table):
+def _debt_field(name, label, value, table):
     if name == "other_short_term_borrowings":
         if _BALANCE <= table.keys():
             return name if "CommercialPaper" in table else "short_term_borrowings"
@@ -448,7 +466,7 @@ def _debt_field(name, node, value, table):
     portion = table.get("LongTermDebtAndCapitalLeaseObligationsCurrent", due)
     long = table.get("LongTermDebtAndCapitalLeaseObligations")
     if _LIABILITIES <= table.keys():
-        label = next(_labels(node), "").removesuffix(" note")
+        label = label.removesuffix(" note")
         if label == "long term debt":
             return _NONCURRENT.get(name, name)
         if (
@@ -499,7 +517,6 @@ def _debt_field(name, node, value, table):
                 return "combined_current"
 
     if name == "long_term_borrowings":
-        label = next(_labels(node), "")
         if _PRINCIPAL_SCHEDULE in table and "carrying" not in label:
             return None
         if label == "total debt net" or (
@@ -507,23 +524,17 @@ def _debt_field(name, node, value, table):
         ):
             return "total_borrowings"
     if due is not None:
-        if name == "debt_noncurrent" and next(_labels(node), "") == "total debt":
+        if name == "debt_noncurrent" and label == "total debt":
             return "total_borrowings" if value - due in (term, combined) else None
         if name in _NONCURRENT and value + due == table.get("LongTermDebtNoncurrent"):
             return "debt_noncurrent"
     return name
 
 
-def _quarter_dates(doc, contexts, cover):
+def _quarter_dates(notes, contexts, cover):
     if (cover.end - cover.start).days < 363:
         return {}
-    for note in doc.iter(_IX + "nonNumeric"):
-        prefix, _, name = note.get("name", "").partition(":")
-        if name != "ScheduleOfQuarterlyFinancialInformationTableTextBlock" or not (
-            note.nsmap.get(prefix, "").startswith(_GAAP)
-            and contexts.get(note.get("contextRef")) == cover
-        ):
-            continue
+    for note in notes:
         text = " ".join(" ".join(note.itertext()).lower().split())
         if "first quarter second quarter third quarter fourth quarter" not in text:
             continue
@@ -554,9 +565,9 @@ def _quarter_dates(doc, contexts, cover):
 
 
 def _only_rent(node):
-    if next(_labels(node), "") != "rental income":
+    row = next(node.iterancestors("{*}tr"), ())
+    if next(_labels(row), "") != "rental income":
         return False
-    row = next(node.iterancestors("{*}tr"))
 
     def neighbor(before):
         for other in row.itersiblings(preceding=before):
@@ -566,75 +577,55 @@ def _only_rent(node):
     return neighbor(True) == "revenues" and neighbor(False) == "expenses"
 
 
-def _operating_total(node, value, rows):
+def _operating_total(label, value, rows):
     if not re.fullmatch(
-        r"net cash (?:provided by|used in) operating activities",
-        next(_labels(node), ""),
+        r"net cash (?:provided by|used in) operating activities", label
     ):
         return False
     amounts = {}
-    for tag, _, _, amount in rows:
-        name = _TAGS[tag][0] if tag in _TAGS else tag
-        if (
-            name
-            in {
-                "investing_cash_flow",
-                "financing_cash_flow",
-                "exchange_rate_effect",
-                _CASH_CHANGE,
-            }
-            and amounts.setdefault(name, amount) != amount
-        ):
+    for tag, _, name, _, amount in rows:
+        key = name or tag
+        if key in _CASH_COMPONENTS and amounts.setdefault(key, amount) != amount:
             return False
     change = amounts.pop(_CASH_CHANGE, None)
     return len(amounts) == 3 and change == value + sum(amounts.values())
 
 
-def _amounts(doc, contexts, cover, units):
-    dates = _quarter_dates(doc, contexts, cover)
+def _amounts(doc, contexts, cover, units, dates):
     groups = defaultdict(list)
     lease_rows = defaultdict(set)
     parts = defaultdict(list)
+    captions = {}
+
+    def caption(node):
+        row = next(node.iterancestors("{*}tr"), ())
+        if row not in captions:
+            captions[row] = next(_labels(row), "")
+        return captions[row]
+
     for node in doc.iter(_IX + "nonFraction"):
         ctx = dates.get(node) or contexts.get(node.get("contextRef"))
         if ctx is None or ctx.cik != cover.cik:
             continue
         prefix, _, tag = node.get("name", "").partition(":")
-        expected_unit = _EXPECTED_UNIT.get(tag)
-        if not expected_unit or units.get(node.get("unitRef")) != expected_unit:
+        name, rank, unit = _TAGS.get(tag, (None, 0, None))
+        if not unit or units.get(node.get("unitRef")) != unit:
             continue
         namespace = node.nsmap.get(prefix, "")
-        standard = namespace.startswith(_GAAP)
-        if not namespace or (not standard and tag not in _EXTENSIONS):
+        if not namespace.startswith(_GAAP):
+            if not namespace or tag not in _EXTENSIONS:
+                continue
+            name = None
+        subsequent = ctx.member == "subsequent" or ctx.end > cover.end
+        if subsequent and name != "stock_split_ratio":
             continue
         value = _number(node)
         if value is None:
             continue
-        subsequent = ctx.member == "subsequent" or ctx.end > cover.end
-        table = next(node.iterancestors("{*}table"), None)
-        if ctx.member == "segment_assets":
+        if name == "stock_split_ratio":
             if (
-                tag == "Assets"
-                and not ctx.start
-                and not subsequent
-                and next(_labels(node), "") == "total assets"
-            ):
-                yield ctx._replace(member=""), ctx.member, (0, 0, value)
-            continue
-        if ctx.member not in {"", "subsequent"}:
-            if ctx.member.endswith("_amortization") != bool(ctx.start):
-                continue
-            expected = (
-                "AmortizationOfIntangibleAssets"
-                if ctx.start
-                else "FinanceLeaseLiability"
-            )
-            if table is not None and tag == expected and not subsequent:
-                parts[ctx._replace(member=""), table].append((ctx.member, value))
-            continue
-        if tag == "StockholdersEquityNoteStockSplitConversionRatio1":
-            if (
-                ctx.end < cover.start
+                ctx.member not in {"", "subsequent"}
+                or ctx.end < cover.start
                 or value <= 0
                 or (ctx.start and ctx.start.replace(day=1) != ctx.end.replace(day=1))
             ):
@@ -644,13 +635,29 @@ def _amounts(doc, contexts, cover, units):
                 text = " ".join("".join(paragraph.itertext()).lower().split())
                 if not re.search(r"retro(?:actively|spectively) adjusted", text):
                     continue
-            yield ctx, "stock_split_ratio", (0, 0, value)
+            yield ctx, name, (0, 0, value)
             continue
-        if subsequent:
+        table = next(node.iterancestors("{*}table"), None)
+        if ctx.member:
+            plain = ctx._replace(member="")
+            if ctx.member == "segment_assets":
+                if (
+                    name == "total_assets"
+                    and not ctx.start
+                    and caption(node) == "total assets"
+                ):
+                    yield plain, ctx.member, (0, 0, value)
+            elif (
+                table is not None
+                and ctx.member.endswith("_amortization") == bool(ctx.start)
+                and name
+                == ("intangible_amortization" if ctx.start else "finance_leases")
+            ):
+                parts[plain, table].append((ctx.member, value))
             continue
         if tag == "LiabilitiesAndStockholdersEquity" and not ctx.start:
             yield ctx, "liabilities_and_equity", (0, 0, value)
-        if tag == "CommercialPaper" and table is None:
+        if name == "commercial_paper" and table is None:
             paragraph = next(node.iterancestors("{*}p", "{*}div"), node)
             text = " ".join("".join(paragraph.itertext()).lower().split())
             number = re.escape("".join(node.itertext()).strip())
@@ -659,19 +666,18 @@ def _amounts(doc, contexts, cover, units):
                 text,
             ):
                 continue
-        if tag in {"FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent"}:
-            lease_rows[ctx, tag.endswith("Noncurrent")].update(
+        if name in _LEASES:
+            lease_rows[ctx, name].update(
                 label
-                for label in _labels(node)
+                for label in _labels(next(node.iterancestors("{*}tr"), ()))
                 if "debt" in label or "borrowings" in label or "liabilities" in label
             )
-        groups[ctx, table].append((tag, node, standard, value))
+        groups[ctx, table].append((tag, node, name, rank, value))
 
-    for key, rows in groups.items():
-        ctx, table = key
-        amounts = {tag: value for tag, _, _, value in rows} if table is not None else {}
+    for (ctx, table), rows in groups.items():
+        amounts = {tag: v for tag, _, _, _, v in rows} if table is not None else {}
         primary = (_CASH_FLOW if ctx.start else _BALANCE) <= amounts.keys()
-        components = parts.get(key, ())
+        components = parts.get((ctx, table), ())
         if len(components) == 2 and len(dict(components)) == 2:
             total = sum(value for _, value in components)
             if ctx.start:
@@ -685,60 +691,48 @@ def _amounts(doc, contexts, cover, units):
             if valid:
                 for component, value in components:
                     yield ctx, component, (0, 0, value)
-        for tag, node, standard, value in rows:
+        for tag, node, name, rank, value in rows:
             if tag == "Revenues" and _TAX_EQUIVALENT in amounts:
                 continue
             if tag in _CREDIT_LINES:
                 if not primary or not _CREDIT_LINES <= amounts.keys():
                     continue
-                if tag == "UnsecuredDebt" and "notes" not in next(_labels(node), ""):
+                if tag == "UnsecuredDebt" and "notes" not in caption(node):
                     continue
             row = _STATEMENT_ROWS.get(tag) if primary else None
-            if row and re.fullmatch(row[1], next(_labels(node), "")):
+            label = caption(node) if amounts and (row or name in _DEBT_FIELDS) else ""
+            if row and re.fullmatch(row[1], label):
                 name, rank = row[0], 0
-            elif standard and tag in _TAGS:
-                name, rank = _TAGS[tag]
-                if tag in _OPERATING_PARTS:
-                    if FLOW_TAGS["operating_cash_flow"] in amounts:
-                        continue
-                    if not _OPERATING_PARTS <= amounts.keys():
-                        if (
-                            table is None
-                            or name != "continuing_operating_cash_flow"
-                            or not _operating_total(node, value, rows)
-                        ):
-                            continue
-                        name, rank = "operating_cash_flow", 1
-                if name in _DEBT_FIELDS:
-                    name = _debt_field(name, node, value, amounts)
-                    if name is None:
-                        continue
-                if primary and name in {
-                    "current_maturities",
-                    "debt_noncurrent",
-                    "noncurrent_debt_with_leases",
-                }:
-                    rank = -1
             else:
+                if name in _DEBT_FIELDS:
+                    name = _debt_field(name, label, value, amounts)
+                if primary and name in _DEBT_BALANCES:
+                    rank = -1
+            if name is None or bool(ctx.start) != (name in FLOW_TAGS):
                 continue
-            if (ctx.start is None) != (
-                name in BALANCE_TAGS
-                or name in {"unclassified_borrowings", "total_borrowings"}
-            ):
-                continue
-            if name == "revenue":
-                note = next(
-                    node.iterancestors(_IX + "nonNumeric", _IX + "continuation"), None
-                )
+            if tag in _OPERATING_PARTS:
+                if FLOW_TAGS["operating_cash_flow"] in amounts:
+                    continue
+                if not _OPERATING_PARTS <= amounts.keys():
+                    if (
+                        table is None
+                        or name != "continuing_operating_cash_flow"
+                        or not _operating_total(caption(node), value, rows)
+                    ):
+                        continue
+                    name, rank = "operating_cash_flow", 1
+            elif name == "revenue":
+                notes = node.iterancestors(_IX + "nonNumeric", _IX + "continuation")
+                in_note = next(notes, None) is not None
                 if tag == "OperatingLeaseLeaseIncome" and (
-                    note is not None
+                    in_note
                     or not {"CostsAndExpenses", "NetIncomeLoss"} <= amounts.keys()
                     or not _only_rent(node)
                 ):
                     continue
-                rank = (not _INCOME <= amounts.keys(), note is not None, rank)
+                rank = (not _INCOME <= amounts.keys(), in_note, rank)
             elif name == "cash_flow_da":
-                label = next(_labels(node), "")
+                label = caption(node)
                 if re.search(r"depletion|accretion|impairment|exclu|other", label):
                     continue
                 if tag != "DepreciationAndAmortization" and not (
@@ -747,19 +741,16 @@ def _amounts(doc, contexts, cover, units):
                     continue
                 if primary:
                     rank = -1
-            if name in {"current_finance_leases", "noncurrent_finance_leases"}:
-                later = name == "noncurrent_finance_leases"
+            elif name in _LEASES:
                 if any(
                     "other" in label and "liabilities" in label
-                    for label in lease_rows[ctx, later]
+                    for label in lease_rows[ctx, name]
                 ):
-                    name = (
-                        "other_noncurrent_leases" if later else "other_current_leases"
-                    )
-            if primary and name in _IN_DEBT:
-                locations = lease_rows.get((ctx, name == "debt_noncurrent"))
-                if locations and next(_labels(node), "") in locations:
-                    name = _IN_DEBT[name]
+                    name = _LEASES[name]
+            elif primary and name in _IN_DEBT:
+                inclusive, lease = _IN_DEBT[name]
+                if label in lease_rows.get((ctx, lease), ()):
+                    name = inclusive
             decimals = node.get("decimals", "INF")
             precision = -int(decimals) if re.fullmatch(r"-?\d{1,2}", decimals) else -100
             yield ctx, name, (rank, precision, value)
@@ -825,21 +816,20 @@ def _quarter_table(table, cover, periods):
         units[0],
     ):
         return {}
-    if order == ["first", "second", "third", "fourth"]:
+    forward = order == ["first", "second", "third", "fourth"]
+    if forward:
         if (
             len(years) != 1
             or years[0][0] != "quarter"
             or rows[2][0][0].split("(")[0] != str(cover.end.year)
         ):
             return {}
-    elif (
-        order
-        in (
+    else:
+        if len(years) > 2 or order not in (
             ["fourth", "third", "second", "first"] * len(years),
             ["4th q", "3rd q", "2nd q", "1st q"] * len(years),
-        )
-        and len(years) <= 2
-    ):
+        ):
+            return {}
         for j, (title, span) in enumerate(years):
             if (
                 title.removesuffix(" quarters") != str(cover.end.year - j)
@@ -847,52 +837,45 @@ def _quarter_table(table, cover, periods):
                 or cols[4 * j + 3][1][-1] not in span
             ):
                 return {}
-    else:
-        return {}
+    annuals = [periods.get(cover, {})]
+    if len(years) == 2:
+        year = cover.end.year - 1
+        prior = _Context(cover.cik, date(year, 1, 1), date(year, 12, 31))
+        annuals.append(periods.get(prior, {}))
     data = {}
     for i, ((label, _), *cells) in enumerate(rows):
         if not (key := _QUARTER_FIELDS.get(label)):
             continue
         if key in data or len(cells) != len(cols):
             return {}
-        if key.endswith("_eps") and rows[i - 1][0][0] != (
+        eps = key.endswith("_eps")
+        if eps and rows[i - 1][0][0] != (
             "earnings" if key == "diluted_eps" else "per common share data"
         ):
             return {}
+        pattern = r"-?\d+\.\d{2}" if eps else r"-?(?:\d+|\d{1,3}(?:,\d{3})+)"
         values = data[key] = []
         for (text, pos), (_, col) in zip(cells, cols):
             if pos.start not in col or pos[-1] not in col:
                 return {}
             text = re.sub(r"^\(([^()]+)\)$", r"-\1", text)
-            pattern = (
-                r"-?\d+\.\d{2}"
-                if key.endswith("_eps")
-                else r"-?(?:\d+|\d{1,3}(?:,\d{3})+)"
-            )
             if not re.fullmatch(pattern, text):
                 return {}
-            values.append(
-                Decimal(text.replace(",", "")).scaleb(0 if key.endswith("_eps") else 6)
-            )
-        if order[0] == "first":
+            values.append(Decimal(text.replace(",", "")).scaleb(0 if eps else 6))
+        if forward:
             values.reverse()
-        if not key.endswith("_eps"):
-            for j in range(len(years)):
-                y = cover.end.year - j
-                annual = periods.get(
-                    _Context(cover.cik, date(y, 1, 1), date(y, 12, 31)), {}
-                )
-                if sum(values[j * 4 : j * 4 + 4]) != annual.get(key):
-                    return {}
-    if "net_interest_income" in periods.get(cover, {}):
+        if not eps and any(
+            sum(values[j * 4 : j * 4 + 4]) != annual.get(key)
+            for j, annual in enumerate(annuals)
+        ):
+            return {}
+    if "net_interest_income" in annuals[0]:
         for a, b, k in (
             ("net_interest_income", "noninterest_income", "revenue"),
             ("income_tax", "parent_net_income", "pretax_income"),
         ):
-            if (
-                a not in data
-                or b not in data
-                or [x + y for x, y in zip(data[a], data[b])] != data.get(k)
+            if not {a, b, k} <= data.keys() or any(
+                x + y != total for x, y, total in zip(data[a], data[b], data[k])
             ):
                 return {}
     return data if "revenue" in data else {}
@@ -900,7 +883,8 @@ def _quarter_table(table, cover, periods):
 
 def _quarter_summary(doc, cover, contexts, periods, candidates):
     headings = doc.xpath(
-        "//*[normalize-space(text())='Quarterly Results' or normalize-space(text())='Quarterly Financial Data'"
+        "//text()[contains(., 'Quarterly')]/parent::*"
+        "[normalize-space(text())='Quarterly Results' or normalize-space(text())='Quarterly Financial Data'"
         " or normalize-space(text())='Selected Quarterly Financial Data'"
         " or normalize-space(text())='Selected Quarterly Financial Data (Unaudited)']"
         "[not(ancestor-or-self::*[local-name()='a'])]"
@@ -931,10 +915,9 @@ def _quarter_summary(doc, cover, contexts, periods, candidates):
                 if j >= 4:
                     if q.start != date(cover.end.year, 10 - 3 * pos, 1):
                         break
+                    year = cover.end.year - 1
                     q = _Context(
-                        q.cik,
-                        q.start.replace(year=q.start.year - 1),
-                        q.end.replace(year=q.end.year - 1),
+                        q.cik, q.start.replace(year=year), q.end.replace(year=year)
                     )
                 values = {k: v[j] for k, v in data.items()}
                 if q in result or any(
@@ -946,7 +929,7 @@ def _quarter_summary(doc, cover, contexts, periods, candidates):
     return result
 
 
-def _read(document, annual_report, quarter=False):
+def _read(document, annual_report, view="all"):
     parser = etree.XMLParser(resolve_entities=False, collect_ids=False)
     root = etree.fromstring(document, parser)
     contexts = _contexts(root)
@@ -974,7 +957,7 @@ def _read(document, annual_report, quarter=False):
                 raise ValueError("Conflicting annual report unit")
         documents.append(attachment)
 
-    cover = _cover(documents, contexts)
+    cover, schedules = _cover(documents, contexts)
     if annual_report is not None:
         if (cover.end - cover.start).days < 350:
             raise ValueError("Unmatched annual report")
@@ -984,7 +967,9 @@ def _read(document, annual_report, quarter=False):
     periods = defaultdict(lambda: defaultdict(list))
     splits = {}
     for doc in documents:
-        for ctx, name, candidate in _amounts(doc, contexts, cover, units):
+        notes = schedules.get((doc, cover)) if view != "filed" else None
+        dates = _quarter_dates(notes, contexts, cover) if notes else {}
+        for ctx, name, candidate in _amounts(doc, contexts, cover, units, dates):
             if name == "stock_split_ratio":
                 ratio = candidate[2]
                 if splits.setdefault(ctx.end, ratio) != ratio:
@@ -995,9 +980,9 @@ def _read(document, annual_report, quarter=False):
         periods[cover]["stock_split_ratio"].append((0, 0, prod(splits.values())))
     resolved = {ctx: _resolve(fields) for ctx, fields in periods.items()}
     if (
-        cover.start == date(cover.end.year, 1, 1)
-        and cover.end.month == 12
-        and cover.end.day == 31
+        view != "filed"
+        and cover.start == date(cover.end.year, 1, 1)
+        and cover.end == date(cover.end.year, 12, 31)
     ):
         for doc, raw in zip(documents, (document, annual_report)):
             if b"Quarterly Financial Data" in raw or b"Quarterly Results" in raw:
@@ -1005,7 +990,7 @@ def _read(document, annual_report, quarter=False):
                     doc, cover, contexts, resolved, periods
                 ).items():
                     resolved[ctx] = facts | resolved.get(ctx, {})
-    if quarter:
+    if view == "quarter":
         cover = _quarter(cover, resolved)
         if cover is None:
             raise ValueError("No unambiguous reported quarter")
@@ -1071,7 +1056,9 @@ def read_report(document: bytes, annual_report: bytes | None = None) -> Report:
 def read_comparatives(
     document: bytes, *, quarter: bool = False, annual_report: bytes | None = None
 ) -> tuple[Filing, Filing | None]:
-    cover, periods, _ = _read(document, annual_report, quarter)
+    cover, periods, _ = _read(
+        document, annual_report, "quarter" if quarter else "filed"
+    )
     prior = max(_prior(cover, periods), default=None)
     if prior and (cover.end - prior.end).days > 373:
         prior = None
@@ -1081,7 +1068,9 @@ def read_comparatives(
 def read_filing(
     document: bytes, *, quarter: bool = False, annual_report: bytes | None = None
 ) -> Filing:
-    cover, periods, _ = _read(document, annual_report, quarter)
+    cover, periods, _ = _read(
+        document, annual_report, "quarter" if quarter else "filed"
+    )
     return _filing(cover, periods)
 
 
@@ -1093,8 +1082,9 @@ def read_facts(
     end: str,
     annual_report: bytes | None = None,
 ) -> dict[str, Decimal]:
-    cover, periods, _ = _read(document, annual_report)
     ctx = _Context(cik.zfill(10), date.fromisoformat(start), date.fromisoformat(end))
+    view = "all" if quarter_span(ctx.start, ctx.end) else "filed"
+    cover, periods, _ = _read(document, annual_report, view)
     if ctx.cik != cover.cik or ctx.start > ctx.end:
         raise ValueError("Invalid issuer or reporting period")
     return _filing(ctx, periods).facts
