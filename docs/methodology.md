@@ -34,7 +34,7 @@ price or a share conversion, must come from the caller.
 
 | Group | Input fields |
 | --- | --- |
-| Income | `revenue`, `net_interest_income`, `noninterest_income`, `cost_of_revenue`, `gross_profit`, `operating_income`, `operating_expenses`, `costs_and_expenses`, `parent_net_income` |
+| Income | `revenue`, `net_interest_income`, `noninterest_income`, `cost_of_revenue`, `product_cost`, `service_cost`, `gross_profit`, `operating_income`, `operating_expenses`, `costs_and_expenses`, `parent_net_income` |
 | Per share | `basic_eps`, `diluted_eps`, `basic_shares`, `diluted_shares` |
 | Dividends | `common_income`, `common_dividends_paid`, `common_dividends_with_equivalents`, `dividends_paid`, `ordinary_dividends_paid`, `preferred_dividends_paid`, `preferred_income_claim`, `preferred_dividends`, `common_dividends_declared`, `common_cash_dividends_declared`, `dividend_per_share`, `declared_dividend_per_share` |
 | Equity | `common_shares`, `issued_shares`, `treasury_shares`, `preferred_equity`, `noncontrolling_equity`, `goodwill`, `other_intangibles`, `finite_intangibles`, `indefinite_intangibles`, `crypto_assets`, `licenses`, `trademarks`, `residual_intangibles` |
@@ -61,7 +61,9 @@ period and scope for each ratio. A zero denominator makes the ratio undefined.
 ### Sales and margins
 
 Use total revenue or net sales. A component such as product sales represents
-the total only if it covers the entire business.
+the total only if it covers the entire business. When total cost of revenue
+is missing, add product and service costs only if the corresponding sales
+account for total revenue at the precision shown.
 
 For banks, use reported net revenue on the requested accounting basis, even
 when the components appear in a different table. If the only total is on a
@@ -193,6 +195,8 @@ use closing debt plus equity.
 
 Use closing common shares for book value and market capitalization. If the
 closing count is missing, subtract treasury shares from issued shares.
+Use counts stated net of repurchases as they stand. An equity column
+for common stock alone can show gross shares when treasury stock is separate.
 Use a disclosed conversion for share classes with different rights. Classes
 with equal economic participation can share a book value calculation even
 when their prices differ. Weighted-average shares belong to EPS calculations.

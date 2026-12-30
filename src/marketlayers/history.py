@@ -56,6 +56,8 @@ _FLOWS = (
     FLOW_TAGS.keys() - _SPLIT_FIELDS - {"statutory_tax_rate", "stock_split_ratio"}
 ) | {
     "net_interest_income",
+    "product_cost",
+    "service_cost",
     "common_dividends_with_equivalents",
     "ordinary_dividends_paid",
     "da_excluding_intangible_amortization",
@@ -68,6 +70,8 @@ _QUARTER_FLOWS = _FLOWS | _EPS
 _CONTINUING_OPERATIONS = {
     "revenue",
     "cost_of_revenue",
+    "product_cost",
+    "service_cost",
     "gross_profit",
     "operating_income",
     "operating_expenses",

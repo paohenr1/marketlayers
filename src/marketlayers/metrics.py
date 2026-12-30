@@ -37,7 +37,10 @@ def revenue(facts):
 def _gross(facts, sales):
     if "gross_profit" in facts:
         return facts["gross_profit"]
-    return _less(sales, facts.get("cost_of_revenue"))
+    cost = facts.get("cost_of_revenue")
+    if cost is None:
+        cost = _add(facts.get("product_cost"), facts.get("service_cost"))
+    return _less(sales, cost)
 
 
 def margin(facts):

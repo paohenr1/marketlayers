@@ -17,6 +17,9 @@ def test_reported_profit_overrides_cost_and_signed_minority_loss():
     assert results["gross_margin"] == Decimal(".4")
     assert gross_margin(100, 59) == Decimal(".41")
     assert gross_margin(0, 3) is None
+    split = {"revenue": 100, "product_cost": 45}
+    assert "gross_profit" not in calculate_metrics(split)
+    assert calculate_metrics(split | {"service_cost": 12})["gross_profit"] == 43
     assert results["operating_margin"] == Decimal(".30")
     no_sales = {"gross_profit": 50, "operating_expenses": 10, "costs_and_expenses": 60}
     assert calculate_metrics(no_sales)["operating_income"] == 40

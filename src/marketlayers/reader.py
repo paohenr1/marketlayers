@@ -215,7 +215,7 @@ def _number(node):
 _PARTS = {
     "ConsolidationItemsAxis": {"OperatingSegmentsMember": "segment_assets"},
     "StatementBusinessSegmentsAxis": {},
-    "ProductOrServiceAxis": {},
+    "ProductOrServiceAxis": {"ProductMember": "product", "ServiceMember": "service"},
     "StatementEquityComponentsAxis": {
         "CommonStockMember": "common_shares",
         "CommonStockIncludingAdditionalPaidInCapitalMember": "common_shares",
@@ -343,6 +343,10 @@ def _cover(documents, contexts):
 def _resolve(candidates):
     result = {}
     for name, values in candidates.items():
+        if name == "common_stock_column":
+            if "common_shares" in candidates or "treasury_shares" in candidates:
+                continue
+            name = "common_shares"
         rank, precision, value = min(values)
         if all(
             r != rank
@@ -653,11 +657,58 @@ def _operating_total(label, value, rows):
     return len(amounts) == 3 and change == value + sum(amounts.values())
 
 
+def _reconciles(*terms):
+    if not (difference := sum(terms)):
+        return True
+    rounding = sum(
+        Decimal("0.5").scaleb(scale)
+        for value in terms
+        if (scale := value.as_tuple().exponent) > 0
+    )
+    return abs(difference) <= rounding
+
+
+def _matched_parts(parts, amounts, income):
+    values = dict(parts)
+    if len(values) != len(parts):
+        return {}
+    if values.keys() == {"other_current_leases", "other_noncurrent_leases"}:
+        return (
+            values
+            if sum(values.values()) == amounts.get("FinanceLeaseLiability")
+            else {}
+        )
+    if (
+        values.keys() == {"other_amortization", "software_amortization"}
+        and "Depreciation" in amounts
+        and amounts.get("DepreciationDepletionAndAmortization")
+        == amounts["Depreciation"] + sum(values.values())
+    ):
+        return values
+    if income and values.keys() == {
+        "product_revenue",
+        "service_revenue",
+        "product_cost",
+        "service_cost",
+    }:
+        if "GrossProfit" in amounts or any(
+            tag in amounts for tag in FLOW_TAGS["cost_of_revenue"].split()
+        ):
+            return {}
+        sales = [amounts[tag] for tag in FLOW_TAGS["revenue"].split() if tag in amounts]
+        if len(sales) == 1 and _reconciles(
+            sales[0], -values.pop("product_revenue"), -values.pop("service_revenue")
+        ):
+            return values
+    return {}
+
+
 def _amounts(doc, contexts, cover, units, dates):
     groups = defaultdict(list)
     lease_rows = defaultdict(set)
     parts = defaultdict(list)
     texts = {}
+    net_share_tables = set()
 
     def caption(node):
         row = next(node.iterancestors("{*}tr"), ())
@@ -665,8 +716,8 @@ def _amounts(doc, contexts, cover, units, dates):
             texts[row] = next(_labels(row), "")
         return texts[row]
 
-    def paragraph(node):
-        block = next(node.iterancestors("{*}p", "{*}div"), node)
+    def prose(node, *containers):
+        block = next(node.iterancestors(*containers), node)
         if block not in texts:
             texts[block] = " ".join("".join(block.itertext()).lower().split())
         return texts[block]
@@ -702,7 +753,7 @@ def _amounts(doc, contexts, cover, units, dates):
             ):
                 continue
             if subsequent and not re.search(
-                r"retro(?:actively|spectively) adjusted", paragraph(node)
+                r"retro(?:actively|spectively) adjusted", prose(node, "{*}p", "{*}div")
             ):
                 continue
             yield ctx, name, (0, 0, value)
@@ -721,9 +772,9 @@ def _amounts(doc, contexts, cover, units, dates):
             elif name != ctx.member:
                 continue
             if name == "treasury_shares":
-                value = abs(value)
-            if tag != "SharesIssued":
-                tag = name
+                tag, value = name, abs(value)
+            elif name == "common_shares":
+                name = "common_stock_column"
             ctx, rank = ctx._replace(member=""), 2
         elif ctx.member.startswith("excluding"):
             if name != "interest_expense" or not caption(node).replace(
@@ -740,6 +791,15 @@ def _amounts(doc, contexts, cover, units, dates):
                     and caption(node) == "total assets"
                 ):
                     yield plain, ctx.member, (0, 0, value)
+            elif ctx.member in {"product", "service"}:
+                if ctx.start and table is not None:
+                    if name == "revenue":
+                        parts[plain, table].append((ctx.member + "_revenue", value))
+                    elif name == "cost_of_revenue" and re.fullmatch(
+                        r"cost of (?:sales|services?|products?|(?:product|service) revenues?)",
+                        caption(node),
+                    ):
+                        parts[plain, table].append((ctx.member + "_cost", value))
             elif (
                 table is not None
                 and ctx.member.endswith("_amortization") == bool(ctx.start)
@@ -751,7 +811,7 @@ def _amounts(doc, contexts, cover, units, dates):
         if tag == "LiabilitiesAndStockholdersEquity" and not ctx.start:
             yield ctx, "liabilities_and_equity", (0, 0, value)
         if table is None and name in {"commercial_paper", "total_debt"}:
-            text = paragraph(node)
+            text = prose(node, "{*}p", "{*}div")
             number = re.escape("".join(node.itertext()).strip())
             if name == "total_debt":
                 amount = re.compile(rf"(?<![\d.]){number}(?!\d)")
@@ -765,6 +825,16 @@ def _amounts(doc, contexts, cover, units, dates):
                 text,
             ):
                 continue
+        if (
+            name == "issued_shares"
+            and not ctx.start
+            and table is not None
+            and re.search(
+                r"\bissued,? net of (?:repurchased|treasury) (?:common )?(?:stock|shares)\b",
+                prose(node, "{*}td"),
+            )
+        ):
+            net_share_tables.add(table)
         if name in _LEASES:
             lease_rows[ctx, name].update(
                 label
@@ -784,26 +854,20 @@ def _amounts(doc, contexts, cover, units, dates):
         statement_rows = _STATEMENT_ROWS if primary else _INCOME_ROWS if income else {}
         balance = not ctx.start and (primary or _LIABILITIES <= amounts.keys())
         debt_labels = _DEBT_FIELDS if balance else _NOTE_DEBT
-        components = parts.get((ctx, table), ())
-        if len(components) == 2 and len(dict(components)) == 2:
-            total = sum(value for _, value in components)
-            if ctx.start:
-                valid = (
-                    "Depreciation" in amounts
-                    and amounts.get("DepreciationDepletionAndAmortization")
-                    == total + amounts["Depreciation"]
-                )
-            else:
-                valid = amounts.get("FinanceLeaseLiability") == total
-            if valid:
-                for component, value in components:
-                    yield ctx, component, (0, 0, value)
+        if components := parts.get((ctx, table)):
+            for component, value in _matched_parts(components, amounts, income).items():
+                yield ctx, component, (0, 0, value)
         costs = not primary and amounts.get(_ISSUANCE_COSTS)
         for tag, node, name, rank, value in rows:
             if tag == "SharesIssued" and "treasury_shares" not in amounts:
                 continue
-            if tag == "common_shares" and amounts.get("treasury_shares"):
-                continue
+            if name == "issued_shares" and table in net_share_tables and balance:
+                name = "common_shares"
+            if name == "common_stock_column" and any(
+                _BALANCE <= {row[0] for row in groups.get((ctx, t), ())}
+                for t in net_share_tables
+            ):
+                name = "common_shares"
             if costs:
                 if tag == _ISSUANCE_COSTS:
                     costs = None
@@ -829,7 +893,7 @@ def _amounts(doc, contexts, cover, units, dates):
             elif name == "interest_expense":
                 interest = caption(node)
                 if tag == "InterestExpenseDebt" and table is None:
-                    text = paragraph(node)
+                    text = prose(node, "{*}p", "{*}div")
                     if not re.match(
                         r"interest expense(?:,? primarily | was | totaled ).+ (?:is|was) included in other income\b",
                         text,
