@@ -414,7 +414,7 @@ def _debt_field(name, node, value, table):
         return None
 
     due = table.get("LongTermDebtCurrent")
-    inclusive = table.get("LongTermDebtAndCapitalLeaseObligationsCurrent")
+    portion = table.get("LongTermDebtAndCapitalLeaseObligationsCurrent", due)
     long = table.get("LongTermDebtAndCapitalLeaseObligations")
     if _LIABILITIES <= table.keys():
         label = next(_labels(node), "").removesuffix(" note")
@@ -422,8 +422,7 @@ def _debt_field(name, node, value, table):
             return _NONCURRENT.get(name, name)
         if (
             name == "short_term_borrowings"
-            and due is None
-            and inclusive is None
+            and portion is None
             and label
             in {
                 "short term debt",
@@ -451,12 +450,9 @@ def _debt_field(name, node, value, table):
         short = table.get("ShortTermBorrowings", table.get("CommercialPaper"))
         total = table.get("DebtAndCapitalLeaseObligations")
         if name == "total_debt" and short is None and "DebtCurrent" not in table:
-            portion = due if inclusive is None else inclusive
-            return (
-                "debt_and_leases"
-                if portion is not None and long + portion == value
-                else None
-            )
+            if portion is None or long + portion != value:
+                return None
+            return "debt_and_leases"
         if (
             name == "current_maturities"
             and short is not None
@@ -465,8 +461,9 @@ def _debt_field(name, node, value, table):
             return "current_maturities_with_leases"
         if name == "debt_current":
             leases = table.get("FinanceLeaseLiability")
-            if value + long in (total, combined) or (
-                leases is not None and value + long - leases == term
+            balance = value + long
+            if balance in (total, combined) or (
+                leases is not None and balance - leases == term
             ):
                 return "combined_current"
 
@@ -534,6 +531,15 @@ def _amounts(doc, contexts, cover, units):
             continue
         if subsequent:
             continue
+        if tag == "CommercialPaper" and table is None:
+            paragraph = next(node.iterancestors("{*}p", "{*}div"), node)
+            text = " ".join("".join(paragraph.itertext()).lower().split())
+            number = re.escape("".join(node.itertext()).strip())
+            if not re.search(r"outstanding|totaled|borrowings", text) or re.search(
+                rf"(?<![\d.]){number}\s*(?:million|billion)?\s*commercial paper program",
+                text,
+            ):
+                continue
         if tag in {"FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent"}:
             lease_rows[ctx, tag.endswith("Noncurrent")].update(
                 label
@@ -563,18 +569,16 @@ def _amounts(doc, contexts, cover, units):
         for tag, node, standard, value in rows:
             if tag == "Revenues" and _TAX_EQUIVALENT in amounts:
                 continue
+            if tag in _CREDIT_LINES:
+                if not primary or not _CREDIT_LINES <= amounts.keys():
+                    continue
+                if tag == "UnsecuredDebt" and "notes" not in next(_labels(node), ""):
+                    continue
             row = _STATEMENT_ROWS.get(tag) if primary else None
             if row and re.fullmatch(row[1], next(_labels(node), "")):
                 name, rank = row[0], 0
             elif standard and tag in _TAGS:
                 name, rank = _TAGS[tag]
-                if tag in _CREDIT_LINES:
-                    if not primary or not _CREDIT_LINES <= amounts.keys():
-                        continue
-                    if tag == "UnsecuredDebt" and "notes" not in next(
-                        _labels(node), ""
-                    ):
-                        continue
                 if name in _DEBT_FIELDS:
                     name = _debt_field(name, node, value, amounts)
                     if name is None:
@@ -585,17 +589,6 @@ def _amounts(doc, contexts, cover, units):
                     "noncurrent_debt_with_leases",
                 }:
                     rank = -1
-                if tag == "CommercialPaper" and table is None:
-                    paragraph = next(node.iterancestors("{*}p", "{*}div"), node)
-                    text = " ".join("".join(paragraph.itertext()).lower().split())
-                    number = re.escape("".join(node.itertext()).strip())
-                    if not re.search(
-                        r"outstanding|totaled|borrowings", text
-                    ) or re.search(
-                        rf"(?<![\d.]){number}\s*(?:million|billion)?\s*commercial paper program",
-                        text,
-                    ):
-                        continue
             else:
                 continue
             if (ctx.start is None) != (
