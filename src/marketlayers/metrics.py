@@ -350,6 +350,14 @@ def _income_amounts(facts, capex=None):
     ebitda = facts.get("ebitda")
     if ebitda is None:
         ebitda = _sum(ebit if ebit is not None else operating, da)
+    cash_flow = facts.get("operating_cash_flow")
+    if cash_flow is None:
+        cash_flow = _sum(
+            facts.get("continuing_operating_cash_flow"),
+            facts.get("discontinued_operating_cash_flow"),
+        )
+        if capex is not None:
+            facts["operating_cash_flow"] = cash_flow
     return {
         "revenue": sales,
         "gross_profit": gross,
@@ -358,6 +366,7 @@ def _income_amounts(facts, capex=None):
         "ebit": ebit,
         "depreciation_and_amortization": da,
         "ebitda": ebitda,
+        "operating_cash_flow": cash_flow,
         "free_cash_flow": free_cash_flow(facts, capex),
     }
 

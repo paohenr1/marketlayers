@@ -56,6 +56,8 @@ FLOW_TAGS = {
     "finance_lease_depreciation": "FinanceLeaseRightOfUseAssetAmortization",
     "intangible_amortization": "AmortizationOfIntangibleAssets",
     "operating_cash_flow": "NetCashProvidedByUsedInOperatingActivities",
+    "continuing_operating_cash_flow": "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations",
+    "discontinued_operating_cash_flow": "CashProvidedByUsedInOperatingActivitiesDiscontinuedOperations",
     "investing_cash_flow": "NetCashProvidedByUsedInInvestingActivities",
     "financing_cash_flow": "NetCashProvidedByUsedInFinancingActivities",
     "exchange_rate_effect": "EffectOfExchangeRateOnCashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsIncludingDisposalGroupAndDiscontinuedOperations EffectOfExchangeRateOnCashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsDisposalGroupIncludingDiscontinuedOperations EffectOfExchangeRateOnCashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents EffectOfExchangeRateOnCashAndCashEquivalents",
@@ -397,8 +399,13 @@ _STATEMENT_ROWS = {
     ),
 }
 _EXTENSIONS = _STATEMENT_ROWS.keys() | {_TAX_EQUIVALENT}
+_OPERATING_PARTS = {
+    FLOW_TAGS["continuing_operating_cash_flow"],
+    FLOW_TAGS["discontinued_operating_cash_flow"],
+}
+_CASH_CHANGE = "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsPeriodIncreaseDecreaseIncludingExchangeRateEffect"
 _EXPECTED_UNIT = dict.fromkeys(
-    _BALANCE | _EXTENSIONS | {_PRINCIPAL_SCHEDULE}, "USD"
+    _BALANCE | _EXTENSIONS | {_PRINCIPAL_SCHEDULE, _CASH_CHANGE}, "USD"
 ) | {tag: _unit(name) for tag, (name, _) in _TAGS.items()}
 
 
@@ -559,6 +566,30 @@ def _only_rent(node):
     return neighbor(True) == "revenues" and neighbor(False) == "expenses"
 
 
+def _operating_total(node, value, rows):
+    if not re.fullmatch(
+        r"net cash (?:provided by|used in) operating activities",
+        next(_labels(node), ""),
+    ):
+        return False
+    amounts = {}
+    for tag, _, _, amount in rows:
+        name = _TAGS[tag][0] if tag in _TAGS else tag
+        if (
+            name
+            in {
+                "investing_cash_flow",
+                "financing_cash_flow",
+                "exchange_rate_effect",
+                _CASH_CHANGE,
+            }
+            and amounts.setdefault(name, amount) != amount
+        ):
+            return False
+    change = amounts.pop(_CASH_CHANGE, None)
+    return len(amounts) == 3 and change == value + sum(amounts.values())
+
+
 def _amounts(doc, contexts, cover, units):
     dates = _quarter_dates(doc, contexts, cover)
     groups = defaultdict(list)
@@ -667,6 +698,17 @@ def _amounts(doc, contexts, cover, units):
                 name, rank = row[0], 0
             elif standard and tag in _TAGS:
                 name, rank = _TAGS[tag]
+                if tag in _OPERATING_PARTS:
+                    if FLOW_TAGS["operating_cash_flow"] in amounts:
+                        continue
+                    if not _OPERATING_PARTS <= amounts.keys():
+                        if (
+                            table is None
+                            or name != "continuing_operating_cash_flow"
+                            or not _operating_total(node, value, rows)
+                        ):
+                            continue
+                        name, rank = "operating_cash_flow", 1
                 if name in _DEBT_FIELDS:
                     name = _debt_field(name, node, value, amounts)
                     if name is None:

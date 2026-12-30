@@ -45,7 +45,7 @@ price or a share conversion, must come from the caller.
 | Borrowing components | `secured_debt`, `unsecured_notes`, `drawn_credit` |
 | Debt including leases | `total_debt`, `unclassified_borrowings`, `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
 | Finance leases | `finance_leases`, `current_finance_leases`, `noncurrent_finance_leases`, `other_current_leases`, `other_noncurrent_leases` |
-| Cash flow | `operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `exchange_rate_effect`, `ppe_purchases`, `productive_asset_purchases` |
+| Cash flow | `operating_cash_flow`, `continuing_operating_cash_flow`, `discontinued_operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `exchange_rate_effect`, `ppe_purchases`, `productive_asset_purchases` |
 | Capital spending components | `utility_plant`, `nonutility_plant`, `property_purchases`, `capital_improvements`, `property_deposits`, `construction_in_progress` |
 | Other disclosures | `stock_split_ratio`, `closing_price` |
 
@@ -104,6 +104,12 @@ income and noninterest income. Do not add operating interest back to earnings.
 | `working_capital` | Current assets less current liabilities |
 | `current_ratio` | Current assets divided by current liabilities |
 | `cash_ratio` | Unrestricted cash and equivalents divided by current liabilities |
+
+When the statement splits operating cash flow between continuing and
+discontinued operations, add the two signed amounts. Both must be present.
+For this calculation, supply total CapEx for the same period and scope to
+get free cash flow. Capital spending for continuing operations alone may
+exclude spending by the discontinued business.
 
 Use a supplied CapEx amount for the same period when requested. Otherwise use
 cash purchases of productive assets, then purchases of property, plant and

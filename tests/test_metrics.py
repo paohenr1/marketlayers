@@ -54,6 +54,14 @@ def test_cash_spending_uses_one_total_and_preserves_negative_cash_flow():
     assert calculate_metrics(facts)["free_cash_flow"] == -5
     assert calculate_metrics(facts, capex=0)["free_cash_flow"] == 10
     assert "free_cash_flow" not in calculate_metrics({"operating_cash_flow": 10})
+    parts = {"continuing_operating_cash_flow": 10, "ppe_purchases": 3}
+    assert "operating_cash_flow" not in calculate_metrics(parts)
+    parts["discontinued_operating_cash_flow"] = -2
+    combined = calculate_metrics(parts)
+    assert combined["operating_cash_flow"] == 8
+    assert "free_cash_flow" not in combined
+    assert calculate_metrics(parts, capex=4)["free_cash_flow"] == 4
+    assert calculate_metrics(parts | facts)["operating_cash_flow"] == 10
 
 
 def test_debt_counts_maturities_once_and_limits_leverage_to_annual_periods():
