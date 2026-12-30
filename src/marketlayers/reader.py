@@ -213,6 +213,12 @@ def _number(node):
 
 _PARTS = {
     "ConsolidationItemsAxis": {"OperatingSegmentsMember": "segment_assets"},
+    "StatementEquityComponentsAxis": {
+        "CommonStockMember": "common_shares",
+        "CommonStockIncludingAdditionalPaidInCapitalMember": "common_shares",
+        "TreasuryStockCommonMember": "treasury_shares",
+        "TreasuryStockMember": "treasury_shares",
+    },
     "SubsequentEventTypeAxis": {"SubsequentEventMember": "subsequent"},
     "BalanceSheetLocationAxis": {
         "OtherCurrentLiabilitiesMember": "other_current_leases",
@@ -437,6 +443,7 @@ _TAGS = dict.fromkeys(
     for name, tags in (FLOW_TAGS | BALANCE_TAGS).items()
     for rank, tag in enumerate(tags.split())
 }
+_TAGS.update(dict.fromkeys(("SharesIssued", "SharesOutstanding"), (None, 0, "shares")))
 _LEASES = {
     "current_finance_leases": "other_current_leases",
     "noncurrent_finance_leases": "other_noncurrent_leases",
@@ -658,7 +665,24 @@ def _amounts(doc, contexts, cover, units, dates):
             yield ctx, name, (0, 0, value)
             continue
         table = next(node.iterancestors("{*}table"), None)
-        if ctx.member:
+        if ctx.member in {"common_shares", "treasury_shares"}:
+            if ctx.start or ctx.end != cover.end or table is None:
+                continue
+            if tag == "SharesOutstanding":
+                name = ctx.member
+            if ctx.member == "common_shares" and tag in {
+                "SharesIssued",
+                "CommonStockSharesIssued",
+            }:
+                name = "issued_shares"
+            elif name != ctx.member:
+                continue
+            if name == "treasury_shares":
+                value = abs(value)
+            if tag != "SharesIssued":
+                tag = name
+            ctx, rank = ctx._replace(member=""), 2
+        elif ctx.member:
             plain = ctx._replace(member="")
             if ctx.member == "segment_assets":
                 if (
@@ -722,6 +746,10 @@ def _amounts(doc, contexts, cover, units, dates):
                     yield ctx, component, (0, 0, value)
         costs = not primary and amounts.get(_ISSUANCE_COSTS)
         for tag, node, name, rank, value in rows:
+            if tag == "SharesIssued" and "treasury_shares" not in amounts:
+                continue
+            if tag == "common_shares" and amounts.get("treasury_shares"):
+                continue
             if costs:
                 if tag == _ISSUANCE_COSTS:
                     costs = None
