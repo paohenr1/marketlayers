@@ -170,11 +170,13 @@ def debt(facts):
     long = _first(
         facts, "long_term_debt", "combined_noncurrent", "noncurrent_debt_with_leases"
     )
-    total = _first(facts, "total_debt", "unclassified_borrowings")
+    reported = total = _first(facts, "total_debt", "unclassified_borrowings")
     due = facts.get("debt_current")
     inclusive = facts.get("current_maturities_with_leases")
-    if current is None and due == inclusive:
-        current = inclusive
+    if current is None and (
+        due == inclusive or total is not None and total == _sum(due, long)
+    ):
+        current = due
 
     schedule = facts.get("debt_and_leases")
     if None in (current, long) or (
@@ -219,9 +221,8 @@ def debt(facts):
                 current = _sum(due, current_lease)
             short = short or 0
 
-        extra = facts.get("additional_noncurrent_debt", 0)
         if long is None:
-            long = _sum(later, long_lease, extra)
+            long = _sum(later, long_lease)
         current_amount = current if current is not None else due or 0
         if min(short or 0, maturity or 0) < 0:
             current = None
@@ -231,10 +232,20 @@ def debt(facts):
                 total = short + schedule
             elif missing and separate:
                 base = (due or 0) + later if later is not None else _sum(short, term)
-                total = _sum(base, extra, leases)
+                total = _sum(base, leases)
             elif current is None and due is None and current_lease == 0:
                 total = long
 
+    extra_due = (
+        0 if "current_debt" in facts else facts.get("additional_current_debt", 0)
+    )
+    extra_long = (
+        0 if "long_term_debt" in facts else facts.get("additional_noncurrent_debt", 0)
+    )
+    if extra_due or extra_long:
+        current, long = _sum(current, extra_due), _sum(long, extra_long)
+        if reported is None and total is not None:
+            total = total + extra_due + extra_long if None in (current, long) else None
     result = {}
     if current is not None and 0 <= current <= limit:
         result["current_debt"] = current

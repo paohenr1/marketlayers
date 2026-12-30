@@ -355,6 +355,7 @@ _CASH_FLOW = {
     "NetCashProvidedByUsedInOperatingActivities",
     "NetCashProvidedByUsedInInvestingActivities",
 }
+_ISSUANCE_COSTS = "DeferredFinanceCostsNet"
 _PRINCIPAL_SCHEDULE = "LongTermDebtMaturitiesRepaymentsOfPrincipalInNextTwelveMonths"
 _TAX_EQUIVALENT = "InterestIncomeExpenseNetTaxableEquivalentBasis"
 _STATEMENT_ROWS = {
@@ -378,6 +379,14 @@ _STATEMENT_ROWS = {
     "LongTermDebtAndFinanceLeasesNoncurrent": (
         "noncurrent_debt_with_leases",
         "debt and finance leases net of current portion",
+    ),
+    "SecuritizedLongTermDebtExcludingCurrentMaturities": (
+        "additional_noncurrent_debt",
+        "securitized long term debt(?: see note)?",
+    ),
+    "SecuritizedLongTermDebtCurrentMaturities": (
+        "additional_current_debt",
+        "current maturities of securitized long term debt(?: see note)?",
     ),
     "LongTermNotesAndLoans": (
         "debt_noncurrent",
@@ -411,7 +420,7 @@ _CASH_COMPONENTS = {
     _CASH_CHANGE,
 }
 _TAGS = dict.fromkeys(
-    _BALANCE | _EXTENSIONS | {_PRINCIPAL_SCHEDULE, _CASH_CHANGE},
+    _BALANCE | _EXTENSIONS | {_PRINCIPAL_SCHEDULE, _ISSUANCE_COSTS, _CASH_CHANGE},
     (None, 0, "USD"),
 ) | {
     tag: (name, rank, _unit(name))
@@ -481,7 +490,8 @@ def _debt_field(name, label, value, table):
         ):
             return "debt_current"
         if (
-            name in {"debt_current", "current_maturities_with_leases"}
+            name
+            in {"debt_current", "current_maturities", "current_maturities_with_leases"}
             and long is not None
             and label
             in {
@@ -493,15 +503,24 @@ def _debt_field(name, label, value, table):
             return "combined_current"
         return name
 
-    combined = table.get(BALANCE_TAGS["debt_and_leases"])
-    term = table.get("LongTermDebt")
-    if long is not None:
-        short = table.get("ShortTermBorrowings", table.get("CommercialPaper"))
-        total = table.get("DebtAndCapitalLeaseObligations")
-        if name == "total_debt" and short is None and "DebtCurrent" not in table:
+    short = table.get("ShortTermBorrowings", table.get("CommercialPaper"))
+    if name == "total_debt":
+        if _PRINCIPAL_SCHEDULE in table and "debt" not in label:
+            return None
+        if long is None and "LongTermDebtAndCapitalLeaseObligationsCurrent" in table:
+            long = table.get("LongTermDebtNoncurrent")
+        if long is not None and short is None and "DebtCurrent" not in table:
             if portion is None or long + portion != value:
                 return None
             return "debt_and_leases"
+        if label.startswith("total long term debt") and "short term" not in label:
+            return "debt_and_leases"
+        return name
+
+    combined = table.get(BALANCE_TAGS["debt_and_leases"])
+    term = table.get("LongTermDebt")
+    if long is not None:
+        total = table.get("DebtAndCapitalLeaseObligations")
         if (
             name == "current_maturities"
             and short is not None
@@ -657,11 +676,18 @@ def _amounts(doc, contexts, cover, units, dates):
             continue
         if tag == "LiabilitiesAndStockholdersEquity" and not ctx.start:
             yield ctx, "liabilities_and_equity", (0, 0, value)
-        if name == "commercial_paper" and table is None:
+        if table is None and name in {"commercial_paper", "total_debt"}:
             paragraph = next(node.iterancestors("{*}p", "{*}div"), node)
             text = " ".join("".join(paragraph.itertext()).lower().split())
             number = re.escape("".join(node.itertext()).strip())
-            if not re.search(r"outstanding|totaled|borrowings", text) or re.search(
+            if name == "total_debt":
+                amount = re.compile(rf"(?<![\d.]){number}(?!\d)")
+                text = next(filter(amount.search, text.split(". ")), "")
+                if re.search(r"\bguarantees?\b", text) or not re.search(
+                    r"\b(?:debt|borrowings)\b", text
+                ):
+                    continue
+            elif not re.search(r"outstanding|totaled|borrowings", text) or re.search(
                 rf"(?<![\d.]){number}\s*(?:million|billion)?\s*commercial paper program",
                 text,
             ):
@@ -691,7 +717,13 @@ def _amounts(doc, contexts, cover, units, dates):
             if valid:
                 for component, value in components:
                     yield ctx, component, (0, 0, value)
+        costs = not primary and amounts.get(_ISSUANCE_COSTS)
         for tag, node, name, rank, value in rows:
+            if costs:
+                if tag == _ISSUANCE_COSTS:
+                    costs = None
+                elif name in {"total_debt", "debt_and_leases"}:
+                    continue
             if tag == "Revenues" and _TAX_EQUIVALENT in amounts:
                 continue
             if tag in _CREDIT_LINES:
@@ -747,7 +779,7 @@ def _amounts(doc, contexts, cover, units, dates):
                     for label in lease_rows[ctx, name]
                 ):
                     name = _LEASES[name]
-            elif primary and name in _IN_DEBT:
+            elif name in _IN_DEBT and (primary or _LIABILITIES <= amounts.keys()):
                 inclusive, lease = _IN_DEBT[name]
                 if label in lease_rows.get((ctx, lease), ()):
                     name = inclusive

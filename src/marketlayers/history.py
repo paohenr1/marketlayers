@@ -25,6 +25,7 @@ _BALANCES = BALANCE_TAGS.keys() | {
     "trademarks",
     "residual_intangibles",
     "short_term_bank_loans",
+    "additional_current_debt",
     "additional_noncurrent_debt",
     "combined_noncurrent",
     "other_current_leases",
