@@ -463,13 +463,25 @@ _DEBT_FIELDS = (
     | _IN_DEBT.keys()
     | {"current_maturities_with_leases", "total_debt", "other_short_term_borrowings"}
 )
+_NOTE_DEBT = {"total_debt", "long_term_borrowings", "debt_noncurrent"}
+_SHORT_DEBT = {
+    "short term debt",
+    "short term debt obligations",
+    "current portion of long term debt net",
+}
+_MATURITIES = {"debt_current", "current_maturities", "current_maturities_with_leases"}
+_DUE_LABELS = {
+    "short term debt and current maturities of long term debt",
+    "debt maturing within one year",
+    "debt due within one year",
+}
 
 
 def _debt_field(name, label, value, table):
     if name == "other_short_term_borrowings":
-        if _BALANCE <= table.keys():
-            return name if "CommercialPaper" in table else "short_term_borrowings"
-        return None
+        if not _BALANCE <= table.keys():
+            return None
+        return name if "CommercialPaper" in table else "short_term_borrowings"
 
     due = table.get("LongTermDebtCurrent")
     portion = table.get("LongTermDebtAndCapitalLeaseObligationsCurrent", due)
@@ -478,37 +490,19 @@ def _debt_field(name, label, value, table):
         label = label.removesuffix(" note")
         if label == "long term debt":
             return _NONCURRENT.get(name, name)
-        if (
-            name == "short_term_borrowings"
-            and portion is None
-            and label
-            in {
-                "short term debt",
-                "short term debt obligations",
-                "current portion of long term debt net",
-            }
-        ):
+        if name == "short_term_borrowings" and portion is None and label in _SHORT_DEBT:
             return "debt_current"
-        if (
-            name
-            in {"debt_current", "current_maturities", "current_maturities_with_leases"}
-            and long is not None
-            and label
-            in {
-                "short term debt and current maturities of long term debt",
-                "debt maturing within one year",
-                "debt due within one year",
-            }
-        ):
+        if long is not None and name in _MATURITIES and label in _DUE_LABELS:
             return "combined_current"
         return name
 
     short = table.get("ShortTermBorrowings", table.get("CommercialPaper"))
+    later = table.get("LongTermDebtNoncurrent")
     if name == "total_debt":
         if _PRINCIPAL_SCHEDULE in table and "debt" not in label:
             return None
         if long is None and "LongTermDebtAndCapitalLeaseObligationsCurrent" in table:
-            long = table.get("LongTermDebtNoncurrent")
+            long = later
         if long is not None and short is None and "DebtCurrent" not in table:
             if portion is None or long + portion != value:
                 return None
@@ -517,35 +511,29 @@ def _debt_field(name, label, value, table):
             return "debt_and_leases"
         return name
 
-    combined = table.get(BALANCE_TAGS["debt_and_leases"])
-    term = table.get("LongTermDebt")
-    if long is not None:
-        total = table.get("DebtAndCapitalLeaseObligations")
-        if (
-            name == "current_maturities"
-            and short is not None
-            and total == short + value + long
-        ):
+    total = table.get("DebtAndCapitalLeaseObligations")
+    if name == "current_maturities":
+        if None not in (short, long) and total == short + value + long:
             return "current_maturities_with_leases"
-        if name == "debt_current":
-            leases = table.get("FinanceLeaseLiability")
-            balance = value + long
-            if balance in (total, combined) or (
-                leases is not None and balance - leases == term
-            ):
-                return "combined_current"
-
+        return name
+    term = table.get("LongTermDebt")
+    combined = table.get(BALANCE_TAGS["debt_and_leases"])
+    if name == "debt_current" and long is not None:
+        leases = table.get("FinanceLeaseLiability")
+        balance = value + long
+        if balance in (total, combined) or (
+            leases is not None and balance - leases == term
+        ):
+            return "combined_current"
     if name == "long_term_borrowings":
         if _PRINCIPAL_SCHEDULE in table and "carrying" not in label:
             return None
-        if label == "total debt net" or (
-            label == "total debt" and "LongTermDebtNoncurrent" not in table
-        ):
+        if label == "total debt net" or (label == "total debt" and later is None):
             return "total_borrowings"
     if due is not None:
         if name == "debt_noncurrent" and label == "total debt":
             return "total_borrowings" if value - due in (term, combined) else None
-        if name in _NONCURRENT and value + due == table.get("LongTermDebtNoncurrent"):
+        if name in _NONCURRENT and value + due == later:
             return "debt_noncurrent"
     return name
 
@@ -703,6 +691,8 @@ def _amounts(doc, contexts, cover, units, dates):
     for (ctx, table), rows in groups.items():
         amounts = {tag: v for tag, _, _, _, v in rows} if table is not None else {}
         primary = (_CASH_FLOW if ctx.start else _BALANCE) <= amounts.keys()
+        balance = not ctx.start and (primary or _LIABILITIES <= amounts.keys())
+        debt_labels = _DEBT_FIELDS if balance else _NOTE_DEBT
         components = parts.get((ctx, table), ())
         if len(components) == 2 and len(dict(components)) == 2:
             total = sum(value for _, value in components)
@@ -732,7 +722,7 @@ def _amounts(doc, contexts, cover, units, dates):
                 if tag == "UnsecuredDebt" and "notes" not in caption(node):
                     continue
             row = _STATEMENT_ROWS.get(tag) if primary else None
-            label = caption(node) if amounts and (row or name in _DEBT_FIELDS) else ""
+            label = caption(node) if amounts and (row or name in debt_labels) else ""
             if row and re.fullmatch(row[1], label):
                 name, rank = row[0], 0
             else:
@@ -779,7 +769,7 @@ def _amounts(doc, contexts, cover, units, dates):
                     for label in lease_rows[ctx, name]
                 ):
                     name = _LEASES[name]
-            elif name in _IN_DEBT and (primary or _LIABILITIES <= amounts.keys()):
+            elif balance and name in _IN_DEBT:
                 inclusive, lease = _IN_DEBT[name]
                 if label in lease_rows.get((ctx, lease), ()):
                     name = inclusive
