@@ -35,6 +35,7 @@ price or a share conversion, must come from the caller.
 | Group | Input fields |
 | --- | --- |
 | Income | `revenue`, `net_interest_income`, `noninterest_income`, `cost_of_revenue`, `product_cost`, `service_cost`, `gross_profit`, `operating_income`, `operating_expenses`, `costs_and_expenses`, `parent_net_income` |
+| Operating expense breakdown | `selling_general_administrative`, `research_and_development`, `acquired_research`, `restructuring_and_impairment`, `operating_amortization` |
 | Per share | `basic_eps`, `diluted_eps`, `basic_shares`, `diluted_shares` |
 | Dividends | `common_income`, `common_dividends_paid`, `common_dividends_with_equivalents`, `dividends_paid`, `ordinary_dividends_paid`, `preferred_dividends_paid`, `preferred_income_claim`, `preferred_dividends`, `common_dividends_declared`, `common_cash_dividends_declared`, `dividend_per_share`, `declared_dividend_per_share` |
 | Equity | `common_shares`, `issued_shares`, `treasury_shares`, `preferred_equity`, `noncontrolling_equity`, `goodwill`, `other_intangibles`, `finite_intangibles`, `indefinite_intangibles`, `crypto_assets`, `licenses`, `trademarks`, `residual_intangibles` |
@@ -80,6 +81,13 @@ income and noninterest income. Do not add operating interest back to earnings.
 | `net_margin` | Parent net income divided by revenue |
 | `ebitda_margin` | EBITDA divided by revenue |
 | `free_cash_flow_margin` | Free cash flow divided by revenue |
+
+When no operating subtotal or total expense is available, use the operating
+expenses listed on the income statement. The reader includes the breakdown
+only if gross profit less those expenses agrees with pretax income after
+removing the statement's nonoperating items at the precision shown. Count
+interest separately only when the statement lists it separately. If you
+supply a dictionary, provide a complete breakdown or the expense total.
 
 ### EBIT and EBITDA
 

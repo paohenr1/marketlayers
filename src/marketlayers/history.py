@@ -6,11 +6,14 @@ from itertools import pairwise
 from statistics import median
 
 from .metrics import (
+    OPERATING_BREAKDOWN,
     _decimal_facts,
     _income_amounts,
     amortization,
     cash,
+    cost_of_revenue,
     debt,
+    operating_expenses,
     operating_income,
     parent_equity,
     parent_income,
@@ -74,6 +77,7 @@ _CONTINUING_OPERATIONS = {
     "service_cost",
     "gross_profit",
     "operating_income",
+    *OPERATING_BREAKDOWN,
     "operating_expenses",
     "costs_and_expenses",
     "pretax_income",
@@ -113,8 +117,20 @@ def _one_issuer(periods):
 def _flows(*periods):
     net = "interest_income_expense_net"
     use_net = any(net in p.facts for p in periods)
+    use_cost = any("cost_of_revenue" in p.facts for p in periods)
     for period in periods:
         facts = period.facts
+        if (
+            "selling_general_administrative" in facts
+            and "operating_expenses" not in facts
+        ):
+            facts = facts | {"operating_expenses": operating_expenses(facts)}
+        if (
+            use_cost
+            and "cost_of_revenue" not in facts
+            and (cost := cost_of_revenue(facts)) is not None
+        ):
+            facts = facts | {"cost_of_revenue": cost}
         if (
             "software_amortization" in facts
             and "intangible_amortization" not in facts
@@ -153,6 +169,11 @@ def standalone_quarter(current, previous, reported=None):
                 key == "interest_income_expense_net"
                 and reported
                 and {"interest_expense", "interest_income"} <= reported.facts.keys()
+            ):
+                continue
+            if (
+                key == "operating_expenses"
+                and "selling_general_administrative" in amounts
             ):
                 continue
             prior = before[key]
@@ -341,6 +362,9 @@ class History:
                 old = previous.facts if previous else {}
                 adjusted = previous.calculated if previous else frozenset()
                 merged = old | p.facts
+                if "selling_general_administrative" in p.facts:
+                    for k in OPERATING_BREAKDOWN.intersection(old).difference(p.facts):
+                        del merged[k]
                 if report.splits:
                     merged.pop("stock_split_ratio", None)
                 if p.end < filing.end:
@@ -440,7 +464,10 @@ class History:
                 blocked[key] = basis
         if not blocked:
             return first, blocked
-        facts = {k: v for k, v in first.facts.items() if k not in blocked}
+        rejected = blocked.keys()
+        if not OPERATING_BREAKDOWN.isdisjoint(blocked):
+            rejected = rejected | OPERATING_BREAKDOWN
+        facts = {k: v for k, v in first.facts.items() if k not in rejected}
         return first._replace(facts=facts), blocked
 
     @cached_property
