@@ -136,6 +136,15 @@ def test_long_fourth_quarter_and_same_split_basis():
     assert fourth.start == "2023-09-10"
     assert fourth.facts == {"revenue": 140, "basic_eps": 1}
 
+    revised = Report(
+        filing("2023-12-31", "2024-12-28"),
+        comparatives=(filing(annual.start, annual.end, revenue=410),),
+    )
+    history = History((Report(nine), Report(annual), revised))
+    assert history.annual[0].facts["revenue"] == 410
+    assert history.quarterly[0].facts["revenue"] == 140
+    assert "revenue" in history.quarterly[0].calculated
+
 
 def test_four_reported_quarters_carry_closing_balances_and_exclude_eps():
     quarters = [
