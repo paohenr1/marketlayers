@@ -252,10 +252,10 @@ including 52- and 53-week years.
 | Q3 | First nine months less first half |
 | Q4 | Full year less first nine months |
 
-If the company revises a total without revising the matching interim period,
-keep the last standalone amount supported by two comparable filings. The
-four quarters can then differ from the revised annual total. Never subtract
-an original interim amount from a revised year on a different basis.
+If the company revises only one of the two cumulative amounts, keep the
+last standalone quarter based on a comparable pair. The four quarters can
+then differ from the revised annual total. Never combine amounts from
+different accounting bases in a quarter or a trailing year.
 
 Use closing balances directly. Recalculate ratios from quarterly amounts.
 Never subtract weighted-average share counts. If only cumulative basic or

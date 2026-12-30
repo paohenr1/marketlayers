@@ -420,8 +420,15 @@ class History:
                 years[_next(p.end)] = p
         return by_start, quarters, years
 
-    def _earlier_quarter(self, current, previous, missing):
+    def _earlier_quarter(self, current, previous, quarter):
+        changes = self.revised.get(previous[1:3], {}) | self.revised.get(
+            current[1:3], {}
+        )
+        missing = (changes.keys() & _FLOWS) - quarter.facts.keys()
+        if not missing:
+            return quarter
         totals = {}
+        derived = set()
         for report in reversed(self.reports):
             cycle = report.filing.start
             for p in (report.filing, *report.comparatives):
@@ -429,11 +436,16 @@ class History:
                     totals[cycle] = p.facts
                 elif p[1:3] == previous[1:3] and cycle in totals:
                     for key in missing.intersection(totals[cycle], p.facts):
-                        if cycle < self.revised[current[1:3]][key][0]:
-                            yield key, totals[cycle][key] - p.facts[key]
+                        if cycle < changes[key][0]:
+                            quarter.facts[key] = totals[cycle][key] - p.facts[key]
+                            self.revised.setdefault(quarter[1:3], {})[key] = changes[
+                                key
+                            ]
                             missing.remove(key)
-                    if not missing:
-                        return
+                            derived.add(key)
+            if not missing:
+                break
+        return quarter._replace(calculated=quarter.calculated | derived)
 
     @cached_property
     def quarterly(self) -> tuple[Period, ...]:
@@ -470,16 +482,8 @@ class History:
                             facts.pop(key, None)
                     reported = reported._replace(facts=facts)
             quarter = standalone_quarter(current, previous, reported)
-            if previous and changes:
-                missing = _FLOWS.intersection(changes) - quarter.facts.keys()
-                if missing:
-                    earlier = dict(self._earlier_quarter(current, previous, missing))
-                    quarter.facts.update(earlier)
-                    quarter = quarter._replace(
-                        calculated=quarter.calculated.union(earlier)
-                    )
-                    for key in earlier:
-                        self.revised.setdefault(quarter[1:3], {})[key] = changes[key]
+            if previous:
+                quarter = self._earlier_quarter(current, previous, quarter)
             if reported and reported.calculated:
                 quarter = quarter._replace(
                     calculated=quarter.calculated | reported.calculated
