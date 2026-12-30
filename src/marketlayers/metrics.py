@@ -4,7 +4,9 @@ from .models import Filing, Period, is_annual
 
 
 def _first(facts, *names):
-    return next((facts[name] for name in names if name in facts), None)
+    for name in names:
+        if name in facts:
+            return facts[name]
 
 
 def _sum(*amounts):
@@ -97,28 +99,27 @@ def _da(facts):
     combined = _first(
         facts, "depreciation_and_amortization", "cash_flow_da", "income_da", "note_da"
     )
-    if combined is not None:
+    if combined is not None or "depreciation" not in facts:
         return combined
-    return _sum(facts.get("depreciation"), amortization(facts) or 0)
+    return facts["depreciation"] + (amortization(facts) or 0)
 
 
-def free_cash_flow(facts, capex=None):
-    if capex is None and "free_cash_flow" in facts:
+def free_cash_flow(facts):
+    if "free_cash_flow" in facts:
         return facts["free_cash_flow"]
-    if "operating_cash_flow" not in facts:
+    operating = facts.get("operating_cash_flow")
+    if operating is None:
         return None
-    if capex is None:
-        capex = _first(facts, "productive_asset_purchases", "ppe_purchases")
+    capex = _first(facts, "productive_asset_purchases", "ppe_purchases")
     if capex is not None:
-        return _less(facts["operating_cash_flow"], abs(capex))
+        return _less(operating, abs(capex))
     for first, second in (
         ("utility_plant", "nonutility_plant"),
         ("property_purchases", "capital_improvements"),
         ("construction_in_progress", "capital_improvements"),
     ):
         if first in facts and second in facts:
-            capex = sum((abs(facts[first]), abs(facts[second])))
-            return _less(facts["operating_cash_flow"], capex)
+            return _less(operating, abs(facts[first]) + abs(facts[second]))
 
 
 def cash(facts):
@@ -227,7 +228,7 @@ def debt(facts):
         elif total is None and 0 <= current_amount <= limit:
             missing = None in (current, long)
             if (missing or inclusive is not None) and None not in (short, schedule):
-                total = sum((short, schedule))
+                total = short + schedule
             elif missing and separate:
                 base = (due or 0) + later if later is not None else _sum(short, term)
                 total = _sum(base, extra, leases)
@@ -279,11 +280,10 @@ def _payout(facts, parent):
     if paid is not None and earnings is not None:
         return _ratio(abs(paid), earnings)
     per_share = _first(facts, "dividend_per_share", "declared_dividend_per_share")
-    if per_share is not None:
-        if facts.get("diluted_eps", 0) > 0:
-            return _ratio(abs(per_share), facts["diluted_eps"])
-    elif earnings is not None:
-        return Decimal(0)
+    if per_share is None:
+        return Decimal(0) if earnings is not None else None
+    if facts.get("diluted_eps", 0) > 0:
+        return _ratio(abs(per_share), facts["diluted_eps"])
 
 
 def _valuation(facts, equity, net_debt, price):
