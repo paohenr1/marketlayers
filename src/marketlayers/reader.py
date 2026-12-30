@@ -57,6 +57,7 @@ FLOW_TAGS = {
     "operating_cash_flow": "NetCashProvidedByUsedInOperatingActivities",
     "investing_cash_flow": "NetCashProvidedByUsedInInvestingActivities",
     "financing_cash_flow": "NetCashProvidedByUsedInFinancingActivities",
+    "exchange_rate_effect": "EffectOfExchangeRateOnCashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsIncludingDisposalGroupAndDiscontinuedOperations EffectOfExchangeRateOnCashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsDisposalGroupIncludingDiscontinuedOperations EffectOfExchangeRateOnCashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents EffectOfExchangeRateOnCashAndCashEquivalents",
     "ppe_purchases": "PaymentsToAcquirePropertyPlantAndEquipment",
     "productive_asset_purchases": "PaymentsToAcquireProductiveAssets",
     "utility_plant": "PaymentsToAcquireUtilityPlant",

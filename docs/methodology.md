@@ -45,7 +45,7 @@ price or a share conversion, must come from the caller.
 | Borrowing components | `secured_debt`, `unsecured_notes`, `drawn_credit` |
 | Debt including leases | `total_debt`, `unclassified_borrowings`, `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
 | Finance leases | `finance_leases`, `current_finance_leases`, `noncurrent_finance_leases`, `other_current_leases`, `other_noncurrent_leases` |
-| Cash flow | `operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `ppe_purchases`, `productive_asset_purchases` |
+| Cash flow | `operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `exchange_rate_effect`, `ppe_purchases`, `productive_asset_purchases` |
 | Capital spending components | `utility_plant`, `nonutility_plant`, `property_purchases`, `capital_improvements`, `property_deposits`, `construction_in_progress` |
 | Other disclosures | `stock_split_ratio`, `closing_price` |
 
@@ -110,6 +110,11 @@ cash purchases of productive assets, then purchases of property, plant and
 equipment. Use a complete breakdown if the total is missing. Count overlapping
 totals once. Exclude acquisitions of businesses and noncash additions.
 Negative free cash flow is valid.
+
+If a company starts reporting exchange-rate effects separately, use the
+revised cash-flow categories together. A later interim comparison can
+complete the year when the changes in the three categories offset the
+new exchange-rate line. Keep unaffected categories available.
 
 ### Debt and leverage
 

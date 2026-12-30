@@ -34,6 +34,7 @@ _BALANCES = BALANCE_TAGS.keys() | {
     "pooled_common_shares",
     "closing_price",
 }
+_CASH_FLOWS = {"operating_cash_flow", "investing_cash_flow", "financing_cash_flow"}
 _EPS = {"basic_eps", "diluted_eps"}
 _SHARES = {
     "basic_shares",
@@ -288,6 +289,7 @@ class History:
         self.revised = {}
         self.confirmed = {}
         applied = set()
+        currency_basis = None
         for report in reports:
             filing = report.filing
             for event, ratio in report.splits:
@@ -329,6 +331,29 @@ class History:
                         added = p.facts.keys() - facts.keys()
                         for key in added & _CONTINUING_OPERATIONS:
                             self.revised.setdefault(dates, {})[key] = filing[1:3]
+                moved = ()
+                if (
+                    p.start < filing.start
+                    and "exchange_rate_effect" not in facts
+                    and (effect := p.facts.get("exchange_rate_effect"))
+                ):
+                    shared = _CASH_FLOWS.intersection(facts, p.facts)
+                    changed = {k for k in shared if facts[k] != p.facts[k]}
+                    if (
+                        shared == _CASH_FLOWS
+                        and sum(facts[k] - p.facts[k] for k in shared) == effect
+                    ):
+                        moved = changed
+                    if not currency_basis and filing.facts.get("exchange_rate_effect"):
+                        currency_basis = filing[1:3]
+                        if not shared and any(
+                            a == filing.start and b < filing.end for a, b in periods
+                        ):
+                            changed = _CASH_FLOWS
+                        if changed:
+                            self.revised.setdefault(currency_basis, {}).update(
+                                dict.fromkeys(changed, currency_basis)
+                            )
                 for key, value in p.facts.items():
                     if key == "stock_split_ratio" and report.splits:
                         continue
@@ -341,7 +366,11 @@ class History:
                         if new_unit > old_unit and difference < new_unit:
                             continue
                         if difference > old_unit / 2:
-                            self.revised.setdefault(dates, {})[key] = filing[1:3]
+                            self.revised.setdefault(dates, {})[key] = (
+                                currency_basis
+                                if currency_basis and key in moved
+                                else filing[1:3]
+                            )
                     facts[key] = value
                 if previous.calculated:
                     periods[dates] = previous._replace(
