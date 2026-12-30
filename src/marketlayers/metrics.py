@@ -231,6 +231,8 @@ def _debt_balances(facts, total, limit):
 
 
 def debt(facts):
+    if facts.get("conflicting_lease_locations"):
+        return {}
     get = facts.get
     liabilities = get("total_liabilities", Decimal("Infinity"))
     limit = min(liabilities, get("current_liabilities", liabilities))

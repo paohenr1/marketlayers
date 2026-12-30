@@ -30,6 +30,7 @@ _BALANCES = BALANCE_TAGS.keys() | {
     "combined_noncurrent",
     "other_current_leases",
     "other_noncurrent_leases",
+    "conflicting_lease_locations",
     "unclassified_borrowings",
     "total_borrowings",
     "converted_common_shares",
@@ -114,6 +115,14 @@ def _flows(facts):
     return facts
 
 
+def _missing_quarter_fields(available, facts):
+    missing = available.difference(facts)
+    gross = {"interest_income", "interest_expense"}
+    if "interest_income_expense_net" in facts or gross <= facts.keys():
+        missing -= gross | {"interest_income_expense_net"}
+    return missing
+
+
 def standalone_quarter(current, previous, reported=None):
     if previous is None and _quarter_span(current.start, current.end):
         start, amounts = current.start, current.facts.copy()
@@ -131,7 +140,9 @@ def standalone_quarter(current, previous, reported=None):
         if previous[:2] != current[:2] or previous.end < current.start:
             raise ValueError("Expected matching cumulative periods")
         now, before = _flows(current.facts), _flows(previous.facts)
-        for key in _QUARTER_FLOWS.intersection(now, before).difference(amounts):
+        for key in _missing_quarter_fields(
+            _QUARTER_FLOWS.intersection(now, before), amounts
+        ):
             prior = before[key]
             if key in _EPS and "stock_split_ratio" in current.facts:
                 ratio = current.facts["stock_split_ratio"]
@@ -418,7 +429,7 @@ class History:
         return by_start, quarters, years
 
     def _earlier_quarter(self, current, previous, quarter, blocked):
-        missing = _FLOWS.intersection(blocked) - quarter.facts.keys()
+        missing = _missing_quarter_fields(_FLOWS.intersection(blocked), quarter.facts)
         if not missing:
             return quarter
         revisions = self.revised.get(current[1:3], {})

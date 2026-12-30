@@ -473,6 +473,20 @@ _DUE_LABELS = {
     "debt maturing within one year",
     "debt due within one year",
 }
+_LEASE_DEBT_LABELS = {
+    "current_finance_leases": _SHORT_DEBT
+    | _DUE_LABELS
+    | {
+        "current maturities of long term debt",
+        "current portion of long term debt",
+        "short term borrowings and current maturities of long term debt",
+    },
+    "noncurrent_finance_leases": {
+        "long term debt",
+        "long term debt net",
+        "long term debt less current maturities",
+    },
+}
 
 
 def _debt_field(name, label, value, table):
@@ -596,7 +610,7 @@ def _operating_total(label, value, rows):
     return len(amounts) == 3 and change == value + sum(amounts.values())
 
 
-def _amounts(doc, contexts, cover, units, dates):
+def _amounts(doc, contexts, cover, units, dates, lease_locations, included_leases):
     groups = defaultdict(list)
     lease_rows = defaultdict(set)
     parts = defaultdict(list)
@@ -679,11 +693,14 @@ def _amounts(doc, contexts, cover, units, dates):
             ):
                 continue
         if name in _LEASES:
-            lease_rows[ctx, name].update(
+            labels = {
                 label
                 for label in _labels(next(node.iterancestors("{*}tr"), ()))
                 if "debt" in label or "borrowings" in label or "liabilities" in label
-            )
+            }
+            lease_rows[ctx, name].update(labels)
+            if value:
+                lease_locations[ctx, name].update(labels)
         groups[ctx, table].append((tag, node, name, rank, value))
 
     for (ctx, table), rows in groups.items():
@@ -771,6 +788,10 @@ def _amounts(doc, contexts, cover, units, dates):
                 inclusive, lease = _IN_DEBT[name]
                 if label in lease_rows.get((ctx, lease), ()):
                     name = inclusive
+                    if label in lease_locations.get((ctx, lease), ()) and not (
+                        "other" in label and "liabilities" in label
+                    ):
+                        included_leases.add((ctx, lease))
             decimals = node.get("decimals", "INF")
             precision = -int(decimals) if re.fullmatch(r"-?\d{1,2}", decimals) else -100
             yield ctx, name, (rank, precision, value)
@@ -985,16 +1006,36 @@ def _read(document, annual_report, view="all"):
 
     periods = defaultdict(lambda: defaultdict(list))
     splits = {}
+    lease_locations = defaultdict(set)
+    included_leases = set()
     for doc in documents:
         notes = schedules.get((doc, cover)) if view != "filed" else None
         dates = _quarter_dates(notes, contexts, cover) if notes else {}
-        for ctx, name, candidate in _amounts(doc, contexts, cover, units, dates):
+        for ctx, name, candidate in _amounts(
+            doc, contexts, cover, units, dates, lease_locations, included_leases
+        ):
             if name == "stock_split_ratio":
                 ratio = candidate[2]
                 if splits.setdefault(ctx.end, ratio) != ratio:
                     raise ValueError("Conflicting stock split ratios")
             else:
                 periods[ctx][name].append(candidate)
+    for (ctx, name), labels in lease_locations.items():
+        if (
+            not ctx.start
+            and any("other" in label and "liabilities" in label for label in labels)
+            and (
+                (ctx, name) in included_leases
+                or any(
+                    label.removeprefix("finance leases ")
+                    .removeprefix("finance lease ")
+                    .removesuffix(" note")
+                    in _LEASE_DEBT_LABELS[name]
+                    for label in labels
+                )
+            )
+        ):
+            periods[ctx]["conflicting_lease_locations"].append((0, 0, Decimal(1)))
     if splits:
         periods[cover]["stock_split_ratio"].append((0, 0, prod(splits.values())))
     resolved = {ctx: _resolve(fields) for ctx, fields in periods.items()}
