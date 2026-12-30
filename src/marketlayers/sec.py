@@ -177,7 +177,8 @@ class Filings:
             raise ValueError("Invalid SEC filing location")
         base = f"{_SEC}/Archives/edgar/data/{int(cik)}/{number.replace('-', '')}/"
         with _cached(root, base + name) as document:
-            linked = Path(name).stem + "_d2.htm"
+            stem = Path(name).stem
+            linked = (stem[:-3] if stem.endswith("_d2") else stem + "_d2") + ".htm"
             extra = form == "10-K" and re.search(
                 rb"""href\s*=\s*['"]""" + re.escape(linked.encode()) + rb"""['"]""",
                 document,

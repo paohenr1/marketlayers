@@ -270,7 +270,15 @@ def _cover_date(node):
                 raise ValueError("Invalid filing date continuation")
             text += "".join(node.itertext())
     text = " ".join(text.replace(",", " ").split())
-    for fmt in ("%Y-%m-%d", "%B %d %Y", "%b %d %Y", "%m/%d/%Y", "%m-%d-%Y"):
+    for fmt in (
+        "%Y-%m-%d",
+        "%B %d %Y",
+        "%b %d %Y",
+        "%d %B %Y",
+        "%d %b %Y",
+        "%m/%d/%Y",
+        "%m-%d-%Y",
+    ):
         try:
             return datetime.strptime(text, fmt).date()
         except ValueError:
@@ -278,26 +286,27 @@ def _cover_date(node):
     raise ValueError("Unrecognized filing end date")
 
 
-def _cover(root, contexts):
+def _cover(documents, contexts):
     covers = set()
     issuers = set()
-    for node in root.iter(_IX + "nonNumeric"):
-        ctx = contexts.get(node.get("contextRef"))
-        if ctx is None or ctx.member:
-            continue
-        prefix, _, name = node.get("name", "").strip().partition(":")
-        if name not in {"EntityCentralIndexKey", "DocumentPeriodEndDate"}:
-            continue
-        if not node.nsmap.get(prefix, "").startswith(_DEI):
-            continue
-        if name == "EntityCentralIndexKey":
-            issuers.add("".join(node.itertext()).strip().zfill(10))
-        elif ctx.start:
-            if ctx.end != _cover_date(node) or ctx.start > ctx.end:
-                raise ValueError("Inconsistent filing period")
-            covers.add(ctx)
-    if len(covers) != 1:
-        raise ValueError("Missing or ambiguous filing period")
+    for root in documents:
+        for node in root.iter(_IX + "nonNumeric"):
+            ctx = contexts.get(node.get("contextRef"))
+            if ctx is None or ctx.member:
+                continue
+            prefix, _, name = node.get("name", "").strip().partition(":")
+            if name not in {"EntityCentralIndexKey", "DocumentPeriodEndDate"}:
+                continue
+            if not node.nsmap.get(prefix, "").startswith(_DEI):
+                continue
+            if name == "EntityCentralIndexKey":
+                issuers.add("".join(node.itertext()).strip().zfill(10))
+            elif ctx.start:
+                if ctx.end != _cover_date(node) or ctx.start > ctx.end:
+                    raise ValueError("Inconsistent filing period")
+                covers.add(ctx)
+        if len(covers) != 1:
+            raise ValueError("Missing or ambiguous filing period")
     cover = covers.pop()
     if issuers - {cover.cik}:
         raise ValueError("Inconsistent filing issuer")
@@ -630,7 +639,6 @@ def _read(document, annual_report, quarter=False):
     parser = etree.XMLParser(resolve_entities=False, collect_ids=False)
     root = etree.fromstring(document, parser)
     contexts = _contexts(root)
-    cover = _cover(root, contexts)
     units = _units(root)
     documents = [root]
     if annual_report is not None:
@@ -639,17 +647,28 @@ def _read(document, annual_report, quarter=False):
         attached_title = attachment.findtext(".//{*}title", "").strip()
         if (
             not title
-            or not re.fullmatch(re.escape(title) + r"_d\d+", attached_title)
-            or (cover.end - cover.start).days < 350
+            or not attached_title
+            or not (
+                re.fullmatch(re.escape(title) + r"_d\d+", attached_title)
+                or title == attached_title + "_d2"
+            )
         ):
             raise ValueError("Unmatched annual report")
-        for key, ctx in _contexts(attachment).items():
-            if contexts.setdefault(key, ctx) != ctx or ctx.cik != cover.cik:
+        attached_contexts = _contexts(attachment)
+        for key, ctx in attached_contexts.items():
+            if contexts.setdefault(key, ctx) != ctx:
                 raise ValueError("Conflicting annual report context")
         for key, unit in _units(attachment).items():
             if units.setdefault(key, unit) != unit:
                 raise ValueError("Conflicting annual report unit")
         documents.append(attachment)
+
+    cover = _cover(documents, contexts)
+    if annual_report is not None:
+        if (cover.end - cover.start).days < 350:
+            raise ValueError("Unmatched annual report")
+        if any(ctx.cik != cover.cik for ctx in attached_contexts.values()):
+            raise ValueError("Conflicting annual report context")
 
     periods = defaultdict(lambda: defaultdict(list))
     splits = {}
