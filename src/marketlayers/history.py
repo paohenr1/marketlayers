@@ -12,6 +12,7 @@ from .metrics import (
     _decimal_facts,
     _gross,
     _income_amounts,
+    _share_counts,
     amortization,
     cash,
     cost_fields,
@@ -181,6 +182,11 @@ def standalone_quarter(current, previous, reported=None):
     if reported:
         if reported[:3] != (current.cik, start, current.end):
             raise ValueError("Reported quarter does not match")
+        if (
+            "annual_basic_shares" in amounts
+            and _share_counts(reported.facts)[1] is not None
+        ):
+            del amounts["annual_basic_shares"]
         amounts.update(reported.facts)
     calculated = set(reported.calculated) if isinstance(reported, Period) else set()
     if previous:
@@ -243,14 +249,7 @@ def trailing_year(*periods):
 def _with_quarter_shares(period, quarter):
     if not quarter or "basic_shares" not in quarter.facts:
         return period
-    if period.facts.keys() & {
-        "common_shares",
-        "converted_common_shares",
-        "pooled_common_shares",
-        "issued_shares",
-        "basic_shares",
-        "quarterly_basic_shares",
-    }:
+    if _share_counts(period.facts)[1] is not None:
         return period
     return period._replace(
         facts=period.facts | {"quarterly_basic_shares": quarter.facts["basic_shares"]}
@@ -258,10 +257,18 @@ def _with_quarter_shares(period, quarter):
 
 
 def _closing(period):
-    return Metrics(
+    balances = Metrics(
         ((k, v) for k, v in period.facts.items() if k in _BALANCES),
         currency=period.currency,
     )
+    if (
+        balances
+        and "basic_shares" in period.facts
+        and is_annual(period)
+        and _share_counts(balances)[1] is None
+    ):
+        balances["annual_basic_shares"] = period.facts["basic_shares"]
+    return balances
 
 
 def _closing_period(period, years, quarters):

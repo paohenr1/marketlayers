@@ -396,11 +396,23 @@ def _payout(facts, parent):
         return _ratio(abs(per_share), facts["diluted_eps"])
 
 
-def _valuation(facts, equity, net_debt, price):
-    preferred = facts.get("preferred_equity", 0)
+def _share_counts(facts):
     shares = _first(facts, "converted_common_shares", "common_shares")
     if shares is None:
         shares = _less(facts.get("issued_shares"), facts.get("treasury_shares", 0))
+        if shares is not None and shares < 0:
+            shares = None
+    count = facts.get("pooled_common_shares", shares)
+    if count is None:
+        count = _first(
+            facts, "basic_shares", "quarterly_basic_shares", "annual_basic_shares"
+        )
+    return shares, count
+
+
+def _valuation(facts, equity, net_debt, price):
+    preferred = facts.get("preferred_equity", 0)
+    shares, count = _share_counts(facts)
     book = facts.get("tangible_book_value")
     if book is None and equity is not None:
         intangible = facts.get("goodwill_and_intangibles")
@@ -418,9 +430,6 @@ def _valuation(facts, equity, net_debt, price):
         book = equity - preferred - intangible - facts.get("crypto_assets", 0)
     yield "tangible_book_value", book
     per_share = facts.get("tangible_book_value_per_share")
-    count = facts.get("pooled_common_shares", shares)
-    if count is None:
-        count = _first(facts, "basic_shares", "quarterly_basic_shares")
     if per_share is None and book is not None and count is not None and count > 0:
         common_book = book - facts.get("general_partner_equity", 0)
         if "preferred_equity" not in facts:

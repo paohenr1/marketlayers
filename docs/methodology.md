@@ -457,10 +457,13 @@ Use a disclosed conversion for share classes with different rights. Classes
 with equal economic participation can share a book value calculation even
 when their prices differ. For book value per share only, use basic
 weighted-average shares as a last resort if a compatible closing count is
-unavailable. For trailing periods without a full-year count, use the standalone
-quarter ending on the same date (`quarterly_basic_shares`). This can differ
-from the closing count. Never use diluted shares for this fallback or weighted-average
-shares for market capitalization.
+unavailable. Treat a negative count derived from issued and treasury shares
+as unavailable. For trailing periods without a full-year count, use the standalone
+quarter ending on the same date (`quarterly_basic_shares`). For Q4 book value
+per share, if the quarterly basic count is also missing, use the fiscal year's
+basic average ending on that date (`annual_basic_shares`). Issuance and buybacks
+can make either average differ from the closing count. Never use diluted shares
+for this fallback or weighted-average shares for market capitalization.
 
 For partnerships, use outstanding common limited partner units as
 `pooled_common_shares` for book value per unit. Start with total tangible
