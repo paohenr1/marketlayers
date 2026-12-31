@@ -550,6 +550,10 @@ _STATEMENT_ROWS = {
     ),
 }
 BEFORE_CREDIT_LOSSES = r"net operating income before .*(?:credit losses|impairment).*"
+_BANK_TOTALS = {
+    "InterestRevenueExpense": ("net_interest_income", None),
+    "RevenueAndOperatingIncome": ("revenue", None),
+}
 _INCOME_ROWS = {
     "RevenueAndOperatingIncome": (
         "revenue",
@@ -578,7 +582,7 @@ _INCOME_ROWS = {
     ),
     "InterestRevenueExpenseNet": (
         "interest_income_expense_net",
-        r"interest (?:(?:expense income|income expense) )?net",
+        r"net interest income|interest (?:(?:expense income|income expense) )?net",
     ),
     "InvestmentIncomeInterest": ("interest_income_expense_net", "interest income net"),
 }
@@ -720,6 +724,11 @@ _ALTERNATIVES = {
     for prefix in ("", "Adjusted", "NonGAAP")
 }
 _REVENUE_ALIASES = {t for t, v in _ALTERNATIVES.items() if v[0] == "revenue"}
+_BANK_COMPONENTS = {
+    "noninterestincome": "noninterest_income",
+    "interestincomeexpensenet": "interest_income_expense_net",
+    "interestrevenueexpensenet": "interest_income_expense_net",
+}
 _COMBINED_CAPEX = re.compile("CapitalExpenditures.*Investments")
 _COST_TAGS = set(FLOW_TAGS["cost_of_revenue"].split())
 _COST_TOTALS = _COST_TAGS | {FLOW_TAGS["gross_profit"]}
@@ -1599,6 +1608,10 @@ class _Reader:
                     ctx = ctx._replace(member="")
                 if not unit and (alias := _ALTERNATIVES.get(tag.lower())):
                     name, rank, unit = alias
+                elif not unit and (
+                    component := _BANK_COMPONENTS.get(tag.lower().rstrip("0123456789"))
+                ):
+                    name, rank, unit = component, 1, "money"
                 elif not unit and tag.startswith("RevenueFrom"):
                     name, rank, unit = "revenue", _SALES_COMPONENT, "money"
                 elif (
@@ -1754,6 +1767,17 @@ class _Reader:
         statement_rows = (
             _STATEMENT_ROWS if primary or balance else _INCOME_ROWS if income else {}
         )
+        if (
+            table is None
+            and ctx.start
+            and _BANK_TOTALS.keys()
+            <= {
+                tag
+                for tag, node, *_ in rows
+                if tag in _BANK_TOTALS and not _in_note(node)
+            }
+        ):
+            statement_rows = _BANK_TOTALS
         if groups := self.components.get((ctx, table)):
             yield from _components(ctx, groups, amounts)
         classified = defaultdict(dict)
