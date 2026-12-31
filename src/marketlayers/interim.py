@@ -59,8 +59,10 @@ _INCOME = _fields(
 )
 
 _LIABILITY_GROUP = re.compile(r"(?:total )?((?:non[- ]?)?current liabilities)")
+_NCI = r"(?:attributable to )?non.?controlling interests?"
 _DEBT = {
-    "short_term_borrowings": r"short.term (?:bank )?(?:borrowings|loans?|debts?)|bank indebtedness",
+    "short_term_borrowings": r"short.term (?:bank )?(?:borrowings?|loans?|debts?)|bank indebtedness",
+    "current_maturities": r"long.term (?:debt|borrowings) due within (?:one|1) year",
     "total_debt": r"total (?:borrowings|debt)",
     "combined_current": CURRENT_LOANS,
     "debt_noncurrent": r"long.term (?:loans?|borrowings|debt) net of current (?:portion|maturities)",
@@ -68,14 +70,16 @@ _DEBT = {
 _BALANCE = _fields(
     total_assets="total assets",
     current_assets="(?:total )?current assets",
-    total_liabilities="total liabilities",
+    total_liabilities="(?:total )?liabilities",
     current_liabilities="(?:total )?current liabilities",
     cash_and_equivalents="cash and cash equivalents",
     goodwill="goodwill",
+    goodwill_and_intangibles="goodwill and (?:other )?intangible assets",
     other_intangibles="(?:other )?intangible assets(?: net)?",
-    parent_equity=r"(?:total )?(?:stock|share)holders['’]? equity|(?:total )?equity attributable to (?!non).+",
+    preferred_equity="preferred shares",
+    parent_equity=r"(?:total )?(?:(?:parent )?company )?(?:stock|share)holders['’]? equity(?: \(deficit\))?|(?:total )?equity attributable to (?!non).+|attributable to (?:shareholders|owners) of .+|controlling interests",
     consolidated_equity="total equity",
-    noncontrolling_equity="non.?controlling interests?",
+    noncontrolling_equity=_NCI,
     **_DEBT,
     due_liabilities=r"current portion of long.term liabilities|long.term liabilities - current portion",
 )
@@ -339,6 +343,43 @@ def _align(heads):
             heads[index] = heads[first][0], heads[last][1], text
 
 
+def _balance_groups(body, heading):
+    def amounts(row):
+        return [x for _, _, x in row if _NUMBER.fullmatch(x)]
+
+    groups = []
+    assets = None
+    subtotal = False
+    for i, cells in enumerate(body):
+        if len(cells) > 1 and (group := _LIABILITY_GROUP.fullmatch(cells[0][2])):
+            groups.append(group[1])
+        if not cells[0][0] or any(re.search("[a-z]", x) for _, _, x in cells):
+            continue
+        following = body[i + 1] if i + 1 < len(body) else []
+        before_liabilities = len(following) == 1 and following[0][2].startswith(
+            "liabilities"
+        )
+        end_of_assets = (
+            not following and subtotal and "current assets" in heading and not groups
+        )
+        if assets is None and (before_liabilities or end_of_assets):
+            assets = amounts(cells)
+            body[i] = [(0, 1, "total assets"), *cells]
+        elif (
+            assets
+            and amounts(cells) != assets
+            and (
+                amounts(following) == assets
+                or i
+                and "controlling interest" in body[i - 1][0][2]
+            )
+        ):
+            body[i] = [(0, 1, "total equity"), *cells]
+        else:
+            subtotal = True
+    return groups
+
+
 def _statement(table, title, start, end, year):
     rows = _rows(table)
     heads = []
@@ -484,12 +525,10 @@ def _statement(table, title, start, end, year):
     groups = []
     if kind == "balance":
         body = list(body)
-        groups = [
-            m[1]
-            for cells in body
-            if len(cells) > 1 and (m := _LIABILITY_GROUP.fullmatch(cells[0][2]))
-        ]
+        groups = _balance_groups(body, heading)
         first = groups[0] if groups else "liabilities"
+        if section == "current" and heading.endswith("assets current"):
+            section = "current assets"
         if "liabilities" in heading and not _LIABILITY_GROUP.fullmatch(section):
             section = first
     for cells in body:
@@ -536,8 +575,10 @@ def _statement(table, title, start, end, year):
         if label == "profit" and previous == "total taxes":
             label = "net profit"
         prior, previous = previous, label
-        if len(cells) == 1:
+        if len(cells) == 1 and cells[0] == label_cell:
             section = prior if label == "attributable to" else label
+            if label == "current" and prior in {"assets", "liabilities"}:
+                section = "current " + prior
             if kind == "balance" and label in {
                 "liabilities",
                 "equity and liabilities",
@@ -607,6 +648,8 @@ def _statement(table, title, start, end, year):
         exponent = scale
         if field:
             name = field.lastgroup
+            if name == "parent_equity" and re.fullmatch(_NCI, prior):
+                name = "consolidated_equity"
             if name == "revenue":
                 sales = True
                 rank = (
