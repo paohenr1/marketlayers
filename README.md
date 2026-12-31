@@ -4,8 +4,8 @@ MarketLayers is a Python library for calculating financial metrics from SEC fili
 Look up a ticker or supply local Inline XBRL filings.
 No API key is required.
 
-The library is in development. The reader covers standard US GAAP tags in
-Inline XBRL. Company-specific tags and reclassifications can leave gaps or
+The library is in development. The reader recognizes US GAAP tags and a
+subset of standard IFRS tags. Company-specific tags and reclassifications can leave gaps or
 make periods incomparable. Check the filing before relying on a result.
 
 ## Installation
@@ -34,32 +34,67 @@ print(apple.roic(), apple.roe(), apple.roa())
 ```
 
 Creating a company makes no requests. The first two calls share the latest
-10-K and any linked annual report. Free cash flow is in dollars. Gross margin
+annual filing and any linked statements. Free cash flow is in USD by default. Gross margin
 and growth are fractions. Revenue growth uses reported revenue at the two
 endpoints, even if the company changed its business mix. It uses a matching comparative
-from the latest 10-K first and fetches an older 10-K only when needed.
+from the latest annual filing first and fetches an earlier filing only when needed.
 Missing inputs return `None`.
 
-Annual returns are fractions. `roe()` and `roa()` use average equity and
-average assets. `roic()` estimates after-tax operating income divided by
-average invested capital, subtracting cash when available at both dates.
-The methods use the opening balance sheet in the latest 10-K first.
-If needed, they look for the preceding 10-K. When average capital is
-unavailable, `roic()` can use closing debt plus equity.
+Returns are fractions. ROA, ROE and ROIC use average balances when available,
+otherwise closing balances. They do not fetch another filing solely for opening
+balances. ROIC uses after-tax operating income and deducts cash from average
+capital only when available at both dates. Its final tax estimate is 21% for
+US companies and companies with unknown domicile.
+
+MarketLayers prefers conventional reported amounts, then company-reported
+adjusted equivalents, before calculating or estimating missing values.
+Results can combine adjusted and conventional inputs. EBIT and operating
+income can substitute for one another. Partial costs or capital spending can
+overstate gross profit or free cash flow. Total debt can include finance
+leases with no maturity split. Partial debt, D&A and estimated share counts
+can affect ratios. Review the methodology before comparing issuers.
 
 Use `Company("AAPL", years=3)` for up to three fiscal years of history.
-`annual()` loads annual reports. `quarterly()` and `trailing()` also load
-10-Q filings, including newer quarters. The default is one fiscal year.
-Ticker lookups skip amendment forms.
-Lookup errors surface when you first request data.
+`annual()` loads 10-K, 20-F and 40-F annual reports. `quarterly()` and
+`trailing()` also load 10-Q filings, including newer quarters. For gaps,
+MarketLayers searches the issuer's 6-K filings for interim statements
+and results tables. It checks up to two documents per missing date.
+A half-year report can support a trailing year even when no standalone
+quarter is available. A series can be empty.
+The default is one fiscal year. Ticker lookups skip amendments.
+Lookup errors surface when you request data.
 
 Repeat lookups reuse compressed files in `%LOCALAPPDATA%\marketlayers\sec`
 on Windows or `~/.cache/marketlayers/sec` elsewhere. Pass `cache_dir` to
-choose a different parent folder. Filing lists expire after an hour and ticker
-lists after a day. Create a new `Company` to refresh expired metadata; existing
-instances reuse the metadata and reports they have loaded. When the ticker
-list refreshes, MarketLayers removes cached files older than seven days.
-You can delete the cache at any time.
+choose a different parent folder. Filing lists and search results expire
+after an hour and ticker lists after a day. Create a new `Company` to
+refresh expired metadata. Existing instances reuse the metadata and
+reports they have loaded. When the ticker list refreshes, MarketLayers
+removes cached files older than seven days. You can delete the cache at
+any time.
+
+## Select a reporting currency
+
+MarketLayers defaults to USD. For a filing in Canadian dollars, use
+`Company("CP", currency="CAD")` or `read_filing(document, currency="CAD")`.
+Both use the same reader. Changing the currency reuses cached originals.
+
+The reader selects amounts and per-share values reported in the requested
+currency. It leaves missing amounts out and performs no exchange-rate
+conversion. Check `.currency` on the company, filing, period or result of
+`calculate_metrics`. Supply any additional prices or spending in that currency.
+
+A US listing can report in another currency. This example requests quarterly
+revenue in the currency used in each company's financial statements.
+
+```python
+from marketlayers import Company, calculate_metrics
+
+for ticker, currency in [("TSM", "TWD"), ("BABA", "CNY")]:
+    company = Company(ticker, currency=currency, years=3)
+    for period in company.quarterly():
+        print(ticker, period.end, currency, calculate_metrics(period).get("revenue"))
+```
 
 ## Read a local filing
 
@@ -75,9 +110,9 @@ from marketlayers import calculate_metrics, read_filing
 filing = read_filing(Path("gww-20231231.htm").read_bytes())
 print(f"{filing.cik}: {filing.start} to {filing.end}")
 facts = filing.facts
-print(f"Revenue: {facts['revenue']:,.0f} USD")
-print(f"Total assets: {facts['total_assets']:,.0f} USD")
-print(f"Operating cash flow: {facts['operating_cash_flow']:,.0f} USD")
+print(f"Revenue: {facts['revenue']:,.0f} {filing.currency}")
+print(f"Total assets: {facts['total_assets']:,.0f} {filing.currency}")
+print(f"Operating cash flow: {facts['operating_cash_flow']:,.0f} {filing.currency}")
 print(f"Gross margin: {calculate_metrics(filing)['gross_margin']:.2%}")
 ```
 
@@ -98,9 +133,11 @@ six months. Missing fields are omitted.
 
 ## Read one company's history
 
-Put one original 10-K or 10-Q per reporting date in a directory. Supply
-a filing together with its annual report if its financial statements are in
-a separate exhibit. The local reader makes no network requests.
+Supply one original Inline XBRL filing per reporting date. When an annual
+report or 6-K has a separate tagged financial statement exhibit, pass the
+pair together, for example `Company([(cover_bytes, exhibit_bytes)])`.
+The local reader makes no network requests. Untagged 6-K tables require
+ticker lookup to establish the issuer and fiscal calendar.
 
 ```python
 from pathlib import Path
@@ -118,7 +155,8 @@ print(calculate_metrics(latest).get("free_cash_flow"))
 The generator reads one filing at a time. Reuse the same `Company` for
 additional queries. The example assumes at least one annual filing.
 Use `company.trailing()` for twelve-month periods. Each series runs from
-oldest to newest.
+oldest to newest. A later filing's comparative figures can fill missing
+interim dates within the fiscal years you requested.
 
 See the [field reference](docs/methodology.md#available-fields) for input names
 and date selection, and [financial methodology](docs/methodology.md)

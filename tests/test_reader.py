@@ -3,6 +3,9 @@ from decimal import Decimal
 import pytest
 
 from marketlayers import (
+    Company,
+    calculate_metrics,
+    growth,
     read_comparatives,
     read_facts,
     read_filing,
@@ -64,7 +67,7 @@ def test_duration_balance_and_signed_amounts():
     assert prior.start == "2024-04-01" and prior.facts == {"revenue": 400000}
 
 
-def test_wrong_unit_segment_nil_and_conflicts_do_not_change_other_fields():
+def test_wrong_units_and_segments_are_ignored_and_first_equal_rank_wins():
     document = _document("""
       <ix:nonFraction name="us-gaap:NetIncomeLoss" contextRef="part" unitRef="u">7</ix:nonFraction>
       <ix:nonFraction name="us-gaap:NetIncomeLoss" contextRef="ytd" unitRef="s">1</ix:nonFraction>
@@ -72,35 +75,71 @@ def test_wrong_unit_segment_nil_and_conflicts_do_not_change_other_fields():
       <ix:nonFraction name="us-gaap:Revenues" contextRef="ytd" unitRef="u">1234001</ix:nonFraction>
     """)
     assert read_filing(document).facts == {
+        "revenue": 1234000,
         "parent_net_income": -1230,
         "cost_of_revenue": 0,
     }
     with pytest.raises(ValueError, match="issuer"):
         read_facts(document, cik="9999", start="2025-01-01", end="2025-06-30")
-    with pytest.raises(ValueError, match="annual report"):
-        read_filing(document, annual_report=b"<html><title>other_issuer</title></html>")
+
+
+def test_interim_cover_and_statement_must_belong_together():
+    cover = b"""
+    <html xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"
+          xmlns:dei="http://xbrl.sec.gov/dei/2025"
+          xmlns:issuer="https://example.org/20250630">
+      <ix:nonNumeric name="dei:DocumentType" contextRef="ytd">6-K</ix:nonNumeric>
+    </html>"""
+    statement = _document().replace(
+        b"<html ", b'<html xmlns:issuer="https://example.org/20250630" '
+    )
+    (quarter,) = Company([(cover, statement)]).quarterly()
+    assert quarter.facts == {"revenue": 700000}
+    with pytest.raises(ValueError, match="Unmatched"):
+        Company([(cover, statement.replace(b"example.org", b"other.org"))])
 
 
 def test_ambiguous_resource_or_cover_is_refused():
+    focus = '<ix:nonNumeric name="cover:DocumentFiscalPeriodFocus" contextRef="ytd">Q2</ix:nonNumeric>'
+    with_focus = _document(focus)
+    fallback = with_focus.replace(b"cover:DocumentPeriodEndDate", b"cover:Other")
+    assert read_filing(fallback).end == "2025-06-30"
     with pytest.raises(ValueError, match="context"):
         read_filing(_document(_context("q", "2025-03-30", "2025-06-30")))
     with pytest.raises(ValueError, match="period"):
-        read_filing(_document().replace(b"June 30", b"June 29"))
+        read_filing(with_focus.replace(b"June 30", b"June 29"))
 
 
-def test_statement_total_takes_precedence_over_partial_expense():
+def test_currency_keeps_amounts_and_per_share_values_on_the_same_basis():
     document = _document("""
-      <table>
-        <tr><td>Depreciation and amortization excluding cost of sales</td>
-          <td><ix:nonFraction name="us-gaap:DepreciationAndAmortization" contextRef="ytd" unitRef="u">30</ix:nonFraction></td></tr>
-      </table>
-      <table>
-        <tr><td>Depreciation and amortization</td>
-          <td><ix:nonFraction name="us-gaap:DepreciationDepletionAndAmortization" contextRef="ytd" unitRef="u">40</ix:nonFraction></td></tr>
-        <tr><td><ix:nonFraction name="us-gaap:NetCashProvidedByUsedInOperatingActivities" contextRef="ytd" unitRef="u">75</ix:nonFraction></td></tr>
-        <tr><td><ix:nonFraction name="us-gaap:NetCashProvidedByUsedInInvestingActivities" contextRef="ytd" unitRef="u">20</ix:nonFraction></td></tr>
-      </table>
+      <xbrli:unit id="m"><xbrli:measure>iso4217:CAD</xbrli:measure></xbrli:unit>
+      <xbrli:unit id="eps"><xbrli:divide>
+        <xbrli:unitNumerator><xbrli:measure>iso4217:CAD</xbrli:measure></xbrli:unitNumerator>
+        <xbrli:unitDenominator><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unitDenominator>
+      </xbrli:divide></xbrli:unit>
+      <ix:nonFraction name="us-gaap:Revenues" contextRef="ytd" unitRef="m">500</ix:nonFraction>
+      <ix:nonFraction name="us-gaap:EarningsPerShareBasic" contextRef="ytd" unitRef="eps">2</ix:nonFraction>
     """)
-    assert read_filing(document).facts["cash_flow_da"] == 40
-    mixed = document.replace(b"amortization</td>", b"amortization and impairment</td>")
-    assert "cash_flow_da" not in read_filing(mixed).facts
+    usd = read_filing(document)
+    cad = read_filing(document, currency="CAD")
+    assert usd.currency == "USD" and "basic_eps" not in usd.facts
+    assert cad.facts == {"revenue": 500, "basic_eps": 2}
+    results = calculate_metrics(cad)
+    assert results.currency == "CAD" and "gross_profit" not in results
+    with pytest.raises(ValueError, match="currencies"):
+        growth(cad, usd._replace(start="2024-01-01", end="2024-06-30"))
+
+
+def test_adjusted_amount_precedes_calculation_but_yields_to_reported_total():
+    document = _document("""
+      <ix:nonFraction xmlns:x="urn:example" name="x:AdjustedGrossProfit" contextRef="ytd" unitRef="u">42</ix:nonFraction>
+      <ix:nonFraction xmlns:x="urn:example" name="x:AdjustedEBITDA" contextRef="ytd" unitRef="u">21</ix:nonFraction>
+    """)
+    metrics = calculate_metrics(read_filing(document))
+    assert metrics["gross_profit"] == 42
+    assert metrics["ebitda"] == 21
+    conventional = document.replace(
+        b"</html>",
+        b'<ix:nonFraction name="us-gaap:GrossProfit" contextRef="ytd" unitRef="u">40</ix:nonFraction></html>',
+    )
+    assert calculate_metrics(read_filing(conventional))["gross_profit"] == 40

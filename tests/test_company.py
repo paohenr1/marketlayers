@@ -19,16 +19,23 @@ ANNUAL = b"""
 <ix:nonFraction name="g:Revenues" contextRef="y" unitRef="usd">100</ix:nonFraction>
 <ix:nonFraction name="g:GrossProfit" contextRef="y" unitRef="usd">40</ix:nonFraction>
 <ix:nonFraction name="g:CostOfRevenue" contextRef="y" unitRef="usd">59</ix:nonFraction>
+<x:context id="close"><x:entity><x:identifier>123</x:identifier></x:entity>
+<x:period><x:instant>2025-12-31</x:instant></x:period></x:context>
+<ix:nonFraction name="g:NetIncomeLoss" contextRef="y" unitRef="usd">10</ix:nonFraction>
+<ix:nonFraction name="g:OperatingIncomeLoss" contextRef="y" unitRef="usd">20</ix:nonFraction>
+<ix:nonFraction name="g:Assets" contextRef="close" unitRef="usd">200</ix:nonFraction>
+<ix:nonFraction name="g:StockholdersEquity" contextRef="close" unitRef="usd">80</ix:nonFraction>
+<ix:nonFraction name="g:DebtCurrent" contextRef="close" unitRef="usd">20</ix:nonFraction>
 </html>"""
 
 
 def test_local_and_ticker_results_share_one_cached_filing(tmp_path, monkeypatch):
     requests = []
     index = {
-        "form": ["10-K"],
-        "reportDate": ["2025-12-31"],
-        "accessionNumber": ["0000000123-26-000001"],
-        "primaryDocument": ["annual.htm"],
+        "form": ["10-K", "40-F"],
+        "reportDate": ["2025-12-31", "2024-12-31"],
+        "accessionNumber": ["0000000123-26-000001", "0000000123-25-000001"],
+        "primaryDocument": ["annual.htm", "older.htm"],
     }
     documents = {
         "company_tickers.json": dumps({"0": {"ticker": "EX", "cik_str": 123}}).encode(),
@@ -51,8 +58,110 @@ def test_local_and_ticker_results_share_one_cached_filing(tmp_path, monkeypatch)
     assert not requests
     with pytest.raises(ValueError, match="issuer"):
         company.annual()
-    documents["annual.htm"] = ANNUAL
+    documents["annual.htm"] = ANNUAL.replace(
+        b"</html>",
+        b"""
+        <x:unit id="other"><x:measure>i:CAD</x:measure></x:unit>
+        <ix:nonFraction name="g:Revenues" contextRef="y" unitRef="other">120</ix:nonFraction>
+        <ix:nonFraction name="g:GrossProfit" contextRef="y" unitRef="other">30</ix:nonFraction>
+        </html>""",
+    )
     assert company.gross_margin() == local.gross_margin()
+    assert company.roa() == Decimal(".05")
+    assert company.roe() == Decimal(".125")
+    assert company.roic() == Decimal(".158")
     assert calculate_metrics(company.annual()[0])["gross_margin"] == Decimal("0.40")
     assert Company("EX", cache_dir=tmp_path).annual() == local.annual()
+    cad = Company("EX", cache_dir=tmp_path, currency="cad")
+    assert cad.currency == cad.annual()[0].currency == "CAD"
+    assert cad.gross_margin() == Decimal("0.25")
     assert requests == [*documents, "annual.htm"]
+
+    namespace = b'xmlns:ex="https://example.org/20241231"'
+    cover = ANNUAL.split(b"<ix:nonFraction", 1)[0] + b"</html>"
+    documents["older.htm"] = cover.replace(b"<html", b"<html " + namespace).replace(
+        b"2025", b"2024"
+    )
+    documents["0000000123-25-000001-index.htm"] = b"""
+    <table><tr><td>2</td><td>Management Discussion</td>
+    <td><a>discussion.htm</a> iXBRL</td><td>EX-99.1</td><td>1400</td></tr>
+    <tr><td>3</td><td>Financial Statements</td>
+    <td><a>accounts.htm</a> iXBRL</td><td>EX-99.2</td><td>900</td></tr></table>"""
+    documents["accounts.htm"] = b"""
+    <html xmlns:ex="https://example.org/20241231"
+          xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"
+          xmlns:f="https://xbrl.ifrs.org/taxonomy/2024-03-27/ifrs-full">
+      <ix:nonFraction name="f:Revenue" contextRef="y" unitRef="usd"
+                      format="ixt:num-comma-decimal">80,50</ix:nonFraction>
+      <ix:nonFraction name="f:CostOfSales" contextRef="y" unitRef="usd">60</ix:nonFraction>
+    </html>"""
+    prior, latest = Company("EX", years=2, cache_dir=tmp_path).annual()
+    assert latest == local.annual()[0]
+    assert prior.end == "2024-12-31"
+    assert calculate_metrics(prior)["gross_profit"] == Decimal("20.50")
+
+
+@pytest.mark.parametrize(
+    "day, expected",
+    [(b"June 30", "2025-06-30"), (b"July 7", "2025-07-07"), (b"July 8", None)],
+)
+def test_interim_results_use_the_reported_quarter_and_selected_currency(
+    tmp_path, monkeypatch, day, expected
+):
+    number = "0000000123-25-000002"
+    recent = {
+        "form": ["10-K", "6-K"],
+        "reportDate": ["2025-12-31", "2025-08-15"],
+        "accessionNumber": ["0000000123-26-000001", number],
+        "primaryDocument": ["annual.htm", "cover.htm"],
+    }
+    hit = {
+        "_id": number + ":results.htm",
+        "_source": {
+            "ciks": ["0000000123"],
+            "adsh": number,
+            "form": "6-K",
+            "file_date": "2025-08-15",
+        },
+    }
+    documents = {
+        "company_tickers.json": dumps({"0": {"ticker": "EX", "cik_str": 123}}).encode(),
+        "CIK0000000123.json": dumps(
+            {"cik": 123, "filings": {"recent": recent, "files": []}}
+        ).encode(),
+        "annual.htm": ANNUAL,
+        "search-index": dumps({"hits": {"hits": [hit]}}).encode(),
+        "results.htm": b"""
+        <p>Condensed consolidated statements of income (in millions)</p>
+        <table>
+        <tr><th></th><th colspan="2">Three months ended June 30</th><th colspan="2">Six months ended June 30</th></tr>
+        <tr><th></th><th colspan="2">2025</th><th colspan="2">2025</th></tr>
+        <tr><th></th><th>RMB</th><th>US$</th><th>RMB</th><th>US$</th></tr>
+        <tr><td>Revenue</td><td>91</td><td>13</td><td>175</td><td>25</td></tr>
+        <tr><td>Gross profit</td><td>35</td><td>5</td><td>63</td><td>9</td></tr>
+        <tr><td>Operating (loss)/profit</td><td>(7)</td><td>(1)</td><td>14</td><td>2</td></tr>
+        <tr><td>Basic earnings per share</td></tr>
+        <tr><td>Profit for the period</td><td>0.70</td><td>0.10</td><td>1.40</td><td>0.20</td></tr>
+        <tr><td>Total comprehensive income</td><td>21</td><td>3</td><td>28</td><td>4</td></tr>
+        <tr><td>Owners of the company</td><td>14</td><td>2</td><td>21</td><td>3</td></tr>
+        </table>""".replace(b"June 30", day),
+    }
+
+    def download(url):
+        return documents.pop(url.partition("?")[0].rsplit("/", 1)[1])
+
+    monkeypatch.setattr("marketlayers.sec._download", download)
+    company = Company("EX", cache_dir=tmp_path)
+    assert company.annual()[0].facts["revenue"] == 100
+    assert "search-index" in documents
+    if expected is None:
+        assert not company.quarterly()
+        return
+    (quarter,) = company.quarterly()
+    assert (quarter.start, quarter.end) == ("2025-04-01", expected)
+    assert quarter.facts == {
+        "revenue": 13000000,
+        "gross_profit": 5000000,
+        "operating_income": -1000000,
+    }
+    assert not quarter.calculated

@@ -1,3 +1,4 @@
+import re
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
@@ -6,21 +7,30 @@ from itertools import pairwise
 from statistics import median
 
 from .metrics import (
-    OPERATING_BREAKDOWN,
     _decimal_facts,
+    _gross,
     _income_amounts,
     amortization,
     cash,
-    cost_of_revenue,
+    cost_fields,
     debt,
-    operating_expenses,
-    operating_income,
+    earnings,
+    operating_cash_flow,
     parent_equity,
     parent_income,
     pretax_income,
+    revenue,
 )
-from .models import Period, Report, is_annual, quarter_span
-from .reader import BALANCE_TAGS, FLOW_TAGS
+from .models import (
+    Metrics,
+    Period,
+    Report,
+    is_annual,
+    quarter_span,
+    reconciles,
+    same_currency,
+)
+from .reader import BALANCE_TAGS, CASH_PARTS, FLOW_FIELDS
 
 _BALANCES = BALANCE_TAGS.keys() | {
     "crypto_assets",
@@ -35,6 +45,7 @@ _BALANCES = BALANCE_TAGS.keys() | {
     "other_noncurrent_leases",
     "conflicting_lease_locations",
     "unclassified_borrowings",
+    "other_secured_financings",
     "total_borrowings",
     "converted_common_shares",
     "pooled_common_shares",
@@ -56,17 +67,13 @@ _SPLIT_FIELDS = {
     "dividend_per_share",
     "closing_price",
 }
-_FLOWS = (
-    FLOW_TAGS.keys() - _SPLIT_FIELDS - {"statutory_tax_rate", "stock_split_ratio"}
-) | {
+_FLOWS = (FLOW_FIELDS - _SPLIT_FIELDS - {"statutory_tax_rate", "stock_split_ratio"}) | {
     "net_interest_income",
-    "product_cost",
-    "service_cost",
     "common_dividends_with_equivalents",
     "ordinary_dividends_paid",
-    "da_excluding_intangible_amortization",
     "income_da",
     "note_da",
+    "depreciation_and_amortization",
     "property_purchases",
     "property_deposits",
 }
@@ -74,11 +81,8 @@ _QUARTER_FLOWS = _FLOWS | _EPS
 _CONTINUING_OPERATIONS = {
     "revenue",
     "cost_of_revenue",
-    "product_cost",
-    "service_cost",
     "gross_profit",
     "operating_income",
-    *OPERATING_BREAKDOWN,
     "operating_expenses",
     "costs_and_expenses",
     "pretax_income",
@@ -110,46 +114,51 @@ def _quarter_span(start, end):
     return quarter_span(date.fromisoformat(start), date.fromisoformat(end))
 
 
-def _one_issuer(periods):
+def _one_series(periods):
     if len({p.cik for p in periods}) > 1:
         raise ValueError("Mixed issuers")
+    if periods:
+        same_currency(*periods)
+
+
+def _fields(names, allowed=_FLOWS):
+    return (
+        allowed.intersection(names)
+        | cost_fields(names)
+        | {k for k in names if k.startswith("capex:")}
+    )
 
 
 def _flows(*periods):
     net = "interest_income_expense_net"
-    use_net = any(net in p.facts for p in periods)
-    use_cost = any("cost_of_revenue" in p.facts for p in periods)
+    cash = "operating_cash_flow"
+    needed = {k for k in (net, "cost_of_revenue") if any(k in p.facts for p in periods)}
+    if any(cash in p.facts and not CASH_PARTS <= p.facts.keys() for p in periods):
+        needed.add(cash)
     for period in periods:
         facts = period.facts
+        missing = needed - facts.keys()
+        extra = {}
         if (
-            "selling_general_administrative" in facts
-            and "operating_expenses" not in facts
+            "cost_of_revenue" in missing
+            and {"product_cost", "service_cost"} <= facts.keys()
         ):
-            facts = facts | {"operating_expenses": operating_expenses(facts)}
-        if (
-            use_cost
-            and "cost_of_revenue" not in facts
-            and (cost := cost_of_revenue(facts)) is not None
-        ):
-            facts = facts | {"cost_of_revenue": cost}
-        if (
-            "software_amortization" in facts
-            and "intangible_amortization" not in facts
-            and (amount := amortization(facts)) is not None
-        ):
-            facts = facts | {"intangible_amortization": amount}
-        if (
-            use_net
-            and net not in facts
-            and "interest_income" in facts
-            and "interest_expense" in facts
-        ):
-            facts = facts | {net: facts["interest_income"] - facts["interest_expense"]}
-        yield facts
+            extra["cost_of_revenue"] = sum(facts[k] for k in cost_fields(facts))
+        if cash in missing and (flow := operating_cash_flow(facts)) is not None:
+            extra[cash] = flow
+        if net in missing and {"interest_income", "interest_expense"} <= facts.keys():
+            extra[net] = facts["interest_income"] - facts["interest_expense"]
+        if (amort := amortization(facts)) is not None:
+            if "intangible_amortization" not in facts:
+                extra["intangible_amortization"] = amort
+            base = facts.get("da_excluding_intangible_amortization")
+            if base is not None and "cash_flow_da" not in facts:
+                extra["cash_flow_da"] = base + amort
+        yield {**facts, **extra} if extra else facts
 
 
-def _missing_quarter_fields(available, facts):
-    missing = available.difference(facts)
+def _missing_quarter_fields(names, facts, allowed=_FLOWS):
+    missing = _fields(names, allowed) - facts.keys()
     gross = {"interest_income", "interest_expense"}
     if "interest_income_expense_net" in facts or gross <= facts.keys():
         missing -= gross | {"interest_income_expense_net"}
@@ -157,13 +166,14 @@ def _missing_quarter_fields(available, facts):
 
 
 def standalone_quarter(current, previous, reported=None):
+    same_currency(current, previous, reported)
     if previous is None and _quarter_span(current.start, current.end):
         start, amounts = current.start, current.facts.copy()
     else:
         start = _next(previous.end) if previous else reported and reported.start
         if not start or start < current.start or not _quarter_span(start, current.end):
             raise ValueError("Expected one fiscal quarter")
-        amounts = {k: v for k, v in current.facts.items() if k in _BALANCES}
+        amounts = _closing(current)
     if reported:
         if reported[:3] != (current.cik, start, current.end):
             raise ValueError("Reported quarter does not match")
@@ -174,13 +184,8 @@ def standalone_quarter(current, previous, reported=None):
             raise ValueError("Expected matching cumulative periods")
         now, before = _flows(current, previous)
         for key in _missing_quarter_fields(
-            _QUARTER_FLOWS.intersection(now, before), amounts
+            now.keys() & before.keys(), amounts, _QUARTER_FLOWS
         ):
-            if (
-                key == "operating_expenses"
-                and "selling_general_administrative" in amounts
-            ):
-                continue
             prior = before[key]
             if key in _EPS and "stock_split_ratio" in current.facts:
                 ratio = current.facts["stock_split_ratio"]
@@ -193,8 +198,14 @@ def standalone_quarter(current, previous, reported=None):
     return Period(current.cik, start, current.end, amounts, frozenset(calculated))
 
 
+def _consecutive(periods):
+    return 364 <= _days(periods[0].start, periods[-1].end) <= 371 and all(
+        _next(a.end) == b.start for a, b in pairwise(periods)
+    )
+
+
 def trailing_year(*periods):
-    _one_issuer(periods)
+    _one_series(periods)
     if len(periods) == 1 and is_annual(periods[0]):
         return Period(*periods[0])
     if len(periods) == 3:
@@ -205,41 +216,73 @@ def trailing_year(*periods):
             and prior.start == year.start
             and prior.end < year.end
             and current.start == _next(year.end)
+            and 364 <= _days(start, current.end) <= 371
         ):
             raise ValueError("Expected comparable fiscal periods")
         signs = (-1, 1, 1)
     elif len(periods) == 4 and all(_quarter_span(p.start, p.end) for p in periods):
-        if any(_next(a.end) != b.start for a, b in pairwise(periods)):
+        if not _consecutive(periods):
             raise ValueError("Expected consecutive quarters")
-        current = periods[-1]
         start = periods[0].start
         signs = (1, 1, 1, 1)
     else:
         raise ValueError(
             "Expected a fiscal year, two comparable YTDs and a year, or four quarters"
         )
-    if not 364 <= _days(start, current.end) <= 371:
-        raise ValueError("Trailing window must span a year")
-    flows = list(_flows(*periods))
-    derived = {
-        k: sum(sign * f[k] for sign, f in zip(signs, flows))
-        for k in _FLOWS.intersection(*flows)
-    }
-    closing = {k: v for k, v in current.facts.items() if k in _BALANCES}
-    return Period(
-        current.cik, start, current.end, closing | derived, frozenset(derived)
+    result = _trailing_amounts(periods, signs, start)
+    current = periods[-1]
+    return (
+        _with_quarter_shares(result, current)
+        if _quarter_span(current.start, current.end)
+        else result
     )
 
 
+def _with_quarter_shares(period, quarter):
+    if not quarter or "basic_shares" not in quarter.facts:
+        return period
+    if period.facts.keys() & {
+        "common_shares",
+        "converted_common_shares",
+        "pooled_common_shares",
+        "issued_shares",
+        "basic_shares",
+        "quarterly_basic_shares",
+    }:
+        return period
+    return period._replace(
+        facts=period.facts | {"quarterly_basic_shares": quarter.facts["basic_shares"]}
+    )
+
+
+def _closing(period):
+    return Metrics(
+        ((k, v) for k, v in period.facts.items() if k in _BALANCES),
+        currency=period.currency,
+    )
+
+
+def _trailing_amounts(periods, signs, start):
+    current = periods[-1]
+    flows = list(_flows(*periods))
+    derived = {
+        k: sum(sign * f[k] for sign, f in zip(signs, flows))
+        for k in _fields(flows[0]).intersection(*flows[1:])
+    }
+    amounts = _closing(current)
+    amounts.update(derived)
+    return Period(current.cik, start, current.end, amounts, frozenset(derived))
+
+
 def growth(current, previous):
-    _one_issuer((current, previous))
+    _one_series((current, previous))
     if (
         not 364 <= _days(previous.end, current.end) - 1 <= 371
         or not 364 <= _days(previous.start, current.start) - 1 <= 371
     ):
         raise ValueError("Expected comparable periods one year apart")
-    now = current.facts | _income_amounts(_decimal_facts(current.facts))
-    old = previous.facts | _income_amounts(_decimal_facts(previous.facts))
+    now = {**current.facts, **_income_amounts(_decimal_facts(current.facts))}
+    old = {**previous.facts, **_income_amounts(_decimal_facts(previous.facts))}
     return {
         f"{k}_growth": (now[k] - old[k]) / abs(old[k])
         for k in _GROWTH & now.keys() & old.keys()
@@ -269,67 +312,151 @@ def _capital(facts):
         return equity + total
 
 
-def returns(current, opening=None, *, history=()):
-    return _calculate_returns(current, opening, history)[0]
-
-
-def _calculate_returns(current, opening, history):
-    facts = current.facts
+def returns(current, opening=None, *, history=(), tax_domicile=None):
+    facts = _decimal_facts(current.facts)
+    if tax_domicile is not None:
+        if not isinstance(tax_domicile, str) or not re.fullmatch(
+            "[a-zA-Z]{2}", tax_domicile
+        ):
+            raise ValueError("Expected a two-letter tax domicile")
+        tax_domicile = tax_domicile.upper()
     if opening and (opening.cik != current.cik or _next(opening.end) != current.start):
         raise ValueError("Expected the preceding balance sheet")
     history = [p for p in history if p.cik == current.cik and p.end < current.start]
+    same_currency(current, opening, *history)
     prior = next(
         (p.facts for p in history if is_annual(p) and _next(p.end) == current.start), {}
     )
-    before = prior | (opening.facts if opening else {})
+    before = _decimal_facts({**prior, **opening.facts} if opening else prior)
     parent = parent_income(facts)
     group = facts.get("consolidated_net_income")
     if group is None and parent is not None and "noncontrolling_income" in facts:
         group = parent + facts["noncontrolling_income"]
-    result, missing = {}, set()
+    result = {}
     income = parent if group is None else group
     if income is not None and "total_assets" in facts:
-        if "total_assets" not in before:
-            missing.add("return_on_assets")
-        elif assets := (facts["total_assets"] + before["total_assets"]) / 2:
-            result["return_on_assets"] = income / assets
-    for earnings, first, last in (
-        (parent, parent_equity(before), parent_equity(facts)),
-        (group, before.get("consolidated_equity"), facts.get("consolidated_equity")),
-    ):
-        if earnings is None or last is None:
-            continue
-        if first is None:
-            missing.add("return_on_equity")
-            continue
-        missing.discard("return_on_equity")
-        if first + last > 0:
-            result["return_on_equity"] = earnings / ((first + last) / 2)
-        break
-    operating = operating_income(facts)
+        assets = facts["total_assets"]
+        if "total_assets" in before:
+            assets = (assets + before["total_assets"]) / 2
+        if assets:
+            result["return_on_assets"] = Decimal(income) / assets
+    equity = parent_equity(facts)
+    if parent is not None and equity is not None:
+        first = parent_equity(before)
+        if (
+            "noncontrolling_equity" not in before
+            and "parent_equity" not in before
+            and ("parent_equity" in facts or "noncontrolling_equity" in facts)
+        ):
+            first = None
+        if first is not None:
+            equity = (equity + first) / 2
+        if equity > 0:
+            result["return_on_equity"] = Decimal(parent) / equity
+    sales = revenue(facts)
+    operating, _ = earnings(facts, sales, _gross(facts, sales))
     if operating is None or (capital := _capital(facts)) is None:
-        return result, missing
+        return result
     initial = _capital(before)
-    if initial is None:
-        missing.add("return_on_invested_capital")
-    else:
+    if initial is not None:
         capital = (initial + capital) / 2
         funds = cash(before), cash(facts)
         if None not in funds:
             capital -= sum(funds) / 2
     if capital <= 0:
-        return result, missing
+        return result
     rate = _effective(facts)
     if rate is None:
         rate = facts.get("statutory_tax_rate")
     if rate is None or not 0 <= rate <= 1:
-        rates = [r for p in history if (r := _effective(p.facts)) is not None]
+        rates = [
+            r for p in history if (r := _effective(_decimal_facts(p.facts))) is not None
+        ]
         rate = median(rates) if rates else facts.get("national_tax_rate")
-    if rate is not None and 0 <= rate <= 1:
-        result["return_on_invested_capital"] = operating * (1 - rate) / capital
-    else:
-        missing.add("return_on_invested_capital")
-    return result, missing
+    if rate is None or not 0 <= rate <= 1:
+        if tax_domicile not in (None, "US"):
+            return result
+        rate = Decimal("0.21")
+    result["return_on_invested_capital"] = operating * (1 - rate) / capital
+    return result
+
+
+_RECLASSIFICATIONS = (
+    ("interest_expense", "operating_interest_expense"),
+    ("interest_income_expense_net", "net_interest_income"),
+    ("short_term_borrowings", "current_maturities"),
+    ("current_maturities", "debt_noncurrent"),
+    ("debt_current", "debt_noncurrent"),
+    ("current_maturities_with_leases", "noncurrent_debt_with_leases"),
+)
+_BALANCE_TOTALS = {"total_liabilities", "consolidated_equity", "parent_equity"}
+
+
+def _reclassify(periods, p, old, merged):
+    facts = p.facts
+    if "da_excluding_intangible_amortization" in facts and "cash_flow_da" not in facts:
+        merged.pop("cash_flow_da", None)
+    pairs = _RECLASSIFICATIONS
+    if inputs := cost_fields(facts):
+        prior = cost_fields(old)
+        removed, added = prior - inputs, inputs - prior
+        for key in removed:
+            merged.pop(key)
+        if len(removed) == len(added) == 1 and all(
+            k.startswith("direct_cost:") for k in removed | added
+        ):
+            pairs = (*pairs, (removed.pop(), added.pop()))
+    added = [k for k in facts.keys() - old.keys() if k.startswith("capex:")]
+    if len(added) == 1 and facts[added[0]]:
+        removed = [k for k in old.keys() - facts.keys() if k.startswith("capex:")]
+        if len(removed) == 1:
+            pairs = (*pairs, (removed[0], added[0]))
+    for source, target in pairs:
+        if source in facts:
+            source, target = target, source
+        if source in facts or target not in facts or old.get(source) != facts[target]:
+            continue
+        if source in _BALANCES:
+            if target not in old and facts[target] > 0:
+                merged.pop(source)
+            continue
+        merged.pop(source, None)
+        for (start, end), earlier in periods.items():
+            if not source.startswith("capex:") and (
+                end > p.end or start < p.start and not source.startswith("direct_cost:")
+            ):
+                continue
+            if source in earlier.facts and target not in earlier.facts:
+                earlier.facts[target] = earlier.facts.pop(source)
+
+
+def interim_windows(reports, today=None):
+    years = [r.filing for r in reports if is_annual(r.filing)]
+    if not years:
+        return {}
+    starts = [(date.fromisoformat(year.start), year) for year in years]
+    if today:
+        starts.append(
+            (date.fromisoformat(years[-1].end) + timedelta(days=1), years[-1])
+        )
+    reported = {date.fromisoformat(r.filing.end) for r in reports}
+    windows = {}
+    for start, year in starts:
+        last = date.fromisoformat(year.end)
+        weekly = (last - date.fromisoformat(year.start)).days == 363
+        if not weekly and (start.day != 1 or (last + timedelta(days=1)).day != 1):
+            continue
+        for q in (1, 2, 3):
+            if weekly:
+                end = start + timedelta(weeks=13 * q, days=-1)
+            else:
+                y, m = divmod(start.year * 12 + start.month - 1 + 3 * q, 12)
+                end = date(y, m + 1, 1) - timedelta(days=1)
+            if (not today or end <= today) and all(
+                abs((day - end).days) > 7 for day in reported
+            ):
+                windows[end] = (start, year)
+    return windows
 
 
 class History:
@@ -342,6 +469,13 @@ class History:
         currency_basis = None
         for report in reports:
             filing = report.filing
+            same_currency(
+                reports[0].filing,
+                filing,
+                report.quarter,
+                report.opening,
+                *report.comparatives,
+            )
             basis = filing[1:3]
             for event, ratio in report.splits:
                 if event in applied:
@@ -364,12 +498,10 @@ class History:
                     raise ValueError("Comparative issuer mismatch")
                 dates = p[1:3]
                 previous = periods.get(dates)
-                old = previous.facts if previous else {}
-                adjusted = previous.calculated if previous else frozenset()
+                old, adjusted = previous[3:] if previous else ({}, frozenset())
                 merged = old | p.facts
-                if "selling_general_administrative" in p.facts:
-                    for k in OPERATING_BREAKDOWN.intersection(old).difference(p.facts):
-                        del merged[k]
+                if old:
+                    _reclassify(periods, p, old, merged)
                 if report.splits:
                     merged.pop("stock_split_ratio", None)
                 if p.end < filing.end:
@@ -383,97 +515,81 @@ class History:
                         k == "total_assets"
                         and p.end < filing.start
                         and "total_liabilities" in old
-                        and p.facts.keys().isdisjoint(
-                            {
-                                "total_liabilities",
-                                "consolidated_equity",
-                                "parent_equity",
-                            }
-                        )
+                        and _BALANCE_TOTALS.isdisjoint(p.facts)
                     ):
                         merged[k] = prior
                         continue
-                    unit = Decimal(1).scaleb(value.as_tuple().exponent)
-                    prior_unit = Decimal(1).scaleb(prior.as_tuple().exponent)
-                    difference = abs(prior - value)
-                    if unit > prior_unit and difference < unit:
+                    scale = value.as_tuple().exponent
+                    if scale > prior.as_tuple().exponent and abs(
+                        prior - value
+                    ) < Decimal(1).scaleb(scale):
                         merged[k] = prior
-                    elif difference > prior_unit / 2:
+                    elif not reconciles(value, prior):
                         changes[k] = basis
                 periods[dates] = Period(*p[:3], merged, adjusted.difference(p.facts))
-                group = p.facts.get("consolidated_net_income")
-                if (
-                    p.end < filing.start
-                    and group is not None
-                    and p.facts.get("continuing_income", group) != group
-                ):
+                if p.end < filing.start and "continuing_income" in p.facts:
+                    group = p.facts.get("consolidated_net_income")
                     end = date.fromisoformat(filing.start) - timedelta(days=1)
                     year = periods.get((p.start, end.isoformat()))
                     if (
                         year
                         and p.end < year.end
                         and "continuing_income" not in year.facts
+                        and group is not None
+                        and p.facts["continuing_income"] != group
                     ):
                         added = p.facts.keys() - old.keys()
-                        for k in added & _CONTINUING_OPERATIONS:
+                        for k in (added & _CONTINUING_OPERATIONS) | cost_fields(added):
                             changes[k] = basis
                 if (
                     p.start < filing.start
                     and "exchange_rate_effect" not in old
                     and (effect := p.facts.get("exchange_rate_effect"))
                 ):
-                    shared = _CASH_FLOWS.intersection(old, p.facts)
-                    delta = {k: old[k] - p.facts[k] for k in shared}
+                    delta = {
+                        k: old[k] - p.facts[k]
+                        for k in _CASH_FLOWS.intersection(old, p.facts)
+                    }
                     if not currency_basis and filing.facts.get("exchange_rate_effect"):
                         currency_basis = basis
-                        changed = {k for k in shared if delta[k]}
-                        if not shared and any(
+                        changed = {k for k, amount in delta.items() if amount}
+                        if not delta and any(
                             a == filing.start and b < filing.end for a, b in periods
                         ):
                             changed = _CASH_FLOWS
                         self.revised[basis].update(dict.fromkeys(changed, basis))
                     if (
                         currency_basis
-                        and shared == _CASH_FLOWS
-                        and sum(delta.values()) == effect
+                        and delta.keys() == _CASH_FLOWS
+                        and reconciles(effect, *delta.values())
                     ):
-                        for k in changes.keys() & shared:
+                        for k in changes.keys() & delta.keys():
                             changes[k] = currency_basis
-                if not changes:
-                    continue
-                self.revised[dates].update(changes)
-                if (
-                    p.end < filing.start
-                    and "net_interest_income" in p.facts
-                    and {"noninterest_income", "revenue"} <= changes.keys()
-                    and is_annual(p)
-                ):
-                    self.revised[basis].update(
-                        (k, v)
-                        for k, v in changes.items()
-                        if v == basis and k in _QUARTER_FLOWS
-                    )
+                if changes:
+                    self.revised[dates].update(changes)
         self.annual = tuple(
             periods[r.filing[1:3]] for r in reports if is_annual(r.filing)
         )
 
     def _compatible(self, first, *others):
         dates = [p[1:3] for p in (first, *others)]
-        changes = [self.revised[d] for d in dates if d in self.revised]
+        events = defaultdict(list)
+        for d in dates:
+            for key, event in self.revised.get(d, {}).items():
+                if key in first.facts:
+                    events[key].append(event)
         blocked = {}
-        for key in set().union(*changes).intersection(first.facts):
-            updates = [c[key] for c in changes if key in c]
-            latest_year = max(updates)[0]
-            basis = min(event for event in updates if event[0] == latest_year)
-            if any(self.confirmed[d].get(key, d[1]) < basis[1] for d in dates):
+        for key, updates in events.items():
+            latest = max(updates)[0]
+            basis = min(event for event in updates if event[0] == latest)
+            if any(self.confirmed.get(d, {}).get(key, d[1]) < basis[1] for d in dates):
                 blocked[key] = basis
-        if not blocked:
-            return first, blocked
-        rejected = blocked.keys()
-        if not OPERATING_BREAKDOWN.isdisjoint(blocked):
-            rejected = rejected | OPERATING_BREAKDOWN
-        facts = {k: v for k, v in first.facts.items() if k not in rejected}
-        return first._replace(facts=facts), blocked
+        if blocked:
+            facts = first.facts.copy()
+            for key in blocked:
+                del facts[key]
+            first = first._replace(facts=facts)
+        return first, blocked
 
     @cached_property
     def _calendar(self):
@@ -484,10 +600,25 @@ class History:
                 quarters[p.end] = None if p.end in quarters else p
             elif is_annual(p):
                 years[_next(p.end)] = p
-        return by_start, quarters, years
+        current = {}
+        for r in self.reports:
+            current[r.filing.end] = self.periods[r.filing[1:3]]
+            if r.quarter:
+                quarters[r.filing.end] = self.periods[r.quarter[1:3]]
+        for end, (start, _) in interim_windows(self.reports).items():
+            candidates = [
+                p
+                for p in (*by_start[start.isoformat()], *quarters.values())
+                if p
+                and abs((date.fromisoformat(p.end) - end).days) <= 7
+                and p.facts.keys() & _FLOWS
+            ]
+            if len({p.end for p in candidates}) == 1:
+                current[candidates[0].end] = candidates[0]
+        return by_start, quarters, years, [current[k] for k in sorted(current)]
 
     def _earlier_quarter(self, current, previous, quarter, blocked):
-        missing = _missing_quarter_fields(_FLOWS.intersection(blocked), quarter.facts)
+        missing = _missing_quarter_fields(blocked, quarter.facts)
         if not missing:
             return quarter
         revisions = self.revised.get(current[1:3], {})
@@ -515,12 +646,10 @@ class History:
 
     @cached_property
     def quarterly(self) -> tuple[Period, ...]:
-        by_start, quarters, _ = self._calendar
+        by_start, quarters, _, periods = self._calendar
         result = []
-        for report in self.reports:
-            dates = report.filing[1:3]
-            current = self.periods[dates]
-            if _quarter_span(*dates):
+        for current in periods:
+            if _quarter_span(current.start, current.end):
                 result.append(current)
                 continue
             blocked = {}
@@ -530,20 +659,10 @@ class History:
                     continue
                 reported = self.periods.get((start, current.end))
                 previous, blocked = self._compatible(previous, current)
-                if reported and (changes := self.revised.get(dates)):
-                    seen = self.confirmed[reported[1:3]]
-                    facts = reported.facts.copy()
-                    available = _BALANCES | _QUARTER_FLOWS.intersection(previous.facts)
-                    for key in changes.keys() & available:
-                        if changes[key][1] > seen.get(key, current.end):
-                            facts.pop(key, None)
-                    reported = reported._replace(facts=facts)
                 break
             else:
                 previous = None
-                if report.quarter:
-                    reported = self.periods[report.quarter[1:3]]
-                elif not (reported := quarters.get(current.end)):
+                if not (reported := quarters.get(current.end)):
                     continue
             quarter = standalone_quarter(current, previous, reported)
             if blocked:
@@ -553,41 +672,49 @@ class History:
 
     @cached_property
     def trailing(self) -> tuple[Period, ...]:
-        by_start, _, years = self._calendar
-        quarter_ends = None
+        by_start, reported, years, periods = self._calendar
+        quarters = self.quarterly if len(periods) >= 4 else ()
+        stops = {q.end: i for i, q in enumerate(quarters, 1) if i >= 4}
+        amounts = {}
         result = []
-        for index, report in enumerate(self.reports):
-            current = self.periods[report.filing[1:3]]
+        for current in periods:
+            quarter = reported.get(current.end)
             if is_annual(current):
-                result.append(current)
+                result.append(_with_quarter_shares(current, quarter))
                 continue
-            year = years.get(current.start)
             baseline = None
-            if year:
+            if year := years.get(current.start):
                 for prior in by_start[year.start]:
                     if 364 <= _days(prior.end, current.end) - 1 <= 371:
-                        compatible, blocked = self._compatible(prior, year, current)
+                        compatible, _ = self._compatible(prior, year, current)
                         baseline = trailing_year(compatible, year, current)
-                        result.append(baseline)
                         break
-            if index < 3 or (baseline and not blocked):
-                continue
-            if quarter_ends is None:
-                quarter_ends = {q.end: i for i, q in enumerate(self.quarterly, 1)}
-            stop = quarter_ends.get(current.end, 0)
-            if stop < 4:
-                continue
-            four = self.quarterly[stop - 4 : stop]
-            if 364 <= _days(four[0].start, current.end) <= 371 and all(
-                _next(a.end) == b.start for a, b in pairwise(four)
-            ):
-                first, _ = self._compatible(*four)
-                summed = trailing_year(first, *four[1:])
-                if baseline is None:
-                    result.append(summed)
-                elif baseline.start == summed.start:
-                    result[-1] = baseline._replace(
-                        facts=summed.facts | baseline.facts,
-                        calculated=baseline.calculated | summed.calculated,
+            if stop := stops.get(current.end):
+                four = quarters[stop - 4 : stop]
+                if _consecutive(four) and (
+                    not baseline or baseline.start == four[0].start
+                ):
+                    first, blocked = self._compatible(*four)
+                    summed = _trailing_amounts(
+                        (first, *four[1:]), (1, 1, 1, 1), first.start
                     )
+                    facts = summed.facts
+                    if baseline:
+                        if cost_fields(baseline.facts):
+                            for key in cost_fields(facts):
+                                facts.pop(key)
+                        facts.update(baseline.facts)
+                    if not blocked:
+                        for key, amount in _income_amounts(facts).items():
+                            if amount is not None or key in facts:
+                                continue
+                            for q in four:
+                                if q.end not in amounts:
+                                    amounts[q.end] = _income_amounts(q.facts)
+                            values = [amounts[q.end][key] for q in four]
+                            if None not in values:
+                                facts[key] = sum(values)
+                    baseline = summed._replace(calculated=frozenset(_fields(facts)))
+            if baseline and baseline.facts:
+                result.append(_with_quarter_shares(baseline, quarter))
         return tuple(result)
