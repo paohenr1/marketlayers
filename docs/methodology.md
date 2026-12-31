@@ -356,8 +356,9 @@ represent consolidated debt at carrying value.
 If that total is missing, add available carrying amounts. Count notes, loans,
 mortgages, drawn credit, commercial paper, securitized debt and finance
 leases once. Exclude operating leases, undrawn credit, customer deposits and
-a combined repurchase and securities lending balance. A guarantee or principal
-repayment schedule alone does not establish total debt. Debt cannot exceed
+a combined repurchase and securities lending balance. A guarantee or a
+schedule of future payments alone does not establish total debt. Use a
+separately identified carrying amount when available. Debt cannot exceed
 liabilities for the same issuer, date and scope.
 
 When a balance-sheet row combines borrowings with leases of unspecified
@@ -368,7 +369,9 @@ include operating leases.
 
 Use the company's short-term and long-term classifications when the balance
 sheet presents them separately, even without current liability subtotals.
-Accept notes and other borrowings classified by maturity. Keep current
+Within each maturity, use its reported total or add distinct balances
+such as bank loans and bonds. Include issued debt measured at fair value
+and amortized cost once each when they are separate balances. Keep current
 maturities in the bucket the company reports. Do not add them again or
 invent a split for an undivided total.
 

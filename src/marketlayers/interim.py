@@ -96,7 +96,7 @@ _BALANCE = _fields(
     preferred_equity="preferred shares",
     parent_equity=r"(?:total )?(?:(?:parent )?company |common )?(?:stock|share)holder(?:s['’]?|['’]s) equity(?: \(deficit\))?|(?:total )?equity attributable to (?!non).+|attributable to (?:the )?(?:shareholders|owners) of .+|controlling interests|net equity|total partners['’]? capital",
     consolidated_equity="(?:total (?:net )?)?equity|total net assets",
-    noncontrolling_equity=_NCI,
+    noncontrolling_equity=_NCI + r"|minority interests?",
     **_DEBT,
     due_liabilities=r"current portion of long.term liabilities|long.term liabilities - current portion",
 )
@@ -134,7 +134,7 @@ _MAGNITUDES = {
 }
 
 _TITLES = re.compile(
-    r"(?P<balance>balance sheets?|statements? of financial position)"
+    r"(?P<balance>balance shee ?ts?|statements? of financial position)"
     r"|(?P<cash>to free cash flow|cash flows? statements?|statements? of cash flows?)"
     r"|(?P<income>(?:income|earnings) statements?|statements? of (?:(?:comprehensive|net|\(loss\)) )?(?:operations?|income|earnings|profit|loss))"
 )
@@ -239,7 +239,7 @@ def _column(header, start, end, instant, shared_day):
         r"(?<!\d{4}[./-]\d\d)(?<=\d)[./-](\d\d)\b(?![./-]\d)", r" 20\1", header
     )
     header = re.sub(r"\b(\d\d?)-([a-z]{3})-(\d\d)\b", r"\1 \2 20\3", header)
-    header = re.sub(r"\b(?:20 |2,0)(\d\d)\b", r"20\1", header)
+    header = re.sub(r"\b(?:20 |2[, ]0)(\d\d)\b", r"20\1", header)
     years = set(re.findall(r"(?<!\d)20\d\d(?!\d)", header))
     if len(years) != 1 or re.search(
         r"%|change|(?<!retrospectively )adjusted|pro forma|segment|constant currency|\bvs\b",
@@ -431,9 +431,6 @@ def _month_end(heads, start, end):
             return
         offsets[offset] = i
     if 0 not in offsets or len(offsets) < 2:
-        return
-    order = sorted(offsets)
-    if list(offsets) not in (order, order[::-1]):
         return
     for offset in offsets.keys() & {0, 12}:
         i = offsets[offset]
@@ -643,6 +640,18 @@ def _statement(table, start, end, year, balance_priority, order):
     groups = []
     if kind == "balance":
         body = list(body)
+        if heading.startswith("assets"):
+            for split, _, text in heads:
+                if split and text.startswith(
+                    ("liabilities and equity", "equity and liabilities")
+                ):
+                    body = [
+                        side
+                        for right in (False, True)
+                        for cells in body
+                        if (side := [c for c in cells if (c[0] >= split) == right])
+                    ]
+                    break
         groups = _balance_groups(body, heading)
         first = groups[0] if groups else "liabilities"
         if section == "current" and heading.endswith("assets current"):
@@ -734,6 +743,12 @@ def _statement(table, start, end, year, balance_priority, order):
                     label, section = section, label
                 else:
                     section = "current liabilities"
+            elif (
+                label.startswith("financial liabilities ")
+                and "current" not in section
+                and "liabilities" in section
+            ):
+                section = label
             elif label == "total liabilities":
                 section = ""
         if label == "property plant and equipment":
@@ -817,7 +832,10 @@ def _statement(table, start, end, year, balance_priority, order):
             if name in FINANCE_LABELS and "operating_interest_expense" in year.facts:
                 name = "operating_interest_expense"
             if name == "parent_equity":
-                if heading.rstrip(":").endswith("net assets"):
+                if heading.rstrip(":").endswith("net assets") or (
+                    label.startswith(("shareholders", "stockholders"))
+                    and any(r[0][2] == "other comprehensive income" for r in body)
+                ):
                     continue
                 if re.fullmatch(_NCI, prior):
                     name = "consolidated_equity"
@@ -1046,7 +1064,7 @@ def _statement(table, start, end, year, balance_priority, order):
                 if name == "due_liabilities":
                     maturities[dates] = (refs, value)
                 elif part:
-                    parts[dates, name].setdefault(label, value)
+                    parts[dates, name].setdefault((section, label), value)
                 else:
                     yield dates, name, value, rank
     for dates, (refs, amount) in maturities.items():

@@ -444,6 +444,12 @@ def _reclassify(periods, p, old, merged):
         "da_excluding_intangible_amortization" in facts or "income_da" in facts
     ):
         merged.pop("cash_flow_da", None)
+    if (
+        "short_term_borrowings" in facts
+        and "debt_current" not in facts
+        and old.get("debt_current") == facts.get("current_maturities")
+    ):
+        merged.pop("debt_current", None)
     pairs = _RECLASSIFICATIONS
     if inputs := cost_fields(facts):
         prior = cost_fields(old)
