@@ -307,6 +307,13 @@ def _member(part):
     prefix, _, axis = part.get("dimension", "").strip().partition(":")
     source, _, tag = (part.text or "").strip().partition(":")
     if axis not in _PARTS:
+        if (
+            axis in {"BusinessGroupAxis", "BusinessSegmentAxis", "DivisionAxis"}
+            and prefix == source
+            and part.nsmap.get(prefix)
+            and tag.endswith("Member")
+        ):
+            return f"segment:{axis}:{tag.removesuffix('Member').lower()}"
         return
     ns = part.nsmap
     uri = ns.get(source)
@@ -1322,8 +1329,17 @@ def _debt_field(name, label, value, table, balance):
     long = table.get("LongTermDebtAndCapitalLeaseObligations")
     if name in {"total_debt", "unclassified_borrowings"} and "net debt" in label:
         return None
+    if not balance and _PRINCIPAL_SCHEDULE in tags:
+        if name in _NONCURRENT and "carrying" not in label:
+            return None
+        if (
+            name == "unclassified_borrowings"
+            or name == "total_debt"
+            and "debt" not in label
+        ):
+            return None
     if name == "unclassified_borrowings" and not balance:
-        if _PRINCIPAL_SCHEDULE not in table and (
+        if (
             re.fullmatch(r"total (?:debt|borrowings) net(?: of .*costs)?", label)
             or label == "total debt"
             and (tags & _SHORT_LOANS or BALANCE_TAGS["combined_current"] in tags)
@@ -1400,9 +1416,7 @@ def _debt_field(name, label, value, table, balance):
     if name == "total_debt":
         if label.startswith("balance ") and due is None and later is None:
             return None
-        if "including interest" in label or (
-            _PRINCIPAL_SCHEDULE in table and "debt" not in label
-        ):
+        if "including interest" in label:
             return None
         if long is None and "LongTermDebtAndCapitalLeaseObligationsCurrent" in table:
             long = later
@@ -1431,14 +1445,12 @@ def _debt_field(name, label, value, table, balance):
             leases is not None and reconciles(term, value + long, -leases)
         ):
             return "combined_current"
-    if name == "long_term_borrowings":
-        if _PRINCIPAL_SCHEDULE in table and "carrying" not in label:
-            return None
-        if label in {"total debt net", "total carrying value of debt"} or (
-            later is None
-            and label in {"total debt", "total debt net of debt issuance costs"}
-        ):
-            return "total_borrowings"
+    if name == "long_term_borrowings" and (
+        label in {"total debt net", "total carrying value of debt"}
+        or later is None
+        and label in {"total debt", "total debt net of debt issuance costs"}
+    ):
+        return "total_borrowings"
     if name == "debt_noncurrent" and label == "total debt":
         if due is None:
             return "long_term_borrowings"
@@ -1830,7 +1842,9 @@ class _Reader:
             elif not member and tag == "NumberOfTreasurySharesOutstanding":
                 name, rank, unit = "treasury_shares", 1, "shares"
             elif not member and not unit and _BORROWING_TAG.search(tag):
-                if (
+                if tag.lower().endswith("repaymentsofprincipalinnexttwelvemonths"):
+                    tag, unit, loan = _PRINCIPAL_SCHEDULE, "money", None
+                elif (
                     tag in _ISSUED_DEBT
                     and node.nsmap.get(prefix, "").startswith(_IFRS)
                     or _DEBT_AT_COST_OR_FAIR_VALUE.fullmatch(tag)
