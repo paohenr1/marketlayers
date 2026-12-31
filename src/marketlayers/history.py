@@ -7,6 +7,7 @@ from itertools import pairwise
 from statistics import median
 
 from .metrics import (
+    _CAPEX_PARTS,
     _COST_PARTS,
     _da,
     _decimal_facts,
@@ -436,6 +437,7 @@ _RECLASSIFICATIONS = (
 )
 _BALANCE_TOTALS = {"total_liabilities", "consolidated_equity", "parent_equity"}
 _GROSS_CAPEX = {"productive_asset_purchases", "ppe_purchases", "combined_capex"}
+_SPENDING = _GROSS_CAPEX | _CAPEX_PARTS
 
 
 def _reclassify(periods, p, old, merged):
@@ -463,15 +465,17 @@ def _reclassify(periods, p, old, merged):
     removed = {
         k
         for k in old.keys() - facts.keys()
-        if old[k] and (k in _GROSS_CAPEX or k.startswith("capex:"))
+        if old[k] and (k in _SPENDING or k.startswith("capex:"))
     }
     if removed:
         changed = [
             k
             for k in facts
-            if (k in _GROSS_CAPEX or k.startswith("capex:")) and facts[k] != old.get(k)
+            if (k in _SPENDING or k.startswith("capex:"))
+            and facts[k]
+            and facts[k] != old.get(k)
         ]
-        if len(changed) == 1 and facts[changed[0]]:
+        if len(changed) == 1:
             target = changed[0]
             parts = removed | ({target} if target in old else set())
             if (
@@ -675,6 +679,10 @@ class History:
             basis = min(event for event in updates if event[0] == latest)
             if any(self.confirmed.get(d, {}).get(key, d[1]) < basis[1] for d in dates):
                 blocked[key] = basis
+                if first.facts[key] and (key in _SPENDING or key.startswith("capex:")):
+                    for name in first.facts:
+                        if name in _CAPEX_PARTS or name.startswith("capex:"):
+                            blocked.setdefault(name, basis)
         if blocked:
             facts = first.facts.copy()
             for key in blocked:

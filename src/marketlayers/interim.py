@@ -43,7 +43,7 @@ from .reader import (
 _INCOME = _fields(
     **DA_LABELS,
     **FINANCE_LABELS,
-    revenue=rf"{NET_SALES}|(?:total )?operating (?:revenues?|sales)|gross revenues?|total revenues? and (?:other )?income|revenues? from (?:sales|products and services|(?:\w+ )?operations)|sales and other operating revenues|sales revenues?|turnover",
+    revenue=rf"{NET_SALES}|(?:total )?operating (?:revenues?|sales)|gross revenues?|(?:total|operating) revenues? and (?:other )?income|revenues? from (?:sales|products and services|(?:\w+ )?operations)|sales and other operating revenues|sales revenues?|turnover",
     **COST_LABELS,
     gross_profit=r"(?:total )?gross (?:profit|loss)(?: from continuing operations)?",
     operating_income=r"(?:net )?operating (?:profit|income|loss|earnings)(?: from continuing operations| \(ebit\))?|(?:income|profit|loss|earnings|results?) from operat(?:ions|ing activities)"
@@ -150,6 +150,7 @@ _CURRENCIES = {
     "new taiwan dollars": "TWD",
     "nt$": "TWD",
     "canadian dollars": "CAD",
+    "canadian $": "CAD",
     "cdn": "CAD",
     "c$": "CAD",
     "€": "EUR",
@@ -480,9 +481,12 @@ def _statement(table, start, end, year, balance_priority, order):
     matches = list(_TITLES.finditer(text))
     summary = "reported results" in heading or (
         row[0][2] in {"revenue", "revenues", "sales", "net sales"}
-        and re.search(
-            r"\b(?:financial(?: and (?:operating|operational))?|(?:operating|operational) and financial) (?:highlights|overview)$",
-            title,
+        and (
+            heading.startswith(("financial overview ", "financial highlights "))
+            or re.search(
+                r"\b(?:financial(?: and (?:operating|operational))?|(?:operating|operational) and financial) (?:highlights|overview)$",
+                title,
+            )
         )
     )
     if "per share" in title[-100:] and (
@@ -694,7 +698,7 @@ def _statement(table, start, end, year, balance_priority, order):
         left, right, label = label_cell
         label = (
             re.sub(
-                r"\s*\((?:notes? )?(?:(?!000)\d[^)]*|[ivx]+)\)+|(?:/\s*)?\((?:loss|income|profit|used in)\)(?:\s*/)?|,",
+                r"\s*\( *(?:notes? )?(?:(?!000)\d[^)]*|[ivx]+)\)+|(?:/\s*)?\((?:loss|income|profit|used in)\)(?:\s*/)?|,",
                 "",
                 label,
             )
@@ -798,7 +802,9 @@ def _statement(table, start, end, year, balance_priority, order):
             else None
         )
         if not field and priority == 2 and kind == "income":
-            field = _CASH.fullmatch(label)
+            field = _CASH.fullmatch(
+                "operating cash flow" if label == "cash flow from operations" else label
+            )
         part = False
         rank = priority
         exponent = scale
@@ -911,10 +917,14 @@ def _statement(table, start, end, year, balance_priority, order):
                     name = "parent_net_income"
             if name in {"parent_net_income", "consolidated_net_income"}:
                 separate_income = True
-        elif (
-            kind == "cash"
-            and "investing" in section
+        elif kind == "cash" and (
+            "investing" in section
             and PROJECT_SPENDING.fullmatch(label)
+            or "expenditures" in section
+            and (
+                label.endswith(" project")
+                or "capex:" + label.replace(" ", "") in year.facts
+            )
         ):
             name = "capex:" + label.replace(" ", "")
         elif (
