@@ -310,8 +310,10 @@ cash flow is valid.
 If the total assets row is unavailable, use the reported consolidated
 total of liabilities and equity for that date. Do not sum individual items.
 
-Prefer a reported total for unrestricted cash and equivalents. When the
-balance sheet lists cash and cash equivalents separately, add them once.
+Prefer a reported total for unrestricted cash and equivalents. If the
+consolidated balance sheet splits the amount by business division, add
+the non-overlapping balances once. When the balance sheet lists cash
+and cash equivalents separately, add them once.
 If it lists cash alone, use the explicit closing total for cash and
 equivalents from the cash flow statement if available. Otherwise use cash
 alone, which can understate available funds. Exclude short-term investments.

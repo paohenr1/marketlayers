@@ -1184,6 +1184,7 @@ _NONCURRENT = {
 _DEBT_MEMBERS = ("segment:", "excluding", "related_debt", "unrelated_debt")
 _SPLIT_DEBT = _IN_DEBT.keys() | {
     "total_debt",
+    "long_term_borrowings",
     "notes_payable",
     "current_maturities_with_leases",
     "noncurrent_debt_with_leases",
@@ -1478,7 +1479,13 @@ def _components(ctx, groups, amounts):
                 for name, value in values.items():
                     yield ctx, name, (1, value)
             continue
-        if "LiabilitiesAndStockholdersEquity" not in amounts:
+        if field == "cash_and_equivalents":
+            if "Assets" not in amounts:
+                continue
+        elif (
+            "LiabilitiesAndStockholdersEquity" not in amounts
+            and not {"Assets", "Liabilities"} <= amounts.keys()
+        ):
             continue
         axes = {m.rpartition(":")[0] for m in values}
         if len(axes) == 1 and next(iter(axes)).startswith("segment:"):
@@ -1785,7 +1792,7 @@ class _Reader:
                             "excluding"
                         ):
                             continue
-                    elif name not in _SPLIT_DEBT:
+                    elif name not in _SPLIT_DEBT and name != "cash_and_equivalents":
                         continue
                 elif name != _MEMBER_FIELD[member]:
                     continue
