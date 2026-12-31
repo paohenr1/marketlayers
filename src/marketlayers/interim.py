@@ -164,6 +164,11 @@ _SCALE = re.compile(
 _NUMBER = re.compile(
     r"(?:[($€£¥\s]*)([-–−]?\s*(?:\d{1,3}(?:[ ,]\d{3})+|\d+)(?:\.\d+)?)\)?"
 )
+_CLOSING_SHARES = re.compile(
+    r"(?:period.end basic |total )?(?:number of )?(?:\$\d+(?:\.\d+)? )?(?:common |ordinary )?"
+    r"shares (?:(?:issued and )?outstanding|in issue)(?: at end of period| after deducting own shares held)?"
+    r"(?: \((?:in )?(?:thousands|millions)(?: of shares)?\)(?: [a-z])?| excluding own shares)"
+)
 
 
 def currency_codes(text):
@@ -738,8 +743,6 @@ def _statement(table, start, end, year, balance_priority, order):
                 label = "revenue"
             elif sales and label == "net operating income":
                 continue
-        if kind == "shares" and "share" not in label:
-            continue
         if sales_before_costs and EXPENSE_LINE.search(label):
             sales_before_costs = False
         combined = sales_before_costs and label == "total operating income"
@@ -852,16 +855,26 @@ def _statement(table, start, end, year, balance_priority, order):
             and PROJECT_SPENDING.fullmatch(label)
         ):
             name = "capex:" + label.replace(" ", "")
+        elif (
+            kind in {"balance", "income"}
+            and "shares" in label
+            and "average" not in section
+            and _CLOSING_SHARES.fullmatch(label)
+        ):
+            name = "common_shares"
+            exponent = share_scale(label, text)
         elif kind in ("income", "shares"):
-            if label.startswith("basic") and "average" in section:
-                label = section + " " + label
+            if label.startswith("basic"):
+                share_heading = prior if "average" in prior else section
+                if "average" in share_heading:
+                    label = share_heading + " " + label
             if (
-                not re.search(r"(?:weighted[ -]average|average number of)", label)
-                or "shares" not in label
+                "shares" not in label
+                or not re.search(r"(?:weighted[ -]average|average number of)", label)
+                or "post dilut" in label
                 or "diluted" in label
                 and "basic" not in label
-                or "basic" not in label
-                and prior.startswith("diluted")
+                and "weighted and diluted" not in label
             ):
                 continue
             name = "basic_shares"
@@ -914,7 +927,8 @@ def _statement(table, start, end, year, balance_priority, order):
             if name == "debt_noncurrent":
                 loans.update(refs)
         for pos, _, raw in cells:
-            number = _NUMBER.fullmatch(raw)
+            millions = name in {"common_shares", "basic_shares"} and raw.endswith("m")
+            number = _NUMBER.fullmatch(raw[:-1] if millions else raw)
             if not number and not (
                 kind == "balance"
                 and raw in DASHES
@@ -947,7 +961,7 @@ def _statement(table, start, end, year, balance_priority, order):
                 if not number:
                     yield dates, name, Decimal(0), 3
                     continue
-                if name in {"period_end_cash", "cash"}:
+                if name in {"period_end_cash", "cash", "common_shares"}:
                     dates = None, dates[1]
                 value = Decimal(
                     re.sub("[, ]", "", number[1].replace("–", "-").replace("−", "-"))
@@ -958,7 +972,11 @@ def _statement(table, start, end, year, balance_priority, order):
                     value = abs(value)
                 elif ("(" in raw) != bool(reverse):
                     value = -value
-                if exponent is None:
+                if millions:
+                    value = value.scaleb(6)
+                elif exponent is None:
+                    if name == "common_shares":
+                        continue
                     reference = year.facts.get("common_shares") or year.facts.get(
                         "basic_shares"
                     )
