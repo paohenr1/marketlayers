@@ -64,8 +64,8 @@ If a summary lacks a balance sheet, a second exhibit in the same filing
 can supply fuller statements. Standalone quarters in the summary still
 count when the statements omit them.
 A half-year report can support a trailing year even when quarterly flows
-are unavailable. A quarter can contain only closing balances when the
-filing confirms a regular quarter-end. A series can be empty.
+are unavailable. A quarter or trailing year can contain only closing
+balances when the filing confirms a regular quarter-end. A series can be empty.
 The default is one fiscal year. Ticker lookups skip amendments.
 Lookup errors surface when you request data.
 
@@ -160,7 +160,9 @@ print(calculate_metrics(latest).get("free_cash_flow"))
 The generator reads one filing at a time. Reuse the same `Company` for
 additional queries. The example assumes at least one annual filing.
 Use `company.trailing()` for twelve-month periods. Each series runs from
-oldest to newest. A later filing's comparative figures can fill missing
+oldest to newest. For the latest earnings, look back from the newest
+period until `calculate_metrics(period)` contains `parent_net_income`.
+A later filing's comparative figures can fill missing
 interim dates within the fiscal years you requested.
 When a nine-month figure is missing, the library can calculate an additive
 Q4 amount from the full year and three compatible standalone quarters.

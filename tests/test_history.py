@@ -120,7 +120,10 @@ def test_four_reported_quarters_carry_closing_balances_and_exclude_eps():
             ("2024-07-01", "2024-09-30"),
         ]
     ]
-    assert History(tuple(quarters)).trailing[0].facts == {
+    trailing = History(tuple(quarters)).trailing
+    assert trailing[0].start == "2023-01-01"
+    assert trailing[0].facts == {"total_assets": 100}
+    assert trailing[-1].facts == {
         "revenue": 80,
         "total_assets": 100,
     }

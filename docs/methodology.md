@@ -614,3 +614,9 @@ standalone quarters unless a material incompatibility is already known.
 No further proof of compatibility is required. Keep closing balances,
 calculate missing ratios from trailing amounts and exclude EPS and
 weighted-average shares from sums.
+
+When neither flow calculation is available, keep the closing balances
+at a confirmed regular quarter-end. Use the preceding twelve months or
+52 weeks on the same calendar as the standalone quarter. Skip ambiguous
+or irregular dates. Do not copy quarterly or cumulative flows into the
+trailing year.

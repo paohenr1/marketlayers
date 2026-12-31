@@ -263,20 +263,26 @@ def _closing(period):
     )
 
 
-def _closing_quarter(period, years):
+def _closing_period(period, years, quarters):
     if not (balances := _closing(period)):
         return
     start = date.fromisoformat(period.start)
     after = date.fromisoformat(period.end) + timedelta(days=1)
     months = 12 * (after.year - start.year) + after.month - start.month
-    if start.day == after.day == 1 and months in (6, 9, 12):
-        y, m = divmod(after.year * 12 + after.month - 4, 12)
+    if start.day == after.day == 1 and months in (3, 6, 9, 12):
+        if any(
+            year.start <= period.end <= year.end
+            and _days(year.start, year.end) not in (365, 366)
+            for year in years
+        ):
+            return
+        y, m = divmod(after.year * 12 + after.month - 1 - 3 * quarters, 12)
         first = date(y, m + 1, 1)
-    elif (after - start).days in (182, 273, 364) and any(
+    elif (after - start).days in (91, 182, 273, 364) and any(
         year.start == period.start and _days(year.start, year.end) == 364
         for year in years
     ):
-        first = after - timedelta(weeks=13)
+        first = after - timedelta(weeks=13 * quarters)
     else:
         return
     return Period(period.cik, first.isoformat(), period.end, balances)
@@ -785,7 +791,7 @@ class History:
                     quarter = self._earlier_quarter(current, previous, quarter, blocked)
             quarter = self._fill_quarter(current, quarter, result, blocked)
             if not quarter and current.end not in quarters:
-                quarter = _closing_quarter(current, self.annual)
+                quarter = _closing_period(current, self.annual, 1)
             if quarter:
                 if previous:
                     quarter = self._fill_totals(quarter, previous, current)
@@ -838,6 +844,8 @@ class History:
                     baseline = summed._replace(calculated=frozenset(_fields(facts)))
             if comparison:
                 baseline = self._fill_totals(baseline, *comparison)
+            if not baseline:
+                baseline = _closing_period(current, self.annual, 4)
             if baseline and baseline.facts:
                 result.append(_with_quarter_shares(baseline, quarter))
         return tuple(result)
