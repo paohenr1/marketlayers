@@ -52,7 +52,7 @@ _INCOME = _fields(
         r"|(?:profit|income|loss) for the (?:period|quarter|year)|(?:profit|loss) after (?:income )?tax"
         r"|(?:net )?(?:income and comprehensive income|loss and comprehensive loss|earnings and comprehensive earnings)(?: for the period)?"
     ),
-    parent_net_income=r"(?:net )?(?:profit|income|loss|earnings) attribut(?:able|ed) to (?!.*(?:non.?controlling|minority|ordinary|common|preferred|other equity|hybrid|perpetual)).+|(?:attributable to )?(?:owners|equity holders) of (?:the )?(?:parent(?: company)?|company)",
+    parent_net_income=r"(?:net )?(?:profit|income|loss|earnings) attribut(?:able|ed) to (?!.*(?:non.?controlling|minority|ordinary|common|preferred|other equity|hybrid|perpetual)).+|(?:attributable to )?(?:(?:equity )?owners|equity holders) of (?:the )?(?:parent(?: company)?|company)",
     noncontrolling_income=r"(?:(?:net )?(?:income|profit|loss|earnings) attribut(?:able|ed) to )?non.?controlling interests?(?: shareholders)?",
     basic_eps=r"basic (?:earnings|income|loss) per (?:ordinary |common )?share",
     diluted_eps=r"diluted (?:earnings|income|loss) per (?:ordinary |common )?share",
@@ -204,7 +204,9 @@ _DAY = re.compile(rf"\b{_MONTH}\.?\s*(\d{{1,2}})\b|\b(?:at)?(\d{{1,2}})\s*{_MONT
 
 def _column(header, start, end, instant, shared_day):
     header = re.sub(
-        r"\b(?:three|3)(?: months)? (?:and|&) (?:six|nine|6|9) months?\b", "", header
+        r"\b(?:three|3)(?:[ -]months?)? (?:and|&) (?:six|nine|6|9)[ -]months?\b",
+        "",
+        header,
     )
     header = re.sub(
         r"\b(q[1-3]|[1-3]q|[369]m|h1|1h)['’\x92]?(\d\d)\b", r"\1 20\2", header
@@ -454,8 +456,9 @@ def _statement(table, title, start, end, year):
     elif units:
         scale = 3 if units.lastgroup else {"billion": 9, "crore": 7}.get(units[0], 6)
     elif re.search(
-        r"expressed in (?:united states|u\.s\.|us|canadian) dollars\b", text
+        r"expressed in (?:united states|u\.s\.|us|canadian) dollars?\b", text
     ):
+        text = re.sub(r"\bdollar\b", "dollars", text)
         scale = 0
     else:
         return
@@ -499,9 +502,14 @@ def _statement(table, title, start, end, year):
             before[matches[-1].end() :] if matches else before,
         ):
             duration = span[1] + " ended"
-    heads = [
-        (a, b, x) for a, b, x in heads if len(set(re.findall(r"\b20\d\d\b", x))) < 2
-    ]
+    aligned = []
+    for a, b, x in heads:
+        if len(set(re.findall(r"\b20\d\d\b", x))) > 1:
+            if "ended" not in x or len(_DAY.findall(x)) != 1:
+                continue
+            x = re.sub(r"\b20\d\d\b", "", x)
+        aligned.append((a, b, x))
+    heads = aligned
     if not anchored and len(money) > 1:
         return
     columns = {}
@@ -928,7 +936,16 @@ def read_interim(document, year, start, end, cover=None):
         else:
             for part in (node.text if isinstance(node.tag, str) else None, node.tail):
                 if part and part.strip():
-                    recent.append(" ".join(part.lower().split()))
+                    words = " ".join(part.lower().split())
+                    if (
+                        recent
+                        and len(recent[-1]) == 1
+                        and recent[-1].isalpha()
+                        and part[0].isupper()
+                    ):
+                        recent[-1] += words
+                    else:
+                        recent.append(words)
     for (ctx, _), (_, name, value) in best.items():
         periods[ctx][name] = value
     choices = [
