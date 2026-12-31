@@ -237,6 +237,7 @@ def _number(node):
 
 _SRT = ("http://fasb.org/srt/", "https://fasb.org/srt/")
 _AXIS_NS = {
+    "ContinuingAndDiscontinuedOperationsAxis": _IFRS,
     "ConsolidationItemsAxis": _SRT,
     "ProductOrServiceAxis": _SRT,
     "ConsolidatedEntitiesAxis": _SRT,
@@ -244,6 +245,11 @@ _AXIS_NS = {
 }
 _EXPLICIT_MEMBER = "{http://xbrl.org/2006/xbrldi}explicitMember"
 _PARTS = {
+    "ContinuingAndDiscontinuedOperationsAxis": {},
+    "StatementOperatingActivitiesSegmentAxis": {
+        "SegmentContinuingOperationsMember": "continuing_operating_cash_flow",
+        "SegmentDiscontinuedOperationsMember": "discontinued_operating_cash_flow",
+    },
     "LegalEntityAxis": {},
     "ConsolidationItemsAxis": {"OperatingSegmentsMember": "segment_assets"},
     "StatementBusinessSegmentsAxis": {},
@@ -286,6 +292,13 @@ def _member(part):
     ns = part.nsmap
     uri = ns.get(source)
     if not uri or not ns.get(prefix, "").startswith(_AXIS_NS.get(axis, _GAAP)):
+        return
+    if axis == "ContinuingAndDiscontinuedOperationsAxis":
+        if (
+            uri.startswith(_IFRS)
+            and tag == "AggregateContinuingAndDiscontinuedOperationsMember"
+        ):
+            return ""
         return
     if axis == "LegalEntityAxis":
         if re.fullmatch(
@@ -344,6 +357,8 @@ def _context(node):
     if period is None or node.find(_X + "scenario") is not None:
         return None
     start = period.findtext(_X + "startDate")
+    if not start and member in CASH_PARTS:
+        return
     end = period.findtext(_X + "endDate" if start else _X + "instant")
     if end:
         first = date.fromisoformat(start) if start else None
@@ -461,6 +476,7 @@ _OPERATING_TOTALS = {
     FLOW_TAGS["continuing_operating_cash_flow"],
 }
 _CASH_SECTIONS = {_INVESTING, FLOW_TAGS["financing_cash_flow"]}
+_CONTINUING_SECTIONS = {tag + "ContinuingOperations" for tag in _CASH_SECTIONS}
 _ISSUANCE_COSTS = {
     "DeferredFinanceCostsNet",
     "UnamortizedDebtIssuanceExpense",
@@ -588,7 +604,7 @@ _EXTENSIONS = (
 )
 _TAGS = dict.fromkeys(
     _BALANCE
-    | _INVESTING_TOTALS
+    | _CONTINUING_SECTIONS
     | _EXTENSIONS
     | {_PRINCIPAL_SCHEDULE, *_ISSUANCE_COSTS, "LiabilitiesNoncurrent"},
     (None, 0, "money"),
@@ -627,6 +643,12 @@ _IFRS_EQUIVALENTS = {
     ],
     "CashFlowsFromUsedInInvestingActivities": FLOW_TAGS["investing_cash_flow"],
     "CashFlowsFromUsedInFinancingActivities": FLOW_TAGS["financing_cash_flow"],
+    "CashFlowsFromUsedInInvestingActivitiesContinuingOperations": _INVESTING
+    + "ContinuingOperations",
+    "CashFlowsFromUsedInFinancingActivitiesContinuingOperations": FLOW_TAGS[
+        "financing_cash_flow"
+    ]
+    + "ContinuingOperations",
     "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities": FLOW_TAGS[
         "ppe_purchases"
     ],
@@ -754,8 +776,8 @@ CAPEX_LABELS = {
 _CAPEX = _fields(**CAPEX_LABELS)
 ASSET_PURCHASE = (
     rf"{_ADD} (?:other {_PPE}|(?:\w+ )?equipment|(?:\w+ )?vessels(?: and equipment| under construction)?"
-    r"|(?:\w+ )?under construction|assets under development|construction in progress)"
-    r"|(?:additions to|improvements to) (?:(?:\w+ )?properties|concession assets)"
+    r"|(?:\w+ )?under construction|assets? under development|construction in progress)"
+    r"|(?:additions to|improvements to) (?:(?:\w+ )*properties|concession assets)"
     r"|purchases? of (?:\w+ )*equipment and improvements|funding for (?:\w+ )*construction (?:\w+ )*capital expenditures(?: on real estate)?"
     r"|(?:\w+ )*(?:development costs|construction costs|capital (?:project )?expenditures(?: development and redevelopment| other)?)"
     r"|drilling and development"
@@ -770,7 +792,7 @@ _SPENDING_PART = re.compile(
     r"Payments(?:ToAcquire\w*Equipment\w*|ToAcquirePropertySubjectTo\w+|ToAcquireProjects|ForExpendituresOn\w+Properties"
     r"|To(?:ExploreAnd)?Develop\w+|For(?:Software|Capital(?:Expenditures|Improvements)\w+|Improvements\w+)"
     r"|\w*ConstructionExpenditures|ToAcquire\w+UnderConstruction)|CapitalExpenditures(?:For|To)\w+"
-    r"|PurchaseOfExplorationAndEvaluationAssets|CashFlowsFromUsedInExploration\w+ClassifiedAsInvestingActivities"
+    r"|AdditionsTo\w*Refurbishment|PurchaseOfExplorationAndEvaluationAssets|CashFlowsFromUsedInExploration\w+ClassifiedAsInvestingActivities"
 )
 EXCLUDED_SPENDING = re.compile(
     "deposit|deferred|accrued|exploration|financing|other investing|non cash|noncash|unpaid"
@@ -800,6 +822,8 @@ def _capital_spending(tag, label, known):
         return "net_capex"
     if (
         _SPENDING_PART.fullmatch(tag)
+        or tag == "PaymentsForDevelopmentProjectExpenditure"
+        and "develop" in label
         or PROJECT_SPENDING.fullmatch(label)
         or (
             tag == "PaymentsToAcquireOtherProductiveAssets"
@@ -1444,7 +1468,9 @@ class _Reader:
                 if re.search(r"acquisition|noncash|notyetpaid|elimination", member):
                     continue
                 name, rank, unit = member + ":" + tag.lower(), -1, "money"
-            elif ctx.start and not member:
+            elif ctx.start and (not member or member in CASH_PARTS):
+                if member:
+                    ctx = ctx._replace(member="")
                 if not unit and (alias := _ALTERNATIVES.get(tag.lower())):
                     name, rank, unit = alias
                 elif not unit and tag.startswith("RevenueFrom"):
@@ -1456,9 +1482,15 @@ class _Reader:
                     and not _in_note(node)
                 ):
                     name, rank, unit = "activity_result", _ADJUSTED, "money"
-                if tag == "CashFlowFromUsedInOperatingActivities" and self.caption(
-                    node
-                ).endswith("operating activities"):
+                if (
+                    tag == "CashFlowFromUsedInOperatingActivities"
+                    and self.caption(node).endswith("operating activities")
+                    or tag == "CashFlowsFromUsedInOperations"
+                    and re.fullmatch(
+                        r"(?:net cash|cash flows?) (?:provided by|used in) operating activities",
+                        self.caption(node),
+                    )
+                ):
                     tag = FLOW_TAGS["operating_cash_flow"]
                     name, rank, unit = "operating_cash_flow", 1, "money"
                 if tag in _OPERATING_TOTALS:
@@ -1499,6 +1531,15 @@ class _Reader:
                     and not _NON_CAPEX.search(tag.lower())
                 ):
                     name, rank, unit = "combined_capex", 0, "money"
+                if (
+                    member
+                    and name != member
+                    and not (
+                        member == "continuing_operating_cash_flow"
+                        and (tag in _CONTINUING_SECTIONS or rank == -1)
+                    )
+                ):
+                    continue
             elif (
                 not member
                 and not unit
@@ -1531,6 +1572,7 @@ class _Reader:
         caption = self.caption
         amounts = {tag: v for tag, _, _, _, v in rows} if table is not None else {}
         tags = amounts.keys()
+        cash_sections = _CASH_SECTIONS <= tags or _CONTINUING_SECTIONS <= tags
         if ctx.start:
             primary = bool(tags & _OPERATING_TOTALS and tags & _INVESTING_TOTALS)
             earnings = bool(tags & _EARNINGS)
@@ -1585,7 +1627,7 @@ class _Reader:
                 before_costs = False
                 continue
             if rank == -1:
-                if primary or _CASH_SECTIONS <= tags or tag in _PURCHASES:
+                if primary or cash_sections or tag in _PURCHASES:
                     if (
                         name == "productive_asset_purchases"
                         and "cash capital expenditure" in caption(node)
@@ -1681,7 +1723,7 @@ class _Reader:
                 if "accretion" not in label and not label.startswith("net "):
                     value = abs(value)
                 adjusted = rank == _ADJUSTED
-                rank = 0 if primary else 1 if main_income else 2
+                rank = 0 if primary else 1 if main_income and not _in_note(node) else 2
                 if name == "cash_flow_da":
                     conventional = (
                         tag == "DepreciationAndAmortization"
@@ -1743,9 +1785,9 @@ class _Reader:
                     name = "net_capex"
             elif (
                 name == "continuing_operating_cash_flow"
-                and _CASH_SECTIONS <= tags
+                and cash_sections
                 and re.fullmatch(
-                    r"net cash (?:provided by|used in) operating activities",
+                    r"net cash (?:provided by|used in|flows? from) operating activities(?: note [ivx]+)?",
                     caption(node),
                 )
             ):
