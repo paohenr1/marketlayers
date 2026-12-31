@@ -644,6 +644,34 @@ class History:
                 break
         return quarter._replace(calculated=quarter.calculated | derived)
 
+    def _fill_quarter(self, current, quarter, quarters, blocked):
+        count = 3 if is_annual(current) else 2
+        if len(quarters) < count or quarters[-count].start != current.start:
+            return quarter
+        prior = quarters[-count:]
+        facts = quarter.facts if quarter else {}
+        missing = _missing_quarter_fields(current.facts, facts) - blocked.keys()
+        for p in prior:
+            missing.intersection_update(p.facts)
+        if not missing:
+            return quarter
+        start = _next(prior[-1].end)
+        if (
+            (quarter and start != quarter.start)
+            or not _quarter_span(start, current.end)
+            or any(_next(a.end) != b.start for a, b in pairwise(prior))
+        ):
+            return quarter
+        compatible, _ = self._compatible(current, *prior)
+        missing.intersection_update(compatible.facts)
+        if not missing:
+            return quarter
+        if not quarter:
+            quarter = Period(current.cik, start, current.end, _closing(current))
+        for key in missing:
+            quarter.facts[key] = current.facts[key] - sum(p.facts[key] for p in prior)
+        return quarter._replace(calculated=quarter.calculated | missing)
+
     @cached_property
     def quarterly(self) -> tuple[Period, ...]:
         by_start, quarters, _, periods = self._calendar
@@ -662,12 +690,14 @@ class History:
                 break
             else:
                 previous = None
-                if not (reported := quarters.get(current.end)):
-                    continue
-            quarter = standalone_quarter(current, previous, reported)
-            if blocked:
-                quarter = self._earlier_quarter(current, previous, quarter, blocked)
-            result.append(quarter)
+                reported = quarters.get(current.end)
+            quarter = None
+            if previous or reported:
+                quarter = standalone_quarter(current, previous, reported)
+                if blocked:
+                    quarter = self._earlier_quarter(current, previous, quarter, blocked)
+            if quarter := self._fill_quarter(current, quarter, result, blocked):
+                result.append(quarter)
         return tuple(result)
 
     @cached_property

@@ -59,6 +59,11 @@ def test_quarter_preserves_reported_amounts_and_recomputes_ratios():
         (q1.end, 100),
         (q2.end, 120),
     ]
+    q3 = filing("2024-07-01", "2024-09-30", revenue=105)
+    quarters = History((Report(annual, comparatives=(q1, q2, q3)),)).quarterly
+    assert quarters[-1].start == "2024-10-01"
+    assert quarters[-1].facts["revenue"] == 125
+    assert "revenue" in quarters[-1].calculated
     partial = filing(q1.start, q1.end, revenue=100, product_cost=15)
     total = filing(q1.start, half.end, revenue=215, cost_of_revenue=110)
     assert "gross_profit" not in calculate_metrics(standalone_quarter(total, partial))

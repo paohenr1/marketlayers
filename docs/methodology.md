@@ -519,6 +519,12 @@ including 52- and 53-week years.
 | Q3 | First nine months less first half |
 | Q4 | Full year less first nine months |
 
+When the earlier cumulative amount is unavailable, subtract the complete
+set of consecutive standalone quarters from the start of the fiscal year.
+For example, Q4 revenue can use annual revenue less Q1, Q2 and Q3 revenue.
+Apply this fallback only to additive amounts on a compatible basis. Never
+use it for ratios, per-share figures or weighted-average shares.
+
 If a revision makes the cumulative pair incompatible, keep the last
 standalone quarter based on a comparable pair. The four quarters can
 then differ from the revised annual total.

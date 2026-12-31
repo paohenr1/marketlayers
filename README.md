@@ -157,6 +157,8 @@ additional queries. The example assumes at least one annual filing.
 Use `company.trailing()` for twelve-month periods. Each series runs from
 oldest to newest. A later filing's comparative figures can fill missing
 interim dates within the fiscal years you requested.
+When a nine-month figure is missing, the library can calculate an additive
+Q4 amount from the full year and three compatible standalone quarters.
 
 See the [field reference](docs/methodology.md#available-fields) for input names
 and date selection, and [financial methodology](docs/methodology.md)

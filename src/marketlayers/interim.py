@@ -524,7 +524,7 @@ def _statement(table, title, start, end, year):
                     not (
                         label.endswith("and other income")
                         or label.startswith("net ")
-                        and "excise" in prior
+                        and ("excise" in prior or "sales tax" in prior)
                     ),
                 )
             elif name == "cost_of_revenue":
