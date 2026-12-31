@@ -8,6 +8,7 @@ from statistics import median
 
 from .metrics import (
     _COST_PARTS,
+    _da,
     _decimal_facts,
     _gross,
     _income_amounts,
@@ -54,6 +55,8 @@ _BALANCES = BALANCE_TAGS.keys() | {
     "closing_price",
 }
 _CASH_FLOWS = {"operating_cash_flow", "investing_cash_flow", "financing_cash_flow"}
+_OWNERSHIP = {"parent_net_income", "consolidated_net_income", "noncontrolling_income"}
+_DA_TOTALS = {"cash_flow_da", "income_da", "note_da", "depreciation_and_amortization"}
 _EPS = {"basic_eps", "diluted_eps"}
 _SHARES = {
     "basic_shares",
@@ -681,6 +684,39 @@ class History:
                 break
         return quarter._replace(calculated=quarter.calculated | derived)
 
+    def _fill_totals(self, period, *inputs):
+        facts = period.facts
+        missing = {}
+        if "parent_net_income" not in facts and "consolidated_net_income" not in facts:
+            missing["parent_net_income"] = _OWNERSHIP
+        if _DA_TOTALS.isdisjoint(facts) and _da(facts) is None:
+            missing["depreciation_and_amortization"] = _DA_TOTALS
+        if not missing:
+            return period
+        added = set()
+        for key, sources in missing.items():
+            if any(
+                not sources.isdisjoint(self.revised.get(p[1:3], ())) for p in inputs
+            ):
+                continue
+            if key == "parent_net_income":
+                values = [parent_income(p.facts) for p in inputs]
+            else:
+                values = [
+                    _da(p.facts) if not sources.isdisjoint(p.facts) else None
+                    for p in inputs
+                ]
+            if None in values:
+                continue
+            value = sum(values[1:]) - values[0]
+            if key == "depreciation_and_amortization" and value < 0:
+                continue
+            facts[key] = value
+            added.add(key)
+        return (
+            period._replace(calculated=period.calculated | added) if added else period
+        )
+
     def _fill_quarter(self, current, quarter, quarters, blocked):
         count = 3 if is_annual(current) else 2
         if len(quarters) < count or quarters[-count].start != current.start:
@@ -737,6 +773,8 @@ class History:
             if not quarter and current.end not in quarters:
                 quarter = _closing_quarter(current, self.annual)
             if quarter:
+                if previous:
+                    quarter = self._fill_totals(quarter, previous, current)
                 result.append(quarter)
         return tuple(result)
 
@@ -753,11 +791,13 @@ class History:
                 result.append(_with_quarter_shares(current, quarter))
                 continue
             baseline = None
+            comparison = None
             if year := years.get(current.start):
                 for prior in by_start[year.start]:
                     if 364 <= _days(prior.end, current.end) - 1 <= 371:
                         compatible, _ = self._compatible(prior, year, current)
                         baseline = trailing_year(compatible, year, current)
+                        comparison = compatible, year, current
                         break
             if stop := stops.get(current.end):
                 four = quarters[stop - 4 : stop]
@@ -782,6 +822,8 @@ class History:
                         ):
                             facts[key] = sum(values)
                     baseline = summed._replace(calculated=frozenset(_fields(facts)))
+            if comparison:
+                baseline = self._fill_totals(baseline, *comparison)
             if baseline and baseline.facts:
                 result.append(_with_quarter_shares(baseline, quarter))
         return tuple(result)
