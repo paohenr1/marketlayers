@@ -230,8 +230,11 @@ def parent_equity(facts):
 
 
 def _sum_available(*values):
-    amounts = [v for v in values if v is not None]
-    return sum(amounts) if amounts else None
+    total = None
+    for value in values:
+        if value is not None:
+            total = value if total is None else total + value
+    return total
 
 
 def _lease_balances(facts):
@@ -239,7 +242,9 @@ def _lease_balances(facts):
     current = _first(facts, "current_finance_leases", "other_current_leases")
     long = _first(facts, "noncurrent_finance_leases", "other_noncurrent_leases")
     if total is None:
-        total = _sum_available(current, long)
+        if current is None and long is None:
+            return None, None, None
+        total = (current or 0) + (long or 0)
     elif total:
         if current is None:
             current = _less(total, long)
@@ -260,14 +265,16 @@ def _debt_balances(facts, reported, limit):
     term, schedule = get("long_term_borrowings"), get("debt_and_leases")
     maturity = get("current_maturities")
     inclusive = get("current_maturities_with_leases")
-    if current is None and (
-        reconciles(inclusive, due) or reconciles(reported, due, long)
+    if (
+        current is None
+        and due is not None
+        and (reconciles(inclusive, due) or reconciles(reported, due, long))
     ):
         current = due
     if None not in (current, long):
         return current, long, reported
     loans = get("total_borrowings")
-    if loans is None and later is None:
+    if later is None and long is None and loans is None and reported is None:
         notes = _first(facts, *NOTE_FIELDS)
         if notes is not None or (
             term is None and schedule is None and facts.keys() & LOAN_PARTS
@@ -296,7 +303,7 @@ def _debt_balances(facts, reported, limit):
         long = _sum_available(later, long_lease)
     if current is None and due is not None:
         current = due + (current_lease or 0)
-    if current is not None and long is not None and not separate:
+    if current is not None and (total is not None or long is not None and not separate):
         return current, long, total
 
     short = get("short_term_borrowings")
@@ -316,9 +323,7 @@ def _debt_balances(facts, reported, limit):
     elif inclusive is not None:
         short = current - inclusive
     elif due is not None and maturity is not None:
-        short = due - maturity
-        if short < 0 and reconciles(due, maturity):
-            short = 0
+        short = 0 if due < maturity and reconciles(due, maturity) else due - maturity
     if total is not None or not 0 <= (current or 0) <= limit or (short or 0) < 0:
         return current, long, total
     if None in (current, long):
