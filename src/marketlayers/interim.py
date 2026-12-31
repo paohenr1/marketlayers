@@ -28,6 +28,7 @@ from .reader import (
     _fields,
     _report,
     borrowing_field,
+    combined_debt,
     cost_label,
     read_report,
 )
@@ -707,6 +708,12 @@ def _statement(table, title, start, end, year):
                 name = "total_borrowings"
             elif "liabilities" in section and (borrowing := borrowing_field(label)):
                 name = borrowing
+                if name == "borrowings_with_leases":
+                    current = (
+                        section.startswith("current") if "current" in section else None
+                    )
+                    name = combined_debt(label, current)
+                    part = False
             else:
                 continue
         else:

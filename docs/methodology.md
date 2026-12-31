@@ -327,6 +327,12 @@ a combined repurchase and securities lending balance. A guarantee or principal
 repayment schedule alone does not establish total debt. Debt cannot exceed
 liabilities for the same issuer, date and scope.
 
+When a balance-sheet row combines borrowings with leases of unspecified
+type, use the reported amount once. Do not add separate lease amounts
+already covered by that row. This can materially increase reported debt
+for companies with substantial leases. Exclude rows that explicitly
+include operating leases.
+
 Use the company's short-term and long-term classifications when the balance
 sheet presents them separately, even without current liability subtotals.
 Accept notes and other borrowings classified by maturity. Keep current

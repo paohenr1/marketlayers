@@ -1039,7 +1039,27 @@ _LOAN_TERM = re.compile("LongTerm|ShortTerm|^AdvancesFrom")
 _MATURITY_TAG = re.compile("Current|Noncurrent|LongtermPortion|^LongTerm")
 
 
+def _includes_leases(label):
+    return (
+        "lease" in label
+        and "operating" not in label
+        and re.search(r"\blease (?:liabilities|obligations)\b", label)
+        and _LOAN_WORD.search(label)
+    )
+
+
+def combined_debt(label, current):
+    if current is None:
+        if re.match(r"(?:current|short.term) ", label):
+            return "combined_current"
+        if not re.match(r"(?:non[- ]?current|long.term) ", label):
+            return "unclassified_borrowings"
+    return "combined_current" if current else "combined_noncurrent"
+
+
 def borrowing_field(label, tag=""):
+    if _includes_leases(label):
+        return "borrowings_with_leases"
     if tag:
         if "RelatedPart" in tag:
             label = re.sub(r" (?:to (?:a )?)?related part(?:y|ies)\b", "", label)
@@ -1762,6 +1782,10 @@ class _Reader:
                 name = "gross_profit"
             if name is None or bool(ctx.start) != (name in FLOW_FIELDS):
                 continue
+            if name == "borrowings_with_leases":
+                if not (balance and liabilities):
+                    continue
+                name = combined_debt(caption(node), current)
             part = (
                 current is not None
                 and name in _BORROWING_PARTS
@@ -1939,7 +1963,11 @@ class _Reader:
                 inclusive, lease = _IN_DEBT[name]
                 label = caption(node)
                 locations = self.leases.get((ctx, lease), {})
-                if re.search(r"(?:finance|capital) lease", label) or label in locations:
+                if (
+                    _includes_leases(label)
+                    or re.search(r"(?:finance|capital) lease", label)
+                    or label in locations
+                ):
                     name = inclusive
                     if locations.get(label) and not _other_liabilities(label):
                         self.lease_locations[ctx, lease].add("debt")
