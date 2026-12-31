@@ -260,6 +260,25 @@ def _closing(period):
     )
 
 
+def _closing_quarter(period, years):
+    if not (balances := _closing(period)):
+        return
+    start = date.fromisoformat(period.start)
+    after = date.fromisoformat(period.end) + timedelta(days=1)
+    months = 12 * (after.year - start.year) + after.month - start.month
+    if start.day == after.day == 1 and months in (6, 9, 12):
+        y, m = divmod(after.year * 12 + after.month - 4, 12)
+        first = date(y, m + 1, 1)
+    elif (after - start).days in (182, 273, 364) and any(
+        year.start == period.start and _days(year.start, year.end) == 364
+        for year in years
+    ):
+        first = after - timedelta(weeks=13)
+    else:
+        return
+    return Period(period.cik, first.isoformat(), period.end, balances)
+
+
 def _trailing_amounts(periods, start, baseline=None):
     current = periods[-1]
     flows = list(_flows(*periods))
@@ -714,7 +733,10 @@ class History:
                 quarter = standalone_quarter(current, previous, reported)
                 if blocked:
                     quarter = self._earlier_quarter(current, previous, quarter, blocked)
-            if quarter := self._fill_quarter(current, quarter, result, blocked):
+            quarter = self._fill_quarter(current, quarter, result, blocked)
+            if not quarter and current.end not in quarters:
+                quarter = _closing_quarter(current, self.annual)
+            if quarter:
                 result.append(quarter)
         return tuple(result)
 

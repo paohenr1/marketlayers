@@ -154,10 +154,14 @@ def test_interim_results_use_the_reported_quarter_and_selected_currency(
     company = Company("EX", cache_dir=tmp_path)
     assert company.annual()[0].facts["revenue"] == 100
     assert "search-index" in documents
+    *interims, close = company.quarterly()
+    assert (close.start, close.end) == ("2025-10-01", "2025-12-31")
+    assert close.facts["total_assets"] == 200
+    assert "revenue" not in close.facts
     if expected is None:
-        assert not company.quarterly()
+        assert not interims
         return
-    (quarter,) = company.quarterly()
+    (quarter,) = interims
     assert (quarter.start, quarter.end) == ("2025-04-01", expected)
     assert quarter.facts == {
         "revenue": 13000000,

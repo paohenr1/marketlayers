@@ -544,7 +544,12 @@ If a revision makes the cumulative pair incompatible, keep the last
 standalone quarter based on a comparable pair. The four quarters can
 then differ from the revised annual total.
 
-Use closing balances directly. Calculate missing ratios from quarterly amounts.
+Use closing balances directly. When only balances are available, return
+them for a confirmed quarter-end on the regular fiscal calendar. Use the
+first day of the last three months or the start of the last 13 weeks in
+a confirmed 52-week year. Skip ambiguous or irregular dates. Do not
+assign cumulative flows or average shares to that quarter.
+Calculate missing ratios from quarterly amounts.
 Never subtract weighted-average share counts. If only cumulative basic or
 diluted EPS is available, subtract the same EPS type on a common split basis.
 Adjust a disclosed split once. Differences in dilution can affect this estimate.

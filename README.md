@@ -59,8 +59,9 @@ Use `Company("AAPL", years=3)` for up to three fiscal years of history.
 `trailing()` also load 10-Q filings, including newer quarters. For gaps,
 MarketLayers searches the issuer's 6-K filings for interim statements
 and results tables. It checks up to two documents per missing date.
-A half-year report can support a trailing year even when no standalone
-quarter is available. A series can be empty.
+A half-year report can support a trailing year even when quarterly flows
+are unavailable. A quarter can contain only closing balances when the
+filing confirms a regular quarter-end. A series can be empty.
 The default is one fiscal year. Ticker lookups skip amendments.
 Lookup errors surface when you request data.
 
