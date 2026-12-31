@@ -341,17 +341,14 @@ def debt(facts):
                 result[field] = value + addition
             else:
                 invalid = True
-    if (
-        total is None
-        and not invalid
-        and (result or "other_secured_financings" in facts)
-    ):
-        total = sum(result.values())
-    if total is not None:
-        if reported is None:
-            total += get("other_secured_financings", 0)
-        if 0 <= total <= liabilities:
-            result["total_debt"] = total
+    if reported is None and (total is not None or not invalid):
+        if total is None and result:
+            total = sum(result.values())
+        total = _sum_available(
+            total, get("other_secured_financings"), get("additional_borrowings")
+        )
+    if total is not None and 0 <= total <= liabilities:
+        result["total_debt"] = total
     return result
 
 

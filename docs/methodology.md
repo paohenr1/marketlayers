@@ -100,7 +100,7 @@ identify every company-defined measure or extract untagged amounts reliably.
 | Additional reported amounts | `ebit`, `ebitda`, `free_cash_flow`, `combined_interest_expense` |
 | D&A | `cash_flow_da`, `income_da`, `note_da`, `da_excluding_intangible_amortization`, `depreciation_and_depletion`, `depletion_and_amortization`, `depreciation`, `finance_lease_depreciation`, `intangible_amortization`, `software_amortization`, `other_amortization` |
 | Borrowings | `debt_current`, `additional_current_debt`, `short_term_borrowings`, `short_term_bank_loans`, `other_short_term_borrowings`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings`, `total_borrowings` |
-| Borrowing components | `secured_debt`, `unsecured_notes`, `notes_payable`, `loans_payable`, `drawn_credit`, `other_borrowings`, `other_secured_financings` |
+| Borrowing components | `secured_debt`, `unsecured_notes`, `notes_payable`, `loans_payable`, `drawn_credit`, `other_borrowings`, `other_secured_financings`, `additional_borrowings` |
 | Debt including leases | `total_debt`, `unclassified_borrowings`, `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
 | Finance leases | `finance_leases`, `current_finance_leases`, `noncurrent_finance_leases`, `other_current_leases`, `other_noncurrent_leases` |
 | Cash flow | `operating_cash_flow`, `continuing_operating_cash_flow`, `discontinued_operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `exchange_rate_effect`, `ppe_purchases`, `productive_asset_purchases` |
@@ -338,6 +338,11 @@ sheet presents them separately, even without current liability subtotals.
 Accept notes and other borrowings classified by maturity. Keep current
 maturities in the bucket the company reports. Do not add them again or
 invent a split for an undivided total.
+
+On a balance sheet without current liability subtotals, include distinct
+borrowings shown alongside long-term debt. Assign an amount to a maturity
+only when the statement identifies it. Other separate balances contribute
+to total debt as `additional_borrowings`.
 
 Prefer explicit amounts. Treat a dash in a dated debt cell as zero when
 the same row shows a numeric comparison for another date. Leave empty

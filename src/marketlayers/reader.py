@@ -1035,7 +1035,6 @@ _BORROWING = re.compile(
 
 
 _LOAN_WORD = re.compile("debt|notes|loans|bonds|borrowings|credit")
-_LOAN_TERM = re.compile("LongTerm|ShortTerm|^AdvancesFrom")
 _MATURITY_TAG = re.compile("Current|Noncurrent|LongtermPortion|^LongTerm")
 
 
@@ -1061,7 +1060,8 @@ def borrowing_field(label, tag=""):
     if _includes_leases(label):
         return "borrowings_with_leases"
     if tag:
-        if "RelatedPart" in tag:
+        label = label.removesuffix(" note")
+        if "related part" in label:
             label = re.sub(r" (?:to (?:a )?)?related part(?:y|ies)\b", "", label)
         if note := _NOTES.fullmatch(tag):
             if label != "other liabilities":
@@ -1077,12 +1077,7 @@ def borrowing_field(label, tag=""):
             ):
                 return
             return "classified_loan"
-        label = label.removesuffix(" note")
-        if (
-            label in _BORROWING_LABELS
-            and "Excluding" not in tag
-            and _LOAN_TERM.search(tag)
-        ):
+        if label in _BORROWING_LABELS and "Excluding" not in tag:
             return "captioned_loan"
         if (
             "CurrentAndNon" not in tag
@@ -1097,7 +1092,7 @@ def borrowing_field(label, tag=""):
 
 
 _BORROWING_TAG = re.compile(
-    "Debt|Debenture|Borrow|Note|Loan|Bond|Liabilities|Repurchase|Lines?OfCredit|CreditFacilit|CreditLine|AdvancesFrom"
+    "Debt|Debenture|Borrow|Note|Loan|Bond|Liabilities|Payable|Repurchase|Lines?OfCredit|CreditFacilit|CreditLine|AdvancesFrom"
 )
 _LIABILITIES = {"LiabilitiesCurrent", "LiabilitiesAndStockholdersEquity"}
 _LIABILITY_TOTALS = {"LiabilitiesCurrent", "LiabilitiesNoncurrent"}
@@ -1669,10 +1664,17 @@ class _Reader:
         else:
             primary = _BALANCE <= tags
             balance = (
-                primary or _LIABILITIES <= tags or {"Assets", "Liabilities"} <= tags
+                primary
+                or _LIABILITIES <= tags
+                or (
+                    "Assets" in tags
+                    and ("Liabilities" in tags or "LiabilitiesCurrent" in tags)
+                )
             )
             main_income = income = earnings = bank = False
-        statement_rows = _STATEMENT_ROWS if primary else _INCOME_ROWS if income else {}
+        statement_rows = (
+            _STATEMENT_ROWS if primary or balance else _INCOME_ROWS if income else {}
+        )
         if groups := self.components.get((ctx, table)):
             yield from _components(ctx, groups, amounts)
         classified = defaultdict(dict)
@@ -1682,10 +1684,14 @@ class _Reader:
             current = (
                 next(t for t in tags if t in _LIABILITY_TOTALS) == "LiabilitiesCurrent"
             )
-        split_debt = balance and (
-            current is not None
-            or "DebtCurrent" in tags
-            or any(t.startswith("ShortTerm") or t in _SHORT_LOANS for t in tags)
+        separate_term = (
+            balance
+            and current is None
+            and any(
+                ("Debt" in tag or "Borrow" in tag)
+                and caption(node).startswith(("long term debt", "long term borrowings"))
+                for tag, node, *_ in rows
+            )
         )
         before_costs = (
             not ctx.start
@@ -1944,8 +1950,9 @@ class _Reader:
                     name, rank = "debt_current", -1
                 elif name not in {"unclassified_borrowings", "combined_current"}:
                     field = _BORROWING_LABELS.get(label)
-                    if balance and field and (field != "debt_noncurrent" or split_debt):
-                        name, rank = field, -1
+                    if balance and field:
+                        name = field
+                        rank = 1 if field == "short_term_borrowings" else -1
                     elif name == "captioned_loan" or not primary:
                         continue
             elif name == "issued_shares":
@@ -1975,6 +1982,13 @@ class _Reader:
                 tags.isdisjoint(_DUE_TAGS) or "and current" in caption(node)
             ):
                 name = "short_term_total"
+            if separate_term and liabilities and name in _BORROWING_PARTS:
+                name = (
+                    "additional_current_debt"
+                    if caption(node).startswith("short term ")
+                    else "additional_borrowings"
+                )
+                part = True
             if part:
                 classified[name][tag] = value
             else:
