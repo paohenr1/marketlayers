@@ -460,6 +460,7 @@ def _resolve(candidates):
     if column is not None and "treasury_shares" not in result:
         result.setdefault("common_shares", column)
     bank_income = result.pop("bank_income", None)
+    contracts = result.pop("contract_revenue", None)
     if "noninterest_income" in result or "net_interest_income" in result:
         if bank_income is not None:
             result.setdefault("revenue", bank_income)
@@ -473,6 +474,11 @@ def _resolve(candidates):
             (_, secondary, _), amount = candidates["operating_income"]
             if secondary and amount == result.get("revenue"):
                 del result["operating_income"]
+    elif contracts is not None and (
+        "revenue" not in result
+        or candidates["contract_revenue"][0] < candidates["revenue"][0]
+    ):
+        result["revenue"] = contracts
     return result
 
 
@@ -2001,7 +2007,12 @@ class _Reader:
                 secondary = not (primary or main_income) or _in_note(node)
                 rank = rank == _ADJUSTED, secondary, rank
             elif name == "revenue":
-                if tag == "Revenues" and _TAX_EQUIVALENT in tags:
+                if tag == "Revenues" and (
+                    _TAX_EQUIVALENT in tags
+                    or re.search(
+                        r"\b(?:non ?interest|f?te|taxable equivalent)\b", caption(node)
+                    )
+                ):
                     continue
                 note = _in_note(node)
                 if rank == _SALES_COMPONENT or tag == "OperatingLeaseLeaseIncome":
@@ -2013,6 +2024,8 @@ class _Reader:
                     if "Revenues" not in tags:
                         rank = _TAGS["Revenues"][1]
                 rank = rank == _ADJUSTED, not main_income, note, rank
+                if tag.startswith("RevenueFromContractWithCustomer"):
+                    name = "contract_revenue"
             elif name in CAPEX_LABELS and name != "net_capex":
                 label = caption(node)
                 if re.search(
@@ -2043,6 +2056,8 @@ class _Reader:
                     "other" in label and "debt" not in label
                 ):
                     continue
+                elif main_income and not _in_note(node):
+                    rank = -1
             elif name == "interest_expense":
                 label = caption(node)
                 debt_expense = tag == "InterestAndDebtExpense" or (
