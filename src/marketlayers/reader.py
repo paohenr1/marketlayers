@@ -1874,17 +1874,26 @@ class _Reader:
                 if member == "common_shares":
                     ctx = ctx._replace(member="")
                     rank = 1
-            if (
-                name == "revenue"
-                and member.startswith("segment:ProductOrServiceAxis:")
-                and re.fullmatch(
-                    "total (?:net )?(?:revenues?|sales)", self.caption(node)
-                )
-            ):
-                ctx = ctx._replace(member="")
-                rank = _SALES_COMPONENT
             if ctx.member:
-                if member == "common_units":
+                if (
+                    name == "revenue"
+                    and member.startswith("segment:ProductOrServiceAxis:")
+                    and re.fullmatch(
+                        "total (?:net )?(?:revenues?|sales)", self.caption(node)
+                    )
+                ):
+                    ctx = ctx._replace(member="")
+                    rank = _SALES_COMPONENT
+                elif (
+                    name in {"total_assets", "total_liabilities"}
+                    and member.startswith("segment:")
+                    and member.endswith("segments")
+                    and not _in_note(node)
+                    and self.caption(node) == name.replace("_", " ")
+                ):
+                    ctx = ctx._replace(member="")
+                    rank = 2
+                elif member == "common_units":
                     if name != "pooled_common_shares":
                         continue
                     ctx = ctx._replace(member="")
