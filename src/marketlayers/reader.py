@@ -1082,7 +1082,7 @@ _NOTES = re.compile(
 _CLASSIFIED_LOAN = re.compile(
     r"(?:Convertible|Senior|Secured|Other|JuniorSubordinated)?"
     r"(?:LongTerm(?:Notes(?:Payable|AndLoans)?|Loans(?:Payable|FromBank)|LineOfCredit)"
-    r"|(?:LongTerm)?(?:Debt|Notes(?:Payable|AndLoansPayable)?|LoansPayable(?:ToBank)?|Lines?OfCredit)(?:Noncurrent|Current))"
+    r"|(?:LongTerm)?(?:Debt|Notes(?:AndLoansPayable)?|(?:Notes|Loans)Payable(?:ToBank)?|Lines?OfCredit)(?:Noncurrent|Current))"
     r"|ShortTerm(?:Debt|BankLoansAndNotesPayable|BorrowingsAndLongTermDebtCurrent)"
     r"|Lines?OfCreditAndTermLoans(?:Noncurrent|Current)Maturities"
 )
