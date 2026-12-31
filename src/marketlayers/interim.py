@@ -64,11 +64,15 @@ _INCOME = _fields(
     diluted_eps=r"diluted (?:earnings|income|loss) per (?:ordinary |common )?share",
 )
 
-_LIABILITY_GROUP = re.compile(r"(?:total )?((?:non[- ]?)?current liabilities)")
+_LIABILITY_GROUP = re.compile(r"(?:total )?((?:non-? ?)?current liabilities)")
 _NCI = r"(?:attributable to )?non.?controlling interests?"
 _DEBT = {
     "short_term_borrowings": r"short.term (?:bank )?(?:borrowings?|loans?|debts?)|bank indebtedness",
-    "current_maturities": r"long.term (?:debt|borrowings) due within (?:one|1) year",
+    "other_short_term_borrowings": r"other short.term borrowings",
+    "finance_leases": r"finance leases|finance lease liabilities",
+    "current_finance_leases": r"current obligations related to finance leases|finance lease liabilities current(?: portion)?",
+    "noncurrent_finance_leases": r"long.term obligations related to finance leases|finance lease liabilities non[- ]?current",
+    "current_maturities": r"long.term (?:debt|borrowings) due within (?:one|1) year|current install?ments? of long.term debt",
     "total_debt": r"total (?:borrowings|debt)",
     "combined_current": CURRENT_LOANS,
     "debt_noncurrent": r"long.term (?:loans?|borrowings|debt) net of current (?:portion|maturities)",
@@ -76,7 +80,7 @@ _DEBT = {
 _BALANCE = _fields(
     total_assets="total assets",
     current_assets="(?:total )?current assets",
-    total_liabilities="(?:total )?liabilities",
+    total_liabilities="(?:total |current and non[- ]?current )?liabilities",
     current_liabilities="(?:total )?current liabilities",
     cash_and_equivalents=CASH_TOTAL,
     cash="cash",
@@ -85,8 +89,8 @@ _BALANCE = _fields(
     goodwill_and_intangibles="goodwill and (?:other )?intangible assets",
     other_intangibles="(?:other )?intangible assets(?: net)?",
     preferred_equity="preferred shares",
-    parent_equity=r"(?:total )?(?:(?:parent )?company )?(?:stock|share)holders['’]? equity(?: \(deficit\))?|(?:total )?equity attributable to (?!non).+|attributable to (?:shareholders|owners) of .+|controlling interests|net equity",
-    consolidated_equity="total (?:net )?equity",
+    parent_equity=r"(?:total )?(?:(?:parent )?company )?(?:stock|share)holders['’]? equity(?: \(deficit\))?|(?:total )?equity attributable to (?!non).+|attributable to (?:the )?(?:shareholders|owners) of .+|controlling interests|net equity",
+    consolidated_equity="(?:total (?:net )?)?equity",
     noncontrolling_equity=_NCI,
     **_DEBT,
     due_liabilities=r"current portion of long.term liabilities|long.term liabilities - current portion",
@@ -431,7 +435,7 @@ def _month_end(heads, start, end):
         heads[i] = (*heads[i][:2], f"{day} {month_abbr[end.month].lower()} {year}")
 
 
-def _statement(table, title, start, end, year, balance_priority=3):
+def _statement(table, title, start, end, year, balance_priority=3, assets_title=""):
     rows = _rows(table)
     heads = []
     for row in rows:
@@ -447,6 +451,14 @@ def _statement(table, title, start, end, year, balance_priority=3):
         return
     _align(heads)
     heading = " ".join(x for _, _, x in heads)
+    continuation = (
+        assets_title
+        and "total assets" in title
+        and ("liabilities" in heading or title.endswith("liabilities and equity"))
+        and not _TITLES.search(title)
+    )
+    if continuation:
+        title = assets_title
     text = title + " " + heading
     matches = list(_TITLES.finditer(text))
     summary = "reported results" in heading or (
@@ -528,7 +540,7 @@ def _statement(table, title, start, end, year, balance_priority=3):
     shared_day = None
     duration = ""
     before, _, after = title.rpartition("ended ")
-    if kind == "balance" and priority < balance_priority:
+    if kind == "balance" and (priority < balance_priority or continuation):
         _month_end(heads, start, end)
     if kind == "balance" and not _DAY.search(heading):
         caption = title[matches[-1].end() :] if matches else title
@@ -592,7 +604,9 @@ def _statement(table, title, start, end, year, balance_priority=3):
         first = groups[0] if groups else "liabilities"
         if section == "current" and heading.endswith("assets current"):
             section = "current assets"
-        if "liabilities" in heading and not _LIABILITY_GROUP.fullmatch(section):
+        if (
+            continuation or "liabilities" in heading
+        ) and not _LIABILITY_GROUP.fullmatch(section):
             section = first
     for cells in body:
         label_cell = next(
@@ -639,8 +653,9 @@ def _statement(table, title, start, end, year, balance_priority=3):
             label = "net profit"
         prior, previous = previous, label
         if len(cells) == 1 and cells[0] == label_cell:
-            if section == "liabilities" and not re.search(
-                "current|assets|liabilities|equity", label
+            if (section == "liabilities" or section in groups) and not re.fullmatch(
+                r"(?:non[- ]?)?current(?: liabilities)?|.*(?:assets|liabilities|equity)",
+                label,
             ):
                 continue
             section = prior if label == "attributable to" else label
@@ -715,6 +730,14 @@ def _statement(table, title, start, end, year, balance_priority=3):
         exponent = scale
         if field:
             name = field.lastgroup
+            if name == "finance_leases":
+                if not _LIABILITY_GROUP.fullmatch(section):
+                    continue
+                name = (
+                    "current_finance_leases"
+                    if section.startswith("current")
+                    else "noncurrent_finance_leases"
+                )
             if name == "operating_expenses" and (
                 sales or not section.startswith("operating ")
             ):
@@ -723,6 +746,8 @@ def _statement(table, title, start, end, year, balance_priority=3):
                 name = "operating_interest_expense"
             if name == "parent_equity" and re.fullmatch(_NCI, prior):
                 name = "consolidated_equity"
+            if name == "consolidated_equity":
+                rank = priority, label == "equity"
             if name == "period_end_cash" and "equivalents" not in label:
                 name, rank = "cash", 2
             if name == "revenue":
@@ -820,7 +845,7 @@ def _statement(table, title, start, end, year, balance_priority=3):
                 part = part or "portion" in label or "maturities" in label
                 name = "current_maturities" if part else "debt_current"
             elif re.fullmatch(
-                r"(?:non[- ]?current|long.term)(?: liabilities)?", maturity
+                r"(?:non-? ?current|long.term)(?: liabilities)?", maturity
             ):
                 name = "debt_noncurrent"
             elif maturity == "liabilities" and not part:
@@ -982,6 +1007,7 @@ def read_interim(document, year, start, end, cover=None):
     periods = defaultdict(dict)
     best = {}
     balance_priority = 3
+    assets_title = ""
     recent = deque(maxlen=8)
     root = etree.HTML(document)
     if root is None:
@@ -989,10 +1015,12 @@ def read_interim(document, year, start, end, cover=None):
     for node in root.iter():
         if node.tag == "table":
             title = " ".join(recent)[-420:]
+            previous, assets_title = assets_title, ""
             for dates, name, value, priority in _statement(
-                node, title, start, end, year, balance_priority
+                node, title, start, end, year, balance_priority, previous
             ):
                 if name == "total_assets" and dates[1] == end:
+                    assets_title = title
                     balance_priority = min(priority, balance_priority)
                 ctx = _Context(year.cik, *dates)
                 key = ctx, "income_da" if name == "cash_flow_da" else name
