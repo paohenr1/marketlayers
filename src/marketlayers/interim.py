@@ -17,6 +17,7 @@ from .reader import (
     COST_LABELS,
     CURRENT_LOANS,
     DA_LABELS,
+    DASHES,
     EXCLUDED_SPENDING,
     EXPENSE_LINE,
     LOAN_ROW,
@@ -732,7 +733,7 @@ def _statement(table, title, start, end, year):
             number = _NUMBER.fullmatch(raw)
             if not number and not (
                 kind == "balance"
-                and raw in {"-", "–", "—", "−"}
+                and raw in DASHES
                 and (not field or name in _DEBT)
                 and any(
                     x < b and y > a and re.search(r"\b20\d\d\b", h)

@@ -25,6 +25,7 @@ _NIL = "{http://www.w3.org/2001/XMLSchema-instance}nil"
 _GAAP = ("http://fasb.org/us-gaap/", "https://fasb.org/us-gaap/")
 _IFRS = ("https://xbrl.ifrs.org/taxonomy/", "http://xbrl.ifrs.org/taxonomy/")
 _STANDARD = _GAAP + _IFRS
+DASHES = {"-", "—", "–", "−"}
 _DEI = ("http://xbrl.sec.gov/dei/", "https://xbrl.sec.gov/dei/")
 
 FLOW_TAGS = {
@@ -1020,7 +1021,7 @@ _INTEREST_LABELS = {
 _BORROWING_PARTS = {*LOAN_PARTS, *NOTE_FIELDS}
 _LOAN = (
     r"(?:(?:interest.bearing|finance|financial|bank|senior|secured|unsecured|convertible|exchangeable|term|government|promissory|revolving) )*"
-    r"(?:loans?|borrowings?|debentures?|bonds|(?:loan )?notes?|debts?|indebtedness|credit lines?|(?:operating |credit |debt )?facilit(?:y|ies))"
+    r"(?:loans?|mortgages?|borrowings?|debentures?|bonds|(?:loan )?notes?|debts?|indebtedness|credit lines?|(?:operating |credit |debt )?facilit(?:y|ies))"
     r"(?: payables?| net| liabilit(?:y|ies)| (?:loan )?facilit(?:y|ies)| - liability component)?"
 )
 LOAN_ROW = re.compile(
@@ -1034,7 +1035,7 @@ BORROWING_TOTAL = re.compile(
 _BORROWING = re.compile(
     r"(?:(?:corporate and )?subordinated (?:debt|debentures?|liabilities|indebtedness)"
     r"|(?:convertible |secured |unsecured |senior )+(?:borrowings|debts?|debentures?|loans?|(?:loan )?notes?)"
-    r"|debentures?|term loan|(?:loans?|notes?) payable|bonds and (?:notes issued|subordinated debt)"
+    r"|debentures?|term loan|(?:loans?|mortgages?|notes?) payable|bonds and (?:notes issued|subordinated debt)"
     r"|debt securities (?:in issue|issued)|(?:securiti[sz]ed debt|debt (?:issued by|of) (?:consolidated )?(?:securiti[sz]ation vehicles|variable interest entities))"
     r"|(?:obligations related to )?(?:securities|assets) sold under (?:agreements to repurchase|repurchase agreements)"
     r"|repurchase agreements(?: and other similar secured borrowings?|(?: [-–])? non[ -]trading)?)"
@@ -1066,6 +1067,8 @@ def combined_debt(label, current):
 
 def borrowing_field(label, tag=""):
     if _includes_leases(label):
+        if "Excl" in tag and "Current" not in tag:
+            return "classified_loan"
         return "borrowings_with_leases"
     if tag:
         label = label.removesuffix(" note")
@@ -1141,6 +1144,18 @@ _DEBT_FIELDS = (
     | _IN_DEBT.keys()
     | {"current_maturities_with_leases", "total_debt", "unclassified_borrowings"}
 )
+_DEBT_ROWS = (
+    _DEBT_FIELDS
+    | _BORROWING_PARTS
+    | _SPLIT_DEBT
+    | _LEASES.keys()
+    | {
+        "classified_loan",
+        "captioned_loan",
+        "borrowings_with_leases",
+        "commercial_paper",
+    }
+)
 _SHORT_DEBT = {"short term debt", "short term debt obligations"}
 _MATURITIES = {"debt_current", "current_maturities", "current_maturities_with_leases"}
 _BORROWING_LABELS = {
@@ -1213,7 +1228,12 @@ def _debt_field(name, label, value, table, balance):
         ):
             return "total_borrowings"
         return None
-    if label.startswith(_DUE) and name == ("total_debt" if balance else "debt_current"):
+    if label.startswith(_DUE) and (
+        name == "total_debt"
+        and balance
+        or name == "debt_current"
+        and (not balance or tags & _SHORT_LOANS)
+    ):
         return "current_maturities"
     if balance:
         label = label.removesuffix(" note").removesuffix(" net")
@@ -1430,7 +1450,11 @@ def _components(ctx, groups, amounts):
 
 
 def _column_end(node):
-    cell = next(node.iterancestors("{*}td", "{*}th"), None)
+    cell = (
+        next(node.iterancestors("{*}td", "{*}th"), None)
+        if node.tag == _IX + "nonFraction"
+        else node
+    )
     if cell is None:
         return
     end = 0
@@ -1440,6 +1464,16 @@ def _column_end(node):
             return
         end += int(width)
     return end
+
+
+def _debt_dashes(node, columns):
+    for cell in next(node.iterancestors("{*}tr"), ()):
+        if (
+            "".join(cell.itertext()).strip() in DASHES
+            and next(cell.iter(_IX + "nonFraction"), None) is None
+            and (target := columns.get(_column_end(cell)))
+        ):
+            yield target
 
 
 def _annual_heading(table):
@@ -1462,6 +1496,7 @@ class _Reader:
         self.leases = defaultdict(dict)
         self.lease_locations = lease_locations
         self.net_tables = set()
+        self.balance_dates = {}
         self.pending = defaultdict(set)
         self.texts = {}
 
@@ -1488,6 +1523,7 @@ class _Reader:
                 continue
             prefix, _, tag = node.get("name", "").partition(":")
             member = ctx.member
+            dash = None
             if tag != FLOW_TAGS["stock_split_ratio"]:
                 if member == "subsequent" or ctx.end > cover.end:
                     continue
@@ -1500,7 +1536,23 @@ class _Reader:
                         and ctx.start not in (None, period.start)
                     )
                 ):
-                    continue
+                    if (
+                        ctx.start
+                        or member
+                        or not self.balance_dates
+                        or not (
+                            _BORROWING_TAG.search(tag)
+                            or tag.startswith(("CommercialPaper", "FinanceLease"))
+                        )
+                    ):
+                        continue
+                    columns = self.balance_dates.get(
+                        next(node.iterancestors("{*}table"), None)
+                    )
+                    if not columns or not (
+                        dash := next(_debt_dashes(node, columns), None)
+                    ):
+                        continue
             namespace = None
             if tag in _IFRS_EQUIVALENTS:
                 namespace = node.nsmap.get(prefix, "")
@@ -1659,6 +1711,10 @@ class _Reader:
                 elif name != _MEMBER_FIELD[member]:
                     continue
             if (value := _number(node)) is not None:
+                if dash:
+                    if name in _DEBT_ROWS:
+                        yield dash, node, tag, name, 2, Decimal(0)
+                    continue
                 if rank == -1 or name in CAPEX_LABELS or member == "treasury_shares":
                     value = abs(value)
                 yield ctx, node, tag, name, rank, value
@@ -1816,6 +1872,12 @@ class _Reader:
                 if not (balance and liabilities):
                     continue
                 name = combined_debt(caption(node), current)
+            if (
+                name == "captioned_loan"
+                and current
+                and caption(node).startswith("long term ")
+            ):
+                name = "classified_loan"
             part = (
                 current is not None
                 and name in _BORROWING_PARTS
@@ -2081,6 +2143,15 @@ class _Reader:
                 continue
             if tag == "LiabilitiesAndStockholdersEquity" and not ctx.start:
                 yield ctx, "liabilities_and_equity", (0, value)
+            if not ctx.start and table is not None:
+                if tag == "Assets" and (col := _column_end(node)):
+                    self.balance_dates.setdefault(table, {})[col] = ctx
+                elif not period and name in _DEBT_ROWS and table in self.balance_dates:
+                    for target in _debt_dashes(node, self.balance_dates[table]):
+                        if target != ctx:
+                            statements[target, table].append(
+                                (tag, node, name, 2, Decimal(0))
+                            )
             if (
                 table is None
                 and tag in _NARRATIVE
