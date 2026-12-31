@@ -1741,14 +1741,6 @@ class _Reader:
                     spending := _capital_spending(tag, self.caption(node), name)
                 ):
                     name, rank, unit = spending, -1, "money"
-                elif (
-                    not unit
-                    and "CashCapitalExpenditure" in tag
-                    and re.fullmatch(
-                        r"(?:total )?cash capital expenditures?", self.caption(node)
-                    )
-                ):
-                    name, rank, unit = "productive_asset_purchases", -2, "money"
                 elif name in DA_LABELS or not name and _DA_TAG.search(tag):
                     match = _DA_ROW.fullmatch(self.caption(node).removesuffix(" note"))
                     if (

@@ -775,7 +775,8 @@ def _statement(table, title, start, end, year, balance_priority=3, assets_title=
             ):
                 sales = False
             elif name == "productive_asset_purchases":
-                rank = priority, "cash capital expenditure" not in label
+                explicit = "cash capital expenditure" in label
+                rank = priority, not (explicit and "investing" in section)
             elif name == "asset_purchase":
                 if EXCLUDED_SPENDING.search(label):
                     continue

@@ -427,6 +427,7 @@ _RECLASSIFICATIONS = (
     ("current_maturities_with_leases", "noncurrent_debt_with_leases"),
 )
 _BALANCE_TOTALS = {"total_liabilities", "consolidated_equity", "parent_equity"}
+_GROSS_CAPEX = {"productive_asset_purchases", "ppe_purchases", "combined_capex"}
 
 
 def _reclassify(periods, p, old, merged):
@@ -443,15 +444,25 @@ def _reclassify(periods, p, old, merged):
             k.startswith("direct_cost:") for k in removed | added
         ):
             pairs = (*pairs, (removed.pop(), added.pop()))
-    removed = {k for k in old.keys() - facts.keys() if k.startswith("capex:")}
+    removed = {
+        k
+        for k in old.keys() - facts.keys()
+        if old[k] and (k in _GROSS_CAPEX or k.startswith("capex:"))
+    }
     if removed:
         changed = [
-            k for k in facts if k.startswith("capex:") and facts[k] != old.get(k)
+            k
+            for k in facts
+            if (k in _GROSS_CAPEX or k.startswith("capex:")) and facts[k] != old.get(k)
         ]
         if len(changed) == 1 and facts[changed[0]]:
             target = changed[0]
             parts = removed | ({target} if target in old else set())
-            if reconciles(facts[target], *(old[k] for k in parts)):
+            if (
+                target in _GROSS_CAPEX
+                or len(parts) > 1
+                or parts.isdisjoint(_GROSS_CAPEX)
+            ) and reconciles(facts[target], *(old[k] for k in parts)):
                 for key in removed:
                     del merged[key]
                 for dates, earlier in periods.items():
