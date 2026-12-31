@@ -561,10 +561,19 @@ _INCOME_ROWS = {
     **dict.fromkeys(
         (
             "IncomeLossAttributableToParent",
+            "IncomeLossIncludingPortionAttributableToNoncontrollingInterest",
+            "IncomeLossFromContinuingOperationsBeforeIncomeTaxesDomestic",
+            FLOW_TAGS["pretax_before_affiliates"],
             "IncomeLossFromContinuingOperationsIncludingNoncontrollingInterestBeforeIncomeTaxesExtraordinaryItems",
             "IncomeLossFromContinuingOperationsBeforeIncomeTaxesAndAfterEquityMethodInvestmentsAndNoncontrollingInterest",
         ),
-        ("pretax_income", r"income before income taxes|pre tax income"),
+        (
+            "pretax_income",
+            (
+                r"(?:net )?(?:income(?: loss)?|loss(?: income)?|earnings|profit)(?: from continuing operations)?"
+                r" before (?:provision for )?(?:income )?tax(?:es| expense)?|pre tax income"
+            ),
+        ),
     ),
     "InterestExpenseAggregateExpenses": ("interest_expense", "interest expense"),
     "InterestExpenseBorrowings": ("interest_expense", "interest expense"),
@@ -618,6 +627,7 @@ _EXTENSIONS = (
     | _INCOME_ROWS.keys()
     | {
         _TAX_EQUIVALENT,
+        "CurrentIncomeTaxExpenseBenefit",
         "InterestRevenueExpense",
         "GrossInvestmentIncomeOperating",
         "NetInvestmentIncome",
@@ -1734,7 +1744,10 @@ class _Reader:
         if ctx.start:
             primary = bool(tags & _OPERATING_TOTALS and tags & _INVESTING_TOTALS)
             earnings = bool(tags & _EARNINGS)
-            tax = "IncomeTaxExpenseBenefit" in tags
+            tax = (
+                "IncomeTaxExpenseBenefit" in tags
+                or "CurrentIncomeTaxExpenseBenefit" in tags
+            )
             bank = (
                 tax or earnings or "RevenueFromInterest" in tags and not _in_note(table)
             ) and {
@@ -1920,6 +1933,13 @@ class _Reader:
                 not income or caption(node) == "other operating expenses"
             ):
                 continue
+            if (
+                name == "costs_and_expenses"
+                and "OperatingLeaseLeaseIncome" in tags
+                and re.fullmatch(r"total (?:property|rental) expenses", caption(node))
+            ):
+                name = "cost_of_revenue"
+                self.pending[table].discard(ctx)
             if name in DA_LABELS:
                 label = caption(node)
                 if (
@@ -2019,7 +2039,9 @@ class _Reader:
                 label = caption(node)
                 if label == "interest income":
                     name, rank = "interest_income", 3
-                elif "other" in label and "debt" not in label:
+                elif ("interest margin" in label and not income) or (
+                    "other" in label and "debt" not in label
+                ):
                     continue
             elif name == "interest_expense":
                 label = caption(node)
@@ -2227,7 +2249,10 @@ class _Reader:
             yield from self.select(ctx, table, rows)
 
         for table, periods in self.pending.items():
-            yield from _activity_costs(table, contexts, units, self.caption, periods)
+            if periods:
+                yield from _activity_costs(
+                    table, contexts, units, self.caption, periods
+                )
 
 
 _QUARTER_FIELDS = {
