@@ -74,6 +74,7 @@ _DEBT = {
     "noncurrent_finance_leases": r"long.term obligations related to finance leases|finance lease liabilities non[- ]?current",
     "current_maturities": r"long.term (?:debt|borrowings) due within (?:one|1) year|current install?ments? of long.term debt",
     "total_debt": r"total (?:borrowings|debt)",
+    "long_term_borrowings": r"(?:total )?long.term debt \(including current portion\)",
     "combined_current": CURRENT_LOANS,
     "debt_noncurrent": r"long.term (?:loans?|borrowings|debt) net of current (?:portion|maturities)",
 }
@@ -82,6 +83,7 @@ _BALANCE = _fields(
     current_assets="(?:total )?current assets",
     total_liabilities="(?:total |current and non[- ]?current )?liabilities",
     current_liabilities="(?:total )?current liabilities",
+    working_capital="working capital",
     cash_and_equivalents=CASH_TOTAL,
     cash="cash",
     cash_equivalents="cash equivalents",
@@ -89,7 +91,7 @@ _BALANCE = _fields(
     goodwill_and_intangibles="goodwill and (?:other )?intangible assets",
     other_intangibles="(?:other )?intangible assets(?: net)?",
     preferred_equity="preferred shares",
-    parent_equity=r"(?:total )?(?:(?:parent )?company )?(?:stock|share)holders['’]? equity(?: \(deficit\))?|(?:total )?equity attributable to (?!non).+|attributable to (?:the )?(?:shareholders|owners) of .+|controlling interests|net equity",
+    parent_equity=r"(?:total )?(?:(?:parent )?company |common )?(?:stock|share)holders['’]? equity(?: \(deficit\))?|(?:total )?equity attributable to (?!non).+|attributable to (?:the )?(?:shareholders|owners) of .+|controlling interests|net equity",
     consolidated_equity="(?:total (?:net )?)?equity",
     noncontrolling_equity=_NCI,
     **_DEBT,
@@ -155,7 +157,8 @@ _MONEY = re.compile(
     + r"|usd|cad|eur|gbp|cny|twd|jpy|dkk|brl|sek|inr|hkd|mxn|pen|kzt)(?![a-z])"
 )
 _SCALE = re.compile(
-    r"(?P<thousands>thousand|['’]000|\b000['’]?s\b)|\bm\$|million|billion|crore|(?:[$€£]|usd|eur|gbp)\s*m\b"
+    r"(?P<thousand>thousand|['’]000|\b000['’]?s\b)|(?P<crore>crore)|"
+    r"(?P<billion>billion|(?:[$€£]|usd|eur|gbp)\s*bn\b)|\bm\$|million|(?:[$€£]|usd|eur|gbp)\s*m\b"
 )
 _NUMBER = re.compile(
     r"(?:[($€£¥\s]*)([-–−]?\s*(?:\d{1,3}(?:[ ,]\d{3})+|\d+)(?:\.\d+)?)\)?"
@@ -459,6 +462,7 @@ def _statement(table, title, start, end, year, balance_priority=3, assets_title=
     )
     if continuation:
         title = assets_title
+    title = title.replace("statement s of ", "statements of ")
     text = title + " " + heading
     matches = list(_TITLES.finditer(text))
     summary = "reported results" in heading or (
@@ -481,11 +485,20 @@ def _statement(table, title, start, end, year, balance_priority=3, assets_title=
             return
         if re.search(r"\bconsolidated (?:in|into) (?:the |our )?$", lead) or text[
             len(match[0]) :
-        ].startswith(
-            (".", ",", ";", " to ", " captions", " components", " information")
-        ):
+        ].startswith((".", ",", ";", " to ", " captions", " components")):
             return
         priority = 0 if re.search(r"\bconsolidated\b", lead[-55:]) else 1
+        if text[len(match[0]) :].startswith((" information", " analysis")):
+            if kind != "balance":
+                return
+            priority = 2
+    elif (
+        row[0][2] == "total assets"
+        and re.search(r"\bas (?:at|of)\b", heading)
+        or re.fullmatch(r"cash(?: and (?:cash )?equivalents?)?", row[0][2])
+        and re.search(r"financial (?:position|condition)(?: data| \d+\.)?$", title)
+    ):
+        kind, priority, lead, text = "balance", 2, title, heading
     else:
         lead = title.rpartition("financial results")[0] or title
         text = heading
@@ -514,7 +527,7 @@ def _statement(table, title, start, end, year, balance_priority=3, assets_title=
     if kind == "shares":
         scale = 0
     elif units:
-        scale = 3 if units.lastgroup else {"billion": 9, "crore": 7}.get(units[0], 6)
+        scale = {"thousand": 3, "crore": 7, "billion": 9}.get(units.lastgroup, 6)
     elif re.search(
         r"expressed in (?:united states|u\.s\.|us|canadian) dollars?\b", text
     ):
@@ -523,7 +536,8 @@ def _statement(table, title, start, end, year, balance_priority=3, assets_title=
     else:
         return
     if re.search(
-        r"\b(?:by segment|per segment|pro forma|parent company only|vs)\b", text
+        r"\b(?:by segment|per segment|pro forma|parent company only|by (?:product and )?currency|vs)\b",
+        text,
     ):
         return
     currency = year.currency
@@ -761,7 +775,7 @@ def _statement(table, title, start, end, year, balance_priority=3, assets_title=
                         and ("excise" in prior or "sales tax" in prior)
                     ),
                 )
-            elif name == "cost_of_revenue":
+            elif name in {"cost_of_revenue", "parent_equity"}:
                 rank = priority, not label.startswith("total ")
             elif (
                 name
@@ -905,7 +919,7 @@ def _statement(table, title, start, end, year, balance_priority=3, assets_title=
                 )
             if dates := columns[pos]:
                 if not number:
-                    yield dates, name, Decimal(0), 2
+                    yield dates, name, Decimal(0), 3
                     continue
                 if name in {"period_end_cash", "cash"}:
                     dates = None, dates[1]

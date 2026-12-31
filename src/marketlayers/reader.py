@@ -1159,6 +1159,10 @@ def borrowing_field(label, tag=""):
             and LOAN_ROW.fullmatch(label)
         ):
             return "classified_loan"
+    if re.fullmatch(
+        r"(?:revolving )?(?:credit facilit(?:y|ies)|lines? of credit)", label
+    ):
+        return "drawn_credit"
     if _BORROWING.fullmatch(label):
         return (
             "other_secured_financings" if "repurchase" in label else "other_borrowings"

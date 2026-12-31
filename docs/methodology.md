@@ -266,7 +266,7 @@ understate both. If none qualifies, leave D&A missing.
 | Metric | Calculation |
 | --- | --- |
 | `free_cash_flow` | Operating cash flow less the magnitude of cash capital expenditures |
-| `working_capital` | Current assets less current liabilities |
+| `working_capital` | Reported working capital, otherwise current assets less current liabilities |
 | `current_ratio` | Current assets divided by current liabilities |
 | `cash_ratio` | Unrestricted cash and equivalents divided by current liabilities |
 

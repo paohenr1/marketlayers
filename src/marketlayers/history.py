@@ -35,6 +35,7 @@ from .models import (
 from .reader import BALANCE_TAGS, CASH_PARTS, FINANCE_LABELS, FLOW_FIELDS
 
 _BALANCES = BALANCE_TAGS.keys() | {
+    "working_capital",
     "period_end_cash",
     "crypto_assets",
     "licenses",
