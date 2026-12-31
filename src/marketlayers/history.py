@@ -467,6 +467,7 @@ class History:
         self.confirmed = defaultdict(dict)
         applied = set()
         currency_basis = None
+        year = None
         for report in reports:
             filing = report.filing
             same_currency(
@@ -527,20 +528,28 @@ class History:
                     elif not reconciles(value, prior):
                         changes[k] = basis
                 periods[dates] = Period(*p[:3], merged, adjusted.difference(p.facts))
-                if p.end < filing.start and "continuing_income" in p.facts:
-                    group = p.facts.get("consolidated_net_income")
-                    end = date.fromisoformat(filing.start) - timedelta(days=1)
-                    year = periods.get((p.start, end.isoformat()))
-                    if (
-                        year
-                        and p.end < year.end
-                        and "continuing_income" not in year.facts
-                        and group is not None
-                        and p.facts["continuing_income"] != group
-                    ):
+                if (
+                    year
+                    and year.start <= p.start <= p.end < year.end
+                    and "continuing_income" in p.facts
+                    and "consolidated_net_income" in p.facts
+                    and p.facts["continuing_income"]
+                    != p.facts["consolidated_net_income"]
+                ):
+                    if "continuing_income" not in year.facts:
                         added = p.facts.keys() - old.keys()
                         for k in (added & _CONTINUING_OPERATIONS) | cost_fields(added):
                             changes[k] = basis
+                    elif (
+                        "continuing_income" not in old
+                        and "consolidated_net_income" in year.facts
+                        and year.facts["continuing_income"]
+                        != year.facts["consolidated_net_income"]
+                    ):
+                        for k in (
+                            changes.keys() & _CONTINUING_OPERATIONS
+                        ) | cost_fields(changes):
+                            self.confirmed[year[1:3]][k] = filing.end
                 if (
                     p.start < filing.start
                     and "exchange_rate_effect" not in old
@@ -567,6 +576,8 @@ class History:
                             changes[k] = currency_basis
                 if changes:
                     self.revised[dates].update(changes)
+            if is_annual(filing):
+                year = filing
         self.annual = tuple(
             periods[r.filing[1:3]] for r in reports if is_annual(r.filing)
         )

@@ -404,6 +404,13 @@ quarter ending on the same date (`quarterly_basic_shares`). This can differ
 from the closing count. Never use diluted shares for this fallback or weighted-average
 shares for market capitalization.
 
+For interim basic shares, use explicit share units before the money scale.
+When only money units are clear, compare possible scales for the reported
+count with the same fiscal year's closing or basic share count. Use the
+scale only if exactly one puts the result within a factor of ten of that
+reference. Leave the count missing otherwise. The annual count determines
+units only.
+
 | Metric | Calculation |
 | --- | --- |
 | `tangible_book_value` | Parent equity less preferred equity, goodwill and other net intangibles |
@@ -454,6 +461,11 @@ as the reference. A revision within tolerance does not block a calculation unles
 the financial scope explicitly changed. If a later filing reclassifies the
 same interest amount for the same scope, apply the latest classification
 consistently to the corresponding periods.
+
+If the annual report separates continuing and discontinued operations,
+use the first revised interim for that year that introduces the same
+separation. Treat its continuing results as comparable with the annual
+figures unless the available facts show a conflicting scope.
 
 Use comparisons in the filing first. Retrieve another filing only when the
 calculation needs historical inputs, never solely to improve precision.

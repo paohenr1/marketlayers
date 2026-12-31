@@ -16,7 +16,10 @@ from .reader import (
     COST_LABELS,
     CURRENT_LOANS,
     DA_LABELS,
+    EXPENSE_LINE,
     LOAN_ROW,
+    NET_SALES,
+    SALES_LINE,
     _Context,
     _da_quality,
     _fields,
@@ -28,16 +31,17 @@ from .reader import (
 
 _INCOME = _fields(
     **DA_LABELS,
-    revenue=r"(?:total )?(?:net |operating )?(?:revenues?|sales)|gross revenues?|total revenues? and other income|revenues? from (?:sales|products and services|(?:\w+ )?operations)|net sales to third parties|sales and other operating revenues|sales revenues?|turnover",
+    revenue=rf"{NET_SALES}|(?:total )?operating (?:revenues?|sales)|gross revenues?|total revenues? and (?:other )?income|revenues? from (?:sales|products and services|(?:\w+ )?operations)|sales and other operating revenues|sales revenues?|turnover",
     **COST_LABELS,
-    gross_profit=r"(?:total )?gross (?:profit|loss)",
-    operating_income=r"(?:net )?operating (?:profit|income|loss|earnings)|(?:income|profit|loss|earnings) from operations",
+    gross_profit=r"(?:total )?gross (?:profit|loss)(?: from continuing operations)?",
+    operating_income=r"(?:net )?operating (?:profit|income|loss|earnings)(?: from continuing operations)?|(?:income|profit|loss|earnings) from operations",
     net_interest_income="net interest income",
     noninterest_income="non.?interest income",
     interest_income=r"interest income",
     interest_expense=r"interest expense|finance costs",
     interest_income_expense_net=r"(?:net interest expense|interest expense (?:net|\(net\)))",
     pretax_income=r"(?:(?:net|operating) )?(?:profit|earnings|income|loss) before (?:income )?tax(?:es|ation)?",
+    continuing_income=r"(?:net )?(?:income|profit|loss) from continuing operations",
     consolidated_net_income=r"(?:consolidated )?net (?:income|loss|earnings|profit)(?: for the (?:period|quarter|year))?|(?:profit|income|loss) for the (?:period|quarter|year)|(?:profit|loss) after (?:income )?tax",
     parent_net_income=r"(?:net )?(?:profit|income|loss|earnings) attribut(?:able|ed) to (?!.*(?:non.?controlling|minority|ordinary|common|preferred|other equity|hybrid|perpetual)).+|(?:attributable to )?(?:owners|equity holders) of (?:the )?(?:parent(?: company)?|company)",
     noncontrolling_income=r"(?:(?:net )?(?:income|profit|loss|earnings) attribut(?:able|ed) to )?non.?controlling interests?(?: shareholders)?",
@@ -135,6 +139,22 @@ def currency_codes(text):
     return {_CURRENCIES.get(x, x.upper()) for x in _MONEY.findall(text)}
 
 
+def _share_scale(label, heading):
+    if units := re.search(r"thousand|million|000", label):
+        return 6 if units[0] == "million" else 3
+    if re.search(
+        r"except (?:for )?(?:.{0,22} and )?(?:number of |ordinary |common |ads/ordinary )?shares?\b",
+        heading,
+    ):
+        return 0
+    if units := re.search(
+        r"shares?(?: count| data)? in (thousand|million)|"
+        r"(thousand|million)s? (?:of (?:[\w. ]{1,25} and )?)?shares\b",
+        heading,
+    ):
+        return 6 if "million" in units[0] else 3
+
+
 def _rows(table):
     spans = {}
     for index, row in enumerate(table.xpath("./tr|./tbody/tr|./thead/tr")):
@@ -170,6 +190,9 @@ _DAY = re.compile(rf"\b{_MONTH}\.?\s*(\d{{1,2}})\b|\b(\d{{1,2}})\s*{_MONTH}\b")
 
 
 def _column(header, start, end, instant, shared_day):
+    header = re.sub(
+        r"\b(?:three|3)(?: months)? (?:and|&) (?:six|nine|6|9) months?\b", "", header
+    )
     header = re.sub(r"\b(q[1-3]|[1-3]q|[369]m)['’\x92]?(\d\d)\b", r"\1 20\2", header)
     header = re.sub(
         r"(?<!\d{4}[./-]\d\d)(?<=\d)[./-](\d\d)\b(?![./-]\d)", r" 20\1", header
@@ -224,9 +247,9 @@ def _column(header, start, end, instant, shared_day):
     if span := re.search(r"\b(two|three|2|3) quarters\b", header):
         length = 2 if span[1] in {"two", "2"} else 3
         return (fiscal, day) if dates and q == length else None
+    if q == 2 and re.search(r"\b(?:half[- ]year|h1|1h)\b", header):
+        return fiscal, day
     if start.month == 1 and not weekly:
-        if q == 2 and re.search(r"\bhalf[- ]year\b", header):
-            return fiscal, day
         months = ("three", "six", "nine")[q - 1]
         if re.search(
             rf"\b(?:q1\s*[-–]\s*q{q}|{count}\s*m(?:onths)?|{months} months? {year})\b",
@@ -267,7 +290,11 @@ def _column(header, start, end, instant, shared_day):
 
 def _align(heads):
     years = [
-        i for i, (_, _, text) in enumerate(heads) if re.fullmatch("20[0-9]{2}", text)
+        i
+        for i, (_, _, text) in enumerate(heads)
+        if re.fullmatch(
+            r"20\d\d(?: (?:revised|restated|reclassified)(?: \(\d+\))?)?", text
+        )
     ]
     if not years:
         return
@@ -427,6 +454,19 @@ def _statement(table, title, start, end, year):
     previous = ""
     sales = False
     bank = kind == "income" and "net_interest_income" in year.facts
+    gross_interest = False
+    if kind == "income" and re.fullmatch(r"revenues?,? net of .+", section):
+        section = "revenue"
+    if (
+        kind == "income"
+        and priority < 2
+        and SALES_LINE.fullmatch(row[0][2])
+        and not EXPENSE_LINE.search(row[0][2])
+        and (following := next(rows, None))
+    ):
+        if EXPENSE_LINE.search(following[0][2]):
+            row[0] = (*row[0][:2], "revenue")
+        rows = chain([following], rows)
     body = chain([row], rows)
     groups = []
     if kind == "balance":
@@ -468,12 +508,12 @@ def _statement(table, title, start, end, year):
         left, right, label = label_cell
         label = (
             re.sub(
-                r"\s*\((?:notes? )?(?:\d[^)]*|[ivx]+)\)|/?\((?:loss|income|profit|used in)\)/?|,",
+                r"\s*\((?:notes? )?(?:(?!000)\d[^)]*|[ivx]+)\)|/?\((?:loss|income|profit|used in)\)/?|,",
                 "",
                 label,
             )
             .strip(" :")
-            .lstrip("-–— ")
+            .lstrip("-–—\x96\x97 ")
         )
         label = re.sub(r"\s+\d+(?:,\d+)*$", "", " ".join(label.rstrip("-+").split()))
         if label == "total" and re.fullmatch("total non[- ]?current assets", previous):
@@ -506,7 +546,15 @@ def _statement(table, title, start, end, year):
         if kind == "income" and "cost" in label:
             label = cost_label(label)
         if bank:
-            if label == "total income" or re.fullmatch(BEFORE_CREDIT_LOSSES, label):
+            if label.startswith(
+                ("interest earned", "interest income", "total interest income")
+            ):
+                gross_interest = True
+            elif label == "net interest income":
+                gross_interest = False
+            elif (label == "total income" and not gross_interest) or re.fullmatch(
+                BEFORE_CREDIT_LOSSES, label
+            ):
                 label = "revenue"
             elif sales and label == "net operating income":
                 continue
@@ -515,6 +563,7 @@ def _statement(table, title, start, end, year):
             field = _CASH.fullmatch(label)
         part = False
         rank = priority
+        exponent = scale
         if field:
             name = field.lastgroup
             if name == "revenue":
@@ -555,6 +604,20 @@ def _statement(table, title, start, end, year):
                     continue
                 if prior.endswith("minority interest"):
                     name = "parent_net_income"
+        elif kind == "income":
+            if label.startswith("basic") and "average" in section:
+                label = section + " " + label
+            if (
+                not re.search(r"(?:weighted[ -]average|average number of)", label)
+                or "shares" not in label
+                or "diluted" in label
+                and "basic" not in label
+                or "basic" not in label
+                and prior.startswith("diluted")
+            ):
+                continue
+            name = "basic_shares"
+            exponent = _share_scale(label, text)
         elif kind == "balance":
             label = re.sub(
                 r" net of (?:unamortized |debt )?(?:discount|issuance|debt issuance|financing) costs?.*",
@@ -634,7 +697,27 @@ def _statement(table, title, start, end, year):
                     value = abs(value)
                 elif "(" in raw:
                     value = -value
-                value = value.scaleb(0 if name.endswith("_eps") else scale)
+                if exponent is None:
+                    reference = year.facts.get("common_shares") or year.facts.get(
+                        "basic_shares"
+                    )
+                    if (
+                        not reference
+                        or not year.start <= dates[1].isoformat() <= year.end
+                    ):
+                        continue
+                    counts = [
+                        count
+                        for power in {0, 3, 6, scale}
+                        if reference / 10
+                        <= (count := value.scaleb(power))
+                        <= reference * 10
+                    ]
+                    if len(counts) != 1:
+                        continue
+                    value = counts[0]
+                elif not name.endswith("_eps"):
+                    value = value.scaleb(exponent)
                 if name == "due_liabilities":
                     maturities[dates] = (refs, value)
                 elif part:

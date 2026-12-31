@@ -519,7 +519,10 @@ _STATEMENT_ROWS = {
 }
 BEFORE_CREDIT_LOSSES = r"net operating income before .*(?:credit losses|impairment).*"
 _INCOME_ROWS = {
-    "RevenueAndOperatingIncome": ("revenue", BEFORE_CREDIT_LOSSES),
+    "RevenueAndOperatingIncome": (
+        "revenue",
+        rf"{BEFORE_CREDIT_LOSSES}|total revenues? and (?:other )?income",
+    ),
     "NetInterestIncomeAndNetNonInterestIncome": ("revenue", "total income"),
     "NoninterestIncomeExpense": ("noninterest_income", "non ?interest income"),
     "TotalNoninterestIncome": ("noninterest_income", "total non ?interest income"),
@@ -600,6 +603,7 @@ _IFRS_EQUIVALENTS = {
     "RevenueFromContractsWithCustomers": "RevenueFromContractWithCustomerExcludingAssessedTax",
     "CostOfSales": "CostOfRevenue",
     "ProfitLossFromOperatingActivities": "OperatingIncomeLoss",
+    "ProfitLossFromContinuingOperations": FLOW_TAGS["continuing_income"],
     "ProfitLossAttributableToOwnersOfParent": "NetIncomeLoss",
     "ProfitLossAttributableToNoncontrollingInterests": "NetIncomeLossAttributableToNoncontrollingInterest",
     "ProfitLossBeforeTax": FLOW_TAGS["pretax_income"],
@@ -722,6 +726,7 @@ _OVERHEAD = re.compile(
 _COST_SUFFIX = re.compile(r"(?:Costs?|Expenses?)\d*$")
 _PRODUCT_COSTS = frozenset(_PARTS["ProductOrServiceAxis"].values())
 _REVENUE_TAGS = set(FLOW_TAGS["revenue"].split())
+_SALES_COMPONENT = len(_REVENUE_TAGS)
 _PURCHASES = {FLOW_TAGS["productive_asset_purchases"], FLOW_TAGS["ppe_purchases"]}
 _ADD = r"(?:payments? for )?(?:purchases?|acquisitions?|additions?|investments?|expenditures?) (?:of|to|in|for|on)"
 _PPE = r"(?:(?:property (?:plant |furniture )?|plant )(?:and |& )?equipment|pp[ &]e)"
@@ -1234,17 +1239,26 @@ def _in_note(node):
     return next(notes, None) is not None
 
 
-def _only_rent(node):
-    row = next(node.iterancestors("{*}tr"), None)
-    if row is None or next(_labels(row), "") != "rental income":
+SALES_LINE = re.compile(
+    r"(?:[\w. &-]+ )?(?:revenues?|sales)|revenues? from [\w &-]+|rental income"
+)
+EXPENSE_LINE = re.compile(r"\b(?:costs?|expenses?|depreciation|depletion)\b")
+NET_SALES = r"(?:total )?(?:net )?(?:sales|revenues?)(?: from continuing operations| to third parties)?"
+
+
+def _only_sales(node, label):
+    if not SALES_LINE.fullmatch(label) or EXPENSE_LINE.search(label):
         return False
-
-    def neighbor(before):
-        for other in row.itersiblings(preceding=before):
-            if text := "".join(other.itertext()).strip():
-                return text.lower()
-
-    return neighbor(True) == "revenues" and neighbor(False) == "expenses"
+    row = next(node.iterancestors("{*}tr"), None)
+    if row is None:
+        return False
+    for before in row.itersiblings(preceding=True):
+        if next(before.iter(_IX + "nonFraction"), None) is not None:
+            return False
+    for after in row.itersiblings():
+        if text := "".join(after.itertext()).strip():
+            return bool(EXPENSE_LINE.search(text.lower()))
+    return False
 
 
 _MEMBER_FIELD = {
@@ -1405,6 +1419,8 @@ class _Reader:
             elif ctx.start and not member:
                 if not unit and (alias := _ALTERNATIVES.get(tag.lower())):
                     name, rank, unit = alias
+                elif not unit and tag.startswith("RevenueFrom"):
+                    name, rank, unit = "revenue", _SALES_COMPONENT, "money"
                 if tag == "CashFlowFromUsedInOperatingActivities" and self.caption(
                     node
                 ).endswith("operating activities"):
@@ -1642,12 +1658,12 @@ class _Reader:
                 if tag == "Revenues" and _TAX_EQUIVALENT in tags:
                     continue
                 note = _in_note(node)
-                if tag == "OperatingLeaseLeaseIncome" and (
-                    note
-                    or not {"CostsAndExpenses", "NetIncomeLoss"} <= tags
-                    or not _only_rent(node)
-                ):
-                    continue
+                if rank == _SALES_COMPONENT or tag == "OperatingLeaseLeaseIncome":
+                    if not earnings or note:
+                        continue
+                    label = caption(node)
+                    if not (re.fullmatch(NET_SALES, label) or _only_sales(node, label)):
+                        continue
                 rank = rank == _ADJUSTED, not main_income, note, rank
             elif name in CAPEX_LABELS and name != "net_capex":
                 label = caption(node)
