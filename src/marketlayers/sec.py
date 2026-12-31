@@ -5,19 +5,27 @@ import re
 import time
 import urllib.request
 import zlib
+from collections import defaultdict
 from contextlib import contextmanager, nullcontext, suppress
-from datetime import date
+from datetime import date, timedelta
 from functools import cached_property
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
+from urllib.error import HTTPError
+from urllib.parse import urlencode
 
+from lxml import etree
+
+from .history import interim_windows
+from .interim import currency_codes, needs_cover, read_interim
 from .reader import read_report
 
 _SEC = "https://www.sec.gov"
 _INDEX = "https://data.sec.gov/submissions"
 _TICKERS = f"{_SEC}/files/company_tickers.json"
+_ANNUAL = {"10-K", "20-F", "40-F"}
 _WEEK = 7 * 86400
 _lock = Lock()
 _last = 0.0
@@ -40,7 +48,7 @@ def _download(url):
 
 
 @contextmanager
-def _cached(root, url, ttl=_WEEK, *, page=None):
+def _cached(root, url, ttl=_WEEK, *, page=None, fetch=None):
     key = url if page is None else url + json.dumps(page, sort_keys=True)
     path = root / (sha256(key.encode()).hexdigest()[:32] + ".gz")
     try:
@@ -53,7 +61,7 @@ def _cached(root, url, ttl=_WEEK, *, page=None):
     if data:
         yield data
         return
-    data = _download(url)
+    data = fetch() if fetch else _download(url)
     if data.startswith(b"\x1f\x8b"):
         yield gzip.decompress(data)
     else:
@@ -78,8 +86,125 @@ def _cached(root, url, ttl=_WEEK, *, page=None):
         staged.replace(path)
 
 
+def _statement_exhibit(index, cover):
+    exhibits = []
+    for row in etree.HTML(index).iter("tr"):
+        cells = [" ".join(cell.itertext()).strip() for cell in row.findall("td")]
+        if len(cells) != 5 or not cells[3].startswith("EX-") or "iXBRL" not in cells[2]:
+            continue
+        name = cells[2].split()[0]
+        if re.fullmatch(r"[\w.-]+\.html?", name, re.IGNORECASE):
+            exhibits.append((int(cells[4].replace(",", "")), name, cells[1], cells[3]))
+    if len(exhibits) > 1:
+        text = b" ".join(re.sub(rb"<[^>]+>|&#\d+;", b" ", cover).split()).lower()
+        for _, name, label, kind in sorted(exhibits, reverse=True):
+            number = re.escape(kind.removeprefix("EX-").encode())
+            if "financial statements" in label.lower() or re.search(
+                rb"\b"
+                + number
+                + rb",? (?:[0-9]{4} )?(?:audited )?(?:consolidated )?financial statements",
+                text,
+            ):
+                return name
+    return max(exhibits)[1] if exhibits else None
+
+
+def _location(cik, number, name):
+    if not re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", number) or not re.fullmatch(
+        r"[\w.-]+\.html?", name, re.IGNORECASE
+    ):
+        raise ValueError("Invalid SEC filing location")
+    return f"{_SEC}/Archives/edgar/data/{int(cik)}/{number.replace('-', '')}/"
+
+
+def _search(root, cik, start, today):
+    def url(first, last):
+        return "https://efts.sec.gov/LATEST/search-index?" + urlencode(
+            {
+                "ciks": cik,
+                "forms": "6-K",
+                "dateRange": "custom",
+                "startdt": first,
+                "enddt": last,
+                "q": '"three months" OR "quarter ended" OR "cash flows" OR "three-month"',
+            }
+        )
+
+    def collect(first, last):
+        query = url(first, last)
+        split = (last - first).days > 90
+        for attempt in range(3):
+            try:
+                raw = _download(query)
+                if raw.startswith(b"\x1f\x8b"):
+                    raw = gzip.decompress(raw)
+                page = json.loads(raw)["hits"]
+                rows = page["hits"]
+                if not split or page.get("total", {}).get("value", len(rows)) <= len(
+                    rows
+                ):
+                    return rows
+                break
+            except HTTPError as exc:
+                if exc.code != 500 or attempt == 2 and not split:
+                    raise
+        middle = first + (last - first) // 2
+        return collect(first, middle) + collect(middle + timedelta(days=1), last)
+
+    with _cached(
+        root,
+        url(start, today),
+        3600,
+        fetch=lambda: json.dumps(collect(start, today)).encode(),
+    ) as raw:
+        return json.loads(raw)
+
+
+def _candidates(hits, cik, windows, currency, interims):
+    choices = defaultdict(list)
+    for i, hit in enumerate(hits):
+        meta = hit["_source"]
+        if cik not in meta["ciks"] or meta["form"] != "6-K":
+            continue
+        number, _, name = hit["_id"].partition(":")
+        if number != meta["adsh"] or not re.fullmatch(
+            r"[\w.-]+\.html?", name, re.IGNORECASE
+        ):
+            continue
+        filed = date.fromisoformat(meta["file_date"])
+        end = next((e for e in windows if 0 <= (filed - e).days <= 86), None)
+        if end:
+            label = (meta.get("file_description") or "").lower()
+            codes = currency_codes(label)
+            if codes and currency not in codes:
+                continue
+            description = name.lower() + " " + label
+            statement = re.search(
+                r"financial[ _-]*(?:stat|rep)|interim[ _-]*rep|consolidated(?:f|rep)|(?:^|[^a-z])fs(?:[^a-z]|$)",
+                description,
+            )
+            other = re.search(
+                r"present|mda|md&a|management.?s?\s*disc|certif|slides|transcript|investor|meeting|unconsolidated|standalone|supplement",
+                description,
+            )
+            primary, tagged = interims.get(number, (None, False))
+            choices[end].append(
+                (
+                    bool(other),
+                    not statement,
+                    not codes,
+                    not tagged,
+                    i,
+                    primary,
+                    number,
+                    name,
+                )
+            )
+    return choices
+
+
 class Filings:
-    def __init__(self, ticker, cache_dir):
+    def __init__(self, ticker, cache_dir, currency):
         ticker = ticker.strip().upper().replace(".", "-")
         if not re.fullmatch(r"[A-Z0-9]+(?:-[A-Z0-9]+)*", ticker):
             raise ValueError("Invalid ticker")
@@ -89,7 +214,9 @@ class Filings:
             / "sec"
         )
         self.ticker = ticker
+        self.currency = currency
         self.rows = []
+        self.interims = {}
         self.files = None
         self.loaded = {}
 
@@ -106,17 +233,20 @@ class Filings:
         return matches.pop()
 
     def _extend(self, block):
-        self.rows += [
-            (date.fromisoformat(end), form, number, name)
-            for form, end, number, name in zip(
+        inline = block.get("isInlineXBRL")
+        for i, (form, end, number, name) in enumerate(
+            zip(
                 block["form"],
                 block["reportDate"],
                 block["accessionNumber"],
                 block["primaryDocument"],
                 strict=True,
             )
-            if form in ("10-K", "10-Q") and end
-        ]
+        ):
+            if form == "6-K":
+                self.interims[number] = name, bool(inline and inline[i] in (1, "1"))
+            elif (form in _ANNUAL or form == "10-Q") and end:
+                self.rows.append((date.fromisoformat(end), form, number, name))
 
     def reports(self, years, *, annual_only=False, endpoints=False):
         cik = self.cik
@@ -131,7 +261,7 @@ class Filings:
                 self.files.sort(key=lambda page: page.get("filingTo", ""))
         needed = years if annual_only else years + 1
         while True:
-            ends = sorted({end for end, form, _, _ in self.rows if form == "10-K"})
+            ends = sorted({end for end, form, _, _ in self.rows if form in _ANNUAL})
             enough = (
                 ends and (ends[-1] - ends[0]).days >= 364 * (years - 1)
                 if endpoints
@@ -159,33 +289,69 @@ class Filings:
                 ]
                 if len(selected) != 1:
                     return
-            entries = (r for r in self.rows if r[1] == "10-K" and r[0] in selected)
+            entries = (r for r in self.rows if r[1] in _ANNUAL and r[0] in selected)
         else:
             entries = (
                 r for r in self.rows if len(ends) <= years or r[0] > ends[-years - 1]
             )
-        for entry in sorted(entries):
-            yield self._report(entry)
+        if annual_only or not self.interims:
+            yield from map(self._report, sorted(entries))
+            return
+        reports = [self._report(entry) for entry in sorted(entries)]
+        yield from reports
+        yield from self._interims(reports)
+
+    def _interims(self, reports):
+        today = date.today()
+        windows = interim_windows(reports, today)
+        if not windows:
+            return
+        hits = _search(self.root, self.cik, min(windows), today)
+        for end, choices in _candidates(
+            hits, self.cik, windows, self.currency, self.interims
+        ).items():
+            start, year = windows[end]
+            paired_cover = None
+            for *_, primary, number, name in sorted(choices)[:2]:
+                if paired_cover == (number, name):
+                    continue
+                base = _location(self.cik, number, name)
+                with _cached(self.root, base + name) as document:
+                    if primary and primary != name and needs_cover(document):
+                        paired_cover = number, primary
+                        url = _location(self.cik, number, primary) + primary
+                        source = _cached(self.root, url)
+                    else:
+                        source = nullcontext(None)
+                    with source as cover:
+                        row = read_interim(document, year, start, end, cover)
+                if row:
+                    yield row
+                    break
 
     def _report(self, entry):
         if entry in self.loaded:
             return self.loaded[entry]
         root, cik = self.root, self.cik
         end, form, number, name = entry
-        if not re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", number) or not re.fullmatch(
-            r"[\w.-]+\.html?", name, re.IGNORECASE
-        ):
-            raise ValueError("Invalid SEC filing location")
-        base = f"{_SEC}/Archives/edgar/data/{int(cik)}/{number.replace('-', '')}/"
+        base = _location(cik, number, name)
         with _cached(root, base + name) as document:
-            stem = Path(name).stem
-            linked = (stem[:-3] if stem.endswith("_d2") else stem + "_d2") + ".htm"
-            extra = form == "10-K" and re.search(
-                rb"""href\s*=\s*['"]""" + re.escape(linked.encode()) + rb"""['"]""",
-                document,
-            )
-            with _cached(root, base + linked) if extra else nullcontext(None) as report:
-                row = read_report(document, report)
+            linked = None
+            if form == "10-K":
+                stem = Path(name).stem
+                other = (stem[:-3] if stem.endswith("_d2") else stem + "_d2") + ".htm"
+                if re.search(
+                    rb"""href\s*=\s*['"]""" + re.escape(other.encode()) + rb"""['"]""",
+                    document,
+                ):
+                    linked = other
+            elif form in _ANNUAL and not re.search(rb""":Assets['"]""", document):
+                with _cached(root, base + number + "-index.htm") as index:
+                    linked = _statement_exhibit(index, document)
+            with (
+                _cached(root, base + linked) if linked else nullcontext(None) as report
+            ):
+                row = read_report(document, report, currency=self.currency)
                 if row.filing.cik != cik or row.filing.end != end.isoformat():
                     raise ValueError("Filing does not match SEC issuer and report date")
         self.loaded[entry] = row

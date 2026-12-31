@@ -1,5 +1,5 @@
 import re
-from collections import defaultdict
+from collections import defaultdict, namedtuple
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from itertools import chain
@@ -8,17 +8,35 @@ from typing import NamedTuple
 
 from lxml import etree
 
-from .models import Filing, Report, quarter_span
+from .models import (
+    LOAN_PARTS,
+    NOTE_FIELDS,
+    Filing,
+    Metrics,
+    Report,
+    currency_code,
+    quarter_span,
+    reconciles,
+)
 
 _IX = "{http://www.xbrl.org/2013/inlineXBRL}"
 _X = "{http://www.xbrl.org/2003/instance}"
 _NIL = "{http://www.w3.org/2001/XMLSchema-instance}nil"
 _GAAP = ("http://fasb.org/us-gaap/", "https://fasb.org/us-gaap/")
+_IFRS = ("https://xbrl.ifrs.org/taxonomy/", "http://xbrl.ifrs.org/taxonomy/")
+_STANDARD = _GAAP + _IFRS
 _DEI = ("http://xbrl.sec.gov/dei/", "https://xbrl.sec.gov/dei/")
 
 FLOW_TAGS = {
     "revenue": "RevenuesNetOfInterestExpense RegulatedAndUnregulatedOperatingRevenue Revenues SalesRevenueNet RevenueFromContractWithCustomerExcludingAssessedTax RevenueFromContractWithCustomerIncludingAssessedTax OperatingLeaseLeaseIncome",
-    "cost_of_revenue": "CostOfRevenue CostOfGoodsAndServicesSold CostOfGoodsSold",
+    "cost_of_revenue": "CostOfRevenue CostOfGoodsAndServicesSold CostOfGoodsSold CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization",
+    "other_cost_of_revenue": "OtherCostOfOperatingRevenue",
+    "ebit": "EBIT",
+    "ebitda": "EBITDA",
+    "free_cash_flow": "FreeCashFlow",
+    "combined_interest_expense": "CombinedInterestExpense",
+    "combined_capex": "CapitalExpendituresAndInvestments",
+    "net_capex": "CapitalExpendituresNetOfProceeds",
     "gross_profit": "GrossProfit",
     "operating_income": "OperatingIncomeLoss",
     "operating_expenses": "OperatingExpenses",
@@ -52,7 +70,7 @@ FLOW_TAGS = {
     "investment_income": "InvestmentIncomeNet",
     "operating_interest_expense": "InterestExpenseOperating",
     "noninterest_income": "NoninterestIncome",
-    "cash_flow_da": "DepreciationAndAmortization DepreciationDepletionAndAmortization DepreciationAmortizationAndAccretionNet",
+    "cash_flow_da": "DepreciationAndAmortization DepreciationDepletionAndAmortization DepreciationAmortizationAndAccretionNet OtherDepreciationAndAmortization DepreciationAmortizationAndOther",
     "depreciation": "Depreciation",
     "finance_lease_depreciation": "FinanceLeaseRightOfUseAssetAmortization",
     "intangible_amortization": "AmortizationOfIntangibleAssets",
@@ -68,6 +86,8 @@ FLOW_TAGS = {
     "nonutility_plant": "PaymentsToAcquireNonutilityPlant",
     "capital_improvements": "PaymentsForCapitalImprovements",
     "construction_in_progress": "PaymentsForConstructionInProcess",
+    "real_estate_development": "PaymentsToDevelopRealEstateAssets",
+    "tenant_improvements_and_commissions": "PaymentsForLeasingCostsCommissionsAndTenantImprovements",
     "stock_split_ratio": "StockholdersEquityNoteStockSplitConversionRatio1",
 }
 BALANCE_TAGS = {
@@ -75,8 +95,9 @@ BALANCE_TAGS = {
     "issued_shares": "CommonStockSharesIssued",
     "treasury_shares": "TreasuryStockCommonShares TreasuryStockShares",
     "preferred_equity": "PreferredStockValue",
-    "noncontrolling_equity": "MinorityInterest",
+    "noncontrolling_equity": "MinorityInterest PartnersCapitalAttributableToNoncontrollingInterest",
     "goodwill": "Goodwill",
+    "goodwill_and_intangibles": "IntangibleAssetsAndGoodwill",
     "other_intangibles": "IntangibleAssetsNetExcludingGoodwill",
     "finite_intangibles": "FiniteLivedIntangibleAssetsNet",
     "indefinite_intangibles": "IndefiniteLivedIntangibleAssetsExcludingGoodwill",
@@ -87,13 +108,16 @@ BALANCE_TAGS = {
     "restricted_cash": "RestrictedCashAndCashEquivalents",
     "total_liabilities": "Liabilities",
     "current_liabilities": "LiabilitiesCurrent",
-    "parent_equity": "StockholdersEquity",
-    "consolidated_equity": "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+    "parent_equity": "StockholdersEquity PartnersCapital",
+    "consolidated_equity": "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest PartnersCapitalIncludingPortionAttributableToNoncontrollingInterest",
     "secured_debt": "SecuredDebt",
     "unsecured_notes": "UnsecuredDebt",
     "drawn_credit": "LineOfCredit",
+    "notes_payable": "NotesPayable SeniorNotes",
+    "loans_payable": "LoansPayable",
+    "other_borrowings": "OtherBorrowings",
     "debt_current": "DebtCurrent",
-    "short_term_borrowings": "ShortTermBorrowings NotesAndLoansPayable",
+    "short_term_borrowings": "ShortTermBorrowings CommercialPaperAndBankLoans",
     "other_short_term_borrowings": "OtherShortTermBorrowings",
     "commercial_paper": "CommercialPaper",
     "current_maturities": "LongTermDebtCurrent",
@@ -114,10 +138,10 @@ def _unit(name):
     if name.endswith("_shares"):
         return "shares"
     if name.endswith(("_eps", "_per_share")):
-        return "USD/shares"
+        return "money/shares"
     if name in {"statutory_tax_rate", "stock_split_ratio"}:
         return "pure"
-    return "USD"
+    return "money"
 
 
 def _measure(node):
@@ -125,29 +149,48 @@ def _measure(node):
         return ""
     prefix, _, local = (node.text or "").strip().partition(":")
     namespace = node.nsmap.get(prefix)
-    if namespace == "http://www.xbrl.org/2003/iso4217" and local == "USD":
+    if namespace == "http://www.xbrl.org/2003/iso4217" and re.fullmatch(
+        "[A-Z]{3}", local
+    ):
         return local
     if namespace == _X[1:-1] and local in {"shares", "pure"}:
         return local
     return ""
 
 
-def _resources(root):
-    contexts, units = {}, {}
-    seen = set()
-    for node in root.iter(_X + "context", _X + "unit"):
+_COVER_FIELDS = {
+    "DocumentType",
+    "EntityCentralIndexKey",
+    "DocumentPeriodEndDate",
+    "DocumentFiscalPeriodFocus",
+}
+
+
+def _resources(root, contexts, units):
+    issuers, seen, covers = set(), set(), []
+    for node in root.iter(_X + "context", _X + "unit", _IX + "nonNumeric"):
+        if node.tag == _IX + "nonNumeric":
+            prefix, _, name = node.get("name", "").strip().partition(":")
+            if name in _COVER_FIELDS and node.nsmap.get(prefix, "").startswith(_DEI):
+                covers.append((name, node))
+            continue
         key = node.get("id")
-        ref = node.tag, key
-        if not key or ref in seen:
-            kind = "unit" if node.tag == _X + "unit" else "context"
+        is_unit = node.tag == _X + "unit"
+        kind = "unit" if is_unit else "context"
+        if not key or (kind, key) in seen:
             raise ValueError(f"Missing or duplicate {kind} ID")
-        seen.add(ref)
-        if node.tag == _X + "unit":
-            if len(node) == 1:
-                units[key] = _read_unit(node[0])
-        elif context := _context(node):
-            contexts[key] = context
-    return contexts, units
+        seen.add((kind, key))
+        if is_unit and len(node) != 1:
+            continue
+        value = _read_unit(node[0]) if is_unit else _context(node)
+        if value is None:
+            continue
+        if not is_unit:
+            issuers.add(value.cik)
+        values = units if is_unit else contexts
+        if values.setdefault(key, value) != value:
+            raise ValueError(f"Conflicting annual report {kind}")
+    return covers, issuers
 
 
 def _read_unit(unit):
@@ -163,19 +206,8 @@ def _read_unit(unit):
     return _measure(unit)
 
 
-_WORDS = {
-    "zero": "0",
-    "one": "1",
-    "two": "2",
-    "three": "3",
-    "four": "4",
-    "five": "5",
-    "six": "6",
-    "seven": "7",
-    "eight": "8",
-    "nine": "9",
-    "ten": "10",
-}
+_NUMERALS = "zero one two three four five six seven eight nine ten"
+_WORDS = {word: str(i) for i, word in enumerate(_NUMERALS.split())}
 
 
 def _number(node):
@@ -191,6 +223,8 @@ def _number(node):
         text = _WORDS.get(text, "")
     elif fmt in {"fixedzero", "zerodash", "numdash"}:
         return Decimal(0) if re.fullmatch(r"[—–‐‑−-]+|0(?:\.0+)?", text) else None
+    elif fmt == "numcommadecimal":
+        text = text.translate(str.maketrans(",.", ".,"))
     elif fmt not in {"", "numdotdecimal"}:
         return None
     if not re.fullmatch(r"(?:\d{1,3}(?:[,\s]\d{3})+|\d+)(?:\.\d*)?|\.\d+", text):
@@ -201,11 +235,30 @@ def _number(node):
     return Decimal(sign + re.sub(r"[,\s]", "", text) + "E" + scale)
 
 
+_SRT = ("http://fasb.org/srt/", "https://fasb.org/srt/")
+_AXIS_NS = {
+    "ConsolidationItemsAxis": _SRT,
+    "ProductOrServiceAxis": _SRT,
+    "ConsolidatedEntitiesAxis": _SRT,
+    "LegalEntityAxis": _DEI,
+}
+_EXPLICIT_MEMBER = "{http://xbrl.org/2006/xbrldi}explicitMember"
 _PARTS = {
+    "LegalEntityAxis": {},
     "ConsolidationItemsAxis": {"OperatingSegmentsMember": "segment_assets"},
     "StatementBusinessSegmentsAxis": {},
-    "ProductOrServiceAxis": {"ProductMember": "product", "ServiceMember": "service"},
+    "PropertyPlantAndEquipmentByTypeAxis": {},
+    "ConsolidatedEntitiesAxis": {},
+    "ProductOrServiceAxis": {
+        "ProductMember": "product_cost",
+        "ServiceMember": "service_cost",
+    },
+    "RelatedPartyTransactionsByRelatedPartyAxis": {
+        "RelatedPartyMember": "related_debt",
+        "NonrelatedPartyMember": "unrelated_debt",
+    },
     "StatementEquityComponentsAxis": {
+        "NoncontrollingInterestMember": "noncontrolling_equity",
         "CommonStockMember": "common_shares",
         "CommonStockIncludingAdditionalPaidInCapitalMember": "common_shares",
         "TreasuryStockCommonMember": "treasury_shares",
@@ -224,30 +277,37 @@ _PARTS = {
 
 
 def _member(part):
-    axis_prefix, _, axis = part.get("dimension", "").strip().partition(":")
+    if part.tag != _EXPLICIT_MEMBER:
+        return
+    prefix, _, axis = part.get("dimension", "").strip().partition(":")
+    source, _, tag = (part.text or "").strip().partition(":")
     if axis not in _PARTS:
         return
-    prefix, _, tag = (part.text or "").strip().partition(":")
-    member = _PARTS[axis].get(tag)
-    if not member:
-        if axis not in {"StatementBusinessSegmentsAxis", "ProductOrServiceAxis"}:
-            return
-        exclusion = re.fullmatch(r"(?:AllOther|Company)(Excluding\w+)Member", tag)
-        if not exclusion:
-            return
-    namespaces = part.nsmap
-    expected = (
-        ("http://fasb.org/srt/", "https://fasb.org/srt/")
-        if axis in {"ConsolidationItemsAxis", "ProductOrServiceAxis"}
-        else _GAAP
-    )
-    if not namespaces.get(axis_prefix, "").startswith(expected):
+    ns = part.nsmap
+    uri = ns.get(source)
+    if not uri or not ns.get(prefix, "").startswith(_AXIS_NS.get(axis, _GAAP)):
         return
-    source = namespaces.get(prefix, "")
-    if member:
-        return member if source.startswith(_GAAP) else None
-    if source:
-        return exclusion[1].lower()
+    if axis == "LegalEntityAxis":
+        if re.fullmatch(
+            r"[Cc]onsolidated(?:[A-Z][a-z]+)?(?:Entity|Group|Company)Member", tag
+        ):
+            return ""
+        return
+    if axis in {"ConsolidatedEntitiesAxis", "PropertyPlantAndEquipmentByTypeAxis"}:
+        if tag.endswith("Member"):
+            return "capex:" + tag.removesuffix("Member").lower()
+        return
+    member = _PARTS[axis].get(tag)
+    if not member and axis in {"StatementBusinessSegmentsAxis", "ProductOrServiceAxis"}:
+        match = re.fullmatch(r"(?:AllOther|Company)(Excluding\w+)Member", tag)
+        if match:
+            member = match[1].lower()
+        elif tag.endswith("Member"):
+            member = f"segment:{axis}:{tag.removesuffix('Member').lower()}"
+    if member and (
+        uri.startswith(_GAAP) or member.startswith(("excluding", "segment:"))
+    ):
+        return member
 
 
 class _Context(NamedTuple):
@@ -258,18 +318,26 @@ class _Context(NamedTuple):
 
 
 def _context(node):
-    segment = node.find(f"{_X}entity/{_X}segment")
+    entity = node.find(_X + "entity")
+    if entity is None:
+        return
+    segment = entity.find(_X + "segment")
     member = ""
     if segment is not None:
-        if (
-            len(segment) != 1
-            or segment[0].tag != "{http://xbrl.org/2006/xbrldi}explicitMember"
-        ):
-            return None
-        member = _member(segment[0])
-        if not member:
-            return None
-    cik = node.findtext(f"{_X}entity/{_X}identifier", "").strip()
+        if len(segment) == 1:
+            member = _member(segment[0])
+        elif len(segment) == 2:
+            a, b = map(_member, segment)
+            member = (
+                b if a == "segment_assets" else a if b == "segment_assets" else None
+            )
+            if not member or not member.startswith(("segment:", "excluding")):
+                return
+        else:
+            return
+        if member is None:
+            return
+    cik = entity.findtext(_X + "identifier", "").strip()
     if not re.fullmatch(r"[0-9]{1,10}", cik):
         return None
     period = node.find(_X + "period")
@@ -278,16 +346,13 @@ def _context(node):
     start = period.findtext(_X + "startDate")
     end = period.findtext(_X + "endDate" if start else _X + "instant")
     if end:
-        return _Context(
-            cik.zfill(10),
-            date.fromisoformat(start) if start else None,
-            date.fromisoformat(end),
-            member,
-        )
+        first = date.fromisoformat(start) if start else None
+        return _Context(cik.zfill(10), first, date.fromisoformat(end), member)
 
 
 def _cover_date(node):
     text = "".join(node.itertext())
+    day_first = node.get("format", "").replace("-", "").endswith("datedaymonthyear")
     if node.get("continuedAt"):
         parts = {p.get("id"): p for p in node.getroottree().iter(_IX + "continuation")}
         while ref := node.get("continuedAt"):
@@ -295,7 +360,10 @@ def _cover_date(node):
             if node is None:
                 raise ValueError("Invalid filing date continuation")
             text += "".join(node.itertext())
-    text = " ".join(text.replace(",", " ").split())
+    text = re.sub(r"\bSept\b", "Sep", text, flags=re.IGNORECASE)
+    text = " ".join(text.replace(",", " ").replace(".", " ").split())
+    if "/" in text and day_first:
+        return datetime.strptime(text, "%d/%m/%Y").date()
     for fmt in (
         "%Y-%m-%d",
         "%B %d %Y",
@@ -303,6 +371,7 @@ def _cover_date(node):
         "%d %B %Y",
         "%d %b %Y",
         "%m/%d/%Y",
+        "%m/%d/%y",
         "%m-%d-%Y",
     ):
         try:
@@ -312,60 +381,59 @@ def _cover_date(node):
     raise ValueError("Unrecognized filing end date")
 
 
-def _cover(documents, contexts):
-    covers = set()
-    issuers = set()
-    schedules = defaultdict(list)
-    for root in documents:
-        for node in root.iter(_IX + "nonNumeric"):
+def _cover(metadata, contexts):
+    interim_cover = False
+    covers, fiscal_periods, issuers = set(), set(), set()
+    for i, headers in enumerate(metadata):
+        for name, node in headers:
+            if name == "DocumentType":
+                if not i:
+                    interim_cover |= "".join(node.itertext()).strip() == "6-K"
+                continue
             ctx = contexts.get(node.get("contextRef"))
             if ctx is None or ctx.member:
                 continue
-            prefix, _, name = node.get("name", "").strip().partition(":")
-            if name == "ScheduleOfQuarterlyFinancialInformationTableTextBlock":
-                if node.nsmap.get(prefix, "").startswith(_GAAP):
-                    schedules[root, ctx].append(node)
-                continue
-            if name not in {"EntityCentralIndexKey", "DocumentPeriodEndDate"}:
-                continue
-            if not node.nsmap.get(prefix, "").startswith(_DEI):
-                continue
             if name == "EntityCentralIndexKey":
                 issuers.add("".join(node.itertext()).strip().zfill(10))
-            elif ctx.start:
+            elif ctx.start and name == "DocumentPeriodEndDate":
                 if ctx.end != _cover_date(node) or ctx.start > ctx.end:
                     raise ValueError("Inconsistent filing period")
                 covers.add(ctx)
-        if len(covers) != 1:
-            raise ValueError("Missing or ambiguous filing period")
+            elif ctx.start and ctx.start <= ctx.end:
+                fiscal_periods.add(ctx)
+    covers = covers or fiscal_periods
+    if len(covers) != 1:
+        raise ValueError("Missing or ambiguous filing period")
     cover = covers.pop()
     if issuers - {cover.cik}:
         raise ValueError("Inconsistent filing issuer")
-    return cover, schedules
+    return cover, interim_cover
 
 
 def _resolve(candidates):
-    result = {}
-    for name, values in candidates.items():
-        if name == "common_stock_column":
-            if "common_shares" in candidates or "treasury_shares" in candidates:
-                continue
-            name = "common_shares"
-        rank, precision, value = min(values)
-        if all(
-            r != rank
-            or x == value
-            or (p > precision and abs(x - value) <= Decimal("0.5").scaleb(p))
-            for r, p, x in values
-        ):
-            result[name] = value
+    result = {name: value for name, (_, value) in candidates.items()}
+    cash = result.pop("captioned_operating_cash_flow", None)
+    if cash is not None and "discontinued_operating_cash_flow" not in result:
+        result.setdefault("operating_cash_flow", cash)
+    if "operating_cash_flow" in result or not CASH_PARTS <= result.keys():
+        for field in CASH_PARTS:
+            result.pop(field, None)
+    short = result.pop("short_term_total", None)
+    if short is not None and short != result.get("current_maturities"):
+        result.setdefault("short_term_borrowings", short)
+    ceiling = result.get("current_liabilities")
+    due = result.get("current_maturities")
+    if due is not None and ceiling is not None and 0 <= due <= ceiling:
+        for field in ("short_term_borrowings", "debt_current"):
+            if result.get(field, 0) > ceiling:
+                del result[field]
+    column = result.pop("common_stock_column", None)
+    if column is not None and "treasury_shares" not in result:
+        result.setdefault("common_shares", column)
     segment = result.pop("segment_assets", None)
-    if (
-        result.pop("liabilities_and_equity", None) == segment
-        and segment is not None
-        and "total_assets" not in candidates
-    ):
-        result["total_assets"] = segment
+    total = result.pop("liabilities_and_equity", None)
+    if segment is not None and total == segment:
+        result.setdefault("total_assets", segment)
     if "noninterest_income" in result:
         if "interest_income_expense_net" in result:
             result["net_interest_income"] = result.pop("interest_income_expense_net")
@@ -375,22 +443,59 @@ def _resolve(candidates):
 
 
 _BALANCE = {"Assets", "LiabilitiesAndStockholdersEquity"}
-_INCOME = {"GrossProfit", "OperatingIncomeLoss", "NetIncomeLoss"}
-_CASH_FLOW = {
-    "NetCashProvidedByUsedInOperatingActivities",
-    "NetCashProvidedByUsedInInvestingActivities",
+_INCOME = {
+    FLOW_TAGS[k] for k in ("gross_profit", "operating_income", "parent_net_income")
 }
-_ISSUANCE_COSTS = "DeferredFinanceCostsNet"
+_EARNINGS = {FLOW_TAGS["parent_net_income"], FLOW_TAGS["consolidated_net_income"]}
+_INVESTING = FLOW_TAGS["investing_cash_flow"]
+_INVESTING_TOTALS = {_INVESTING, _INVESTING + "ContinuingOperations"}
+CASH_PARTS = {"continuing_operating_cash_flow", "discontinued_operating_cash_flow"}
+_OPERATING_TOTALS = {
+    FLOW_TAGS["operating_cash_flow"],
+    FLOW_TAGS["continuing_operating_cash_flow"],
+}
+_CASH_SECTIONS = {_INVESTING, FLOW_TAGS["financing_cash_flow"]}
+_ISSUANCE_COSTS = {
+    "DeferredFinanceCostsNet",
+    "UnamortizedDebtIssuanceExpense",
+    "DebtInstrumentUnamortizedDiscount",
+}
 _PRINCIPAL_SCHEDULE = "LongTermDebtMaturitiesRepaymentsOfPrincipalInNextTwelveMonths"
 _TAX_EQUIVALENT = "InterestIncomeExpenseNetTaxableEquivalentBasis"
+CURRENT_LOANS = (
+    r"(?:short.term (?:borrowings|loans?|debts?)|lines? of credit) (?:and|including) "
+    r"(?:the )?current (?:portion|maturities) of (?:long.term (?:debts?|loans?|borrowings)|term loans)"
+)
+_COMBINED = re.compile(CURRENT_LOANS)
 _STATEMENT_ROWS = {
-    "DepreciationAndAmortizationIncludingDiscontinuedOperations": (
-        "cash_flow_da",
-        "depreciation and amortization",
+    "ShortTermDebtAndLongTermDebtCurrentMaturities": ("debt_current", CURRENT_LOANS),
+    "NotesAndLoansPayable": ("short_term_borrowings", None),
+    "LineOfCreditAndCommercialPaper": ("drawn_credit", None),
+    "RevolvingCreditFacilityAndCommercialPaper": ("drawn_credit", None),
+    "PaymentForPropertyImprovements": ("property_improvements", None),
+    "PaymentsToRealEstateAndOtherDevelopment": ("real_estate_development", None),
+    "LongTermDebtAndFinanceLeasesCurrent": ("combined_current", None),
+    "LongTermDebtAndFinanceLeasesNoncurrent": ("noncurrent_debt_with_leases", None),
+    "SecuritizedLongTermDebtExcludingCurrentMaturities": (
+        "additional_noncurrent_debt",
+        None,
     ),
-    "DepreciationAndAmortizationExcludingAmortizationOfIntangibleAssets": (
-        "da_excluding_intangible_amortization",
-        "depreciation and amortization",
+    "SecuritizedLongTermDebtCurrentMaturities": ("additional_current_debt", None),
+    "UnsecuredShortTermBorrowingsIncludingCurrentPortionOfUnsecuredLongTermBorrowings": (
+        "debt_current",
+        None,
+    ),
+    "UnsecuredLongTermDebt": ("classified_loan", None),
+    "DebtLongtermAndShorttermCombinedAmount": ("unclassified_borrowings", None),
+    "PlantAndEquipmentExpendituresUtility": ("utility_plant", None),
+    "PlantAndEquipmentExpendituresNonUtility": ("nonutility_plant", None),
+    "OtherSecuredFinancings": (
+        "other_secured_financings",
+        "(?:other secured financings?)?",
+    ),
+    "PaymentsForCapitalImprovements": (
+        "property_improvements",
+        "improvements to real estate(?: including leasing costs)?",
     ),
     "DepreciationNonproduction": (
         "da_excluding_intangible_amortization",
@@ -404,44 +509,6 @@ _STATEMENT_ROWS = {
             "CashAndCashEquivalentsExcludingTimeDeposits",
         ),
         ("cash_and_equivalents", r"cash and (?:cash )?equivalents"),
-    ),
-    "ShortTermDebtAndLongTermDebtCurrentMaturities": (
-        "debt_current",
-        "short term borrowings and current maturities of long term debt",
-    ),
-    "LongTermDebtAndFinanceLeasesCurrent": (
-        "combined_current",
-        "current portion of debt and finance leases",
-    ),
-    "LongTermDebtAndFinanceLeasesNoncurrent": (
-        "noncurrent_debt_with_leases",
-        "debt and finance leases net of current portion",
-    ),
-    "SecuritizedLongTermDebtExcludingCurrentMaturities": (
-        "additional_noncurrent_debt",
-        "securitized long term debt(?: see note)?",
-    ),
-    "SecuritizedLongTermDebtCurrentMaturities": (
-        "additional_current_debt",
-        "current maturities of securitized long term debt(?: see note)?",
-    ),
-    "LongTermNotesAndLoans": (
-        "debt_noncurrent",
-        "notes payable and other borrowings non current",
-    ),
-    "ConvertibleLongTermNotesPayable": ("debt_noncurrent", "long term debt net"),
-    "DebtLongtermAndShorttermCombinedAmount": ("unclassified_borrowings", "debt"),
-    "PaymentsToAcquireOtherPropertyPlantAndEquipment": (
-        "ppe_purchases",
-        "purchases of property and equipment",
-    ),
-    "PlantAndEquipmentExpendituresUtility": (
-        "utility_plant",
-        "plant and equipment expenditures utility",
-    ),
-    "PlantAndEquipmentExpendituresNonUtility": (
-        "nonutility_plant",
-        "plant and equipment expenditures non utility",
     ),
 }
 _INCOME_ROWS = {
@@ -469,54 +536,362 @@ _INCOME_ROWS = {
     ),
     "InvestmentIncomeInterest": ("interest_income_expense_net", "interest income net"),
 }
-_OPERATING_COSTS = {
-    "SellingGeneralAndAdministrativeExpense": "selling_general_administrative",
-    "ResearchAndDevelopmentExpense": "research_and_development",
-    "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost": "research_and_development",
-    "ResearchAndDevelopmentAssetAcquiredOtherThanThroughBusinessCombinationWrittenOff": "acquired_research",
-    "ResearchAndDevelopmentInProcess": "acquired_research",
-    "ResearchAndDevelopmentInProcess1": "acquired_research",
-    "AcquiredInProcessResearchAndDevelopment": "acquired_research",
-    "RestructuringSettlementAndImpairmentProvisions": "restructuring_and_impairment",
-    "RestructuringCharges": "restructuring_and_impairment",
-    "RestructuringChargesAndAcquisitionRelatedCosts": "restructuring_and_impairment",
-    "AmortizationOfDeferredCharges": "operating_amortization",
-    "AmortizationOfIntangibleAssetsNotAssociatedWithSingleFunction": "operating_amortization",
+DA_LABELS = {
+    "depreciation_and_depletion": r"depreciation (?:and |& )?depletion|depletion (?:and |& )?depreciation",
+    "depletion_and_amortization": r"depletion (?:and |& )?amorti[sz]ation|amorti[sz]ation (?:and |& )?depletion",
+    "depreciation": r"depreciation(?: expense| of property (?:plant )?and equipment)?",
+    "intangible_amortization": r"amorti[sz]ation(?: expense| of (?:acquisition related )?intangible(?: assets|s))?",
+    "cash_flow_da": (
+        r"(?:depletion )?depreciation (?:depletion )?(?:(?:and|&) )?(?:other )?amorti[sz]ation(?: expense| cost| and accretion| and other charges)?"
+        r"|amorti[sz]ation (?:(?:and|&) )?depreciation"
+    ),
 }
-_NONOPERATING = {"NonoperatingIncomeExpense", "OtherNonoperatingIncomeExpense"}
-_EXTENSIONS = (
-    _STATEMENT_ROWS.keys()
-    | _INCOME_ROWS.keys()
-    | _OPERATING_COSTS.keys()
-    | {_TAX_EQUIVALENT}
+
+
+def _fields(**patterns):
+    return re.compile("|".join(f"(?P<{key}>{p})" for key, p in patterns.items()))
+
+
+def _da_quality(label):
+    return "other" in label, "accretion" in label, "depletion" in label
+
+
+_COST_DA = "CostOfGoodsAndServicesSoldDepreciationAndAmortization"
+_DA_ROW = _fields(**DA_LABELS)
+_DA_TAG = re.compile(
+    r"Depreciat|Deplet|(?:^|For)Amorti[sz]ation(?:Expense|Of(?:IntangibleAssets?|Equipment))?$"
 )
-_OPERATING_PARTS = {
-    FLOW_TAGS["continuing_operating_cash_flow"],
-    FLOW_TAGS["discontinued_operating_cash_flow"],
+FLOW_FIELDS = FLOW_TAGS.keys() | {
+    *DA_LABELS,
+    "property_improvements",
+    "da_excluding_intangible_amortization",
 }
-_CASH_CHANGE = "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsPeriodIncreaseDecreaseIncludingExchangeRateEffect"
-_CASH_COMPONENTS = {
-    "investing_cash_flow",
-    "financing_cash_flow",
-    "exchange_rate_effect",
-    _CASH_CHANGE,
-}
+_EXTENSIONS = _STATEMENT_ROWS.keys() | _INCOME_ROWS.keys() | {_TAX_EQUIVALENT}
 _TAGS = dict.fromkeys(
     _BALANCE
+    | _INVESTING_TOTALS
     | _EXTENSIONS
-    | _NONOPERATING
-    | {_PRINCIPAL_SCHEDULE, _ISSUANCE_COSTS, _CASH_CHANGE},
-    (None, 0, "USD"),
+    | {_PRINCIPAL_SCHEDULE, *_ISSUANCE_COSTS, "LiabilitiesNoncurrent"},
+    (None, 0, "money"),
 ) | {
     tag: (name, rank, _unit(name))
     for name, tags in (FLOW_TAGS | BALANCE_TAGS).items()
     for rank, tag in enumerate(tags.split())
 }
 _TAGS.update(dict.fromkeys(("SharesIssued", "SharesOutstanding"), (None, 0, "shares")))
+_IFRS_EQUIVALENTS = {
+    "Revenue": "Revenues",
+    "RevenueFromContractsWithCustomers": "RevenueFromContractWithCustomerExcludingAssessedTax",
+    "CostOfSales": "CostOfRevenue",
+    "ProfitLossFromOperatingActivities": "OperatingIncomeLoss",
+    "ProfitLossAttributableToOwnersOfParent": "NetIncomeLoss",
+    "ProfitLossAttributableToNoncontrollingInterests": "NetIncomeLossAttributableToNoncontrollingInterest",
+    "ProfitLossBeforeTax": FLOW_TAGS["pretax_income"],
+    "IncomeTaxExpenseContinuingOperations": "IncomeTaxExpenseBenefit",
+    "BasicEarningsLossPerShare": "EarningsPerShareBasic",
+    "DilutedEarningsLossPerShare": "EarningsPerShareDiluted",
+    "DividendsPaidClassifiedAsFinancingActivities": "PaymentsOfDividends",
+    "DividendsPaidClassifiedAsOperatingActivities": "PaymentsOfDividends",
+    "AdjustmentsForDepreciationAndAmortisationExpense": "DepreciationAndAmortization",
+    "DepreciationAndAmortisationExpense": "DepreciationAndAmortization",
+    "AdjustmentsForDepreciationExpense": "Depreciation",
+    "AdjustmentsForAmortisationExpense": "AmortizationOfIntangibleAssets",
+    "DepreciationExpense": "Depreciation",
+    "AmortisationIntangibleAssetsOtherThanGoodwill": "AmortizationOfIntangibleAssets",
+    "CashFlowsFromUsedInOperatingActivities": FLOW_TAGS["operating_cash_flow"],
+    "CashFlowsFromUsedInOperatingActivitiesContinuingOperations": FLOW_TAGS[
+        "continuing_operating_cash_flow"
+    ],
+    "CashFlowsFromUsedInOperatingActivitiesDiscontinuedOperations": FLOW_TAGS[
+        "discontinued_operating_cash_flow"
+    ],
+    "CashFlowsFromUsedInInvestingActivities": FLOW_TAGS["investing_cash_flow"],
+    "CashFlowsFromUsedInFinancingActivities": FLOW_TAGS["financing_cash_flow"],
+    "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities": FLOW_TAGS[
+        "ppe_purchases"
+    ],
+    "PurchaseOfPropertyPlantAndEquipmentIntangibleAssetsOtherThanGoodwillInvestmentPropertyAndOtherNoncurrentAssets": FLOW_TAGS[
+        "combined_capex"
+    ],
+    "CashAndCashEquivalents": "CashAndCashEquivalentsAtCarryingValue",
+    "CurrentAssets": "AssetsCurrent",
+    "CurrentLiabilities": "LiabilitiesCurrent",
+    "NoncurrentLiabilities": "LiabilitiesNoncurrent",
+    "EquityAndLiabilities": "LiabilitiesAndStockholdersEquity",
+    "Equity": "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+    "EquityAttributableToOwnersOfParent": "StockholdersEquity",
+    "NoncontrollingInterests": "MinorityInterest",
+    "IntangibleAssetsOtherThanGoodwill": "IntangibleAssetsNetExcludingGoodwill",
+    "CurrentBorrowings": "DebtCurrent",
+    "Borrowings": "DebtAndCapitalLeaseObligations",
+    "CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings": "DebtCurrent",
+    "LongtermBorrowings": "LongTermDebtNoncurrent",
+    "NoncurrentPortionOfNoncurrentBondsIssued": "LongTermNotesPayable",
+    "NoncurrentBorrowings": "LongTermDebtNoncurrent",
+    "CurrentPortionOfLongtermBorrowings": "LongTermDebtCurrent",
+    "ShorttermBorrowings": "ShortTermBorrowings",
+    "CommercialPapersIssued": "CommercialPaper",
+}
+_PROFIT_TAGS = {
+    "operating_income": "OperatingIncome OperatingIncomeLoss OperatingProfit",
+    "gross_profit": FLOW_TAGS["gross_profit"],
+    "parent_net_income": "NetIncomeLoss NetIncomeAttributableToParent",
+    "ebit": "EBIT EarningsBeforeInterestAndTaxes",
+    "ebitda": "EBITDA EarningsBeforeInterestTaxesDepreciationAndAmortization",
+    "free_cash_flow": FLOW_TAGS["free_cash_flow"],
+}
+_RANKED = _PROFIT_TAGS.keys() | {"cost_of_revenue"}
+_REPORTED = {
+    **_PROFIT_TAGS,
+    "revenue": "Revenue Revenues NetSales",
+    "combined_interest_expense": FLOW_TAGS["combined_interest_expense"],
+    "combined_capex": "CapitalExpendituresAndInvestments PaymentToAcquireProductiveAssetsAndInvestments",
+    "net_capex": FLOW_TAGS["net_capex"],
+    "cash_flow_da": "DepreciationAmortizationAndOther DepreciationAndAmortization",
+}
+_ADJUSTED = float("inf")
+_ALTERNATIVES = {
+    (prefix + tag).lower(): (name, _ADJUSTED if prefix else 0, "money")
+    for name, tags in _REPORTED.items()
+    for tag in tags.split()
+    for prefix in ("", "Adjusted", "NonGAAP")
+}
+_REVENUE_ALIASES = {t for t, v in _ALTERNATIVES.items() if v[0] == "revenue"}
+_COMBINED_CAPEX = re.compile("CapitalExpenditures.*Investments")
+_COST_TAGS = set(FLOW_TAGS["cost_of_revenue"].split())
+_COST_TOTALS = _COST_TAGS | {FLOW_TAGS["gross_profit"]}
+_SHARE_COLUMNS = {"common_shares", "treasury_shares"}
+_ISSUED = {"SharesIssued", BALANCE_TAGS["issued_shares"]}
 _LEASES = {
     "current_finance_leases": "other_current_leases",
     "noncurrent_finance_leases": "other_noncurrent_leases",
 }
+_INPUT_TAGS = _COST_TAGS | {
+    FLOW_TAGS["other_cost_of_revenue"],
+    "CostDirectMaterial",
+    "CostDirectLabor",
+    "CostOfRevenueNet",
+    "FuelCosts",
+    "UtilitiesOperatingExpenseProductsAndServices",
+    "ProductionAndDistributionCosts",
+    "DirectCostsOfLeasedAndRentedPropertyOrEquipment",
+    "PolicyholderBenefitsAndClaimsIncurredNet",
+    "DirectOperatingCosts",
+    "SuppliesExpense",
+}
+COST_LABELS = {
+    "cost_of_revenue": r"(?:total )?(?:direct )?costs? of (?:(?:goods|products) sold|goods and services|(?:net )?sales|(?:net |product and service )?revenues?)",
+    "direct_cost": (
+        r"(?:total )?(?:direct (?:operating |payroll )?(?:costs?|expenses?)"
+        r"|(?:direct )?production(?: and manufacturing)?(?: costs?| expenses?)?"
+        r"|(?:property|network|vessel|plant) operating (?:costs?|expenses?|and maintenance)"
+        r"|purchases|rental expenses?|processing and servicing costs|costs? of services?(?: provided)?"
+        r"|costs? of (?:product|service) (?:sales|revenues?)|insurance service expenses)"
+    ),
+}
+_COST_ROW = _fields(**COST_LABELS)
+_INPUT_LABEL = re.compile(
+    r"(?:purchased .+|.+ purchased for resale|(?:.+ )?fuel(?: purchased .+| and .+)?|materials|supplies)"
+    r"|(?:network and |data )?processing(?: and (?:servicing|telecommunications))?"
+    r"|(?:transaction (?:expenses?|and credit losses)|customer support and operations)"
+    r"|(?:.+ and (?:other )?)?policy benefits|(?:claims|losses) and (?:claims?|loss) adjustment expenses?(?: incurred)?"
+    r"|distribution and servicing costs|(?:(?:rental property )?operat(?:ing|ions?)|property) and maintenance"
+    r"|production and manufacturing [a-z]|brokerage and transaction"
+    r"|.+ and production|(?:.+ )?lease operating expenses?"
+    r"|(?:gathering|processing|transportation)(?: (?:and )?(?:gathering|processing|transportation))*(?: costs?| expenses?)?"
+)
+_OVERHEAD = re.compile(
+    r"\b(?:taxes|depreciation|amortization|revenue|overhead|exploration)\b"
+)
+_COST_SUFFIX = re.compile(r"(?:Costs?|Expenses?)\d*$")
+_PRODUCT_COSTS = frozenset(_PARTS["ProductOrServiceAxis"].values())
+_REVENUE_TAGS = set(FLOW_TAGS["revenue"].split())
+_PURCHASES = {FLOW_TAGS["productive_asset_purchases"], FLOW_TAGS["ppe_purchases"]}
+_ADD = r"(?:payments? for )?(?:purchases?|acquisitions?|additions?|investments?|expenditures?) (?:of|to|in|for|on)"
+_PPE = r"(?:(?:property (?:plant |furniture )?|plant )(?:and |& )?equipment|pp[ &]e)"
+CAPEX_LABELS = {
+    "productive_asset_purchases": r"(?:total )?(?:capital expenditures?|purchases? of fixed assets|cash payments? for capital assets(?: excluding .+)?)",
+    "ppe_purchases": (
+        rf"{_ADD} (?:{_PPE}|tangible assets)|{_PPE} expenditures?"
+        rf"|capital expenditures? (?:for|on|[-–] purchase of) {_PPE}"
+    ),
+    "combined_capex": (
+        rf"{_ADD} (?:{_PPE} and (?:(?:computer |capitalized )?software(?: capitalization| and intangible assets)?|intangible assets)"
+        rf"|intangible assets and {_PPE}|(?:\w+ )?properties (?:and property )?plant and equipment)"
+    ),
+    "net_capex": (
+        r"capital expenditures? net|net capital (?:expenditures?|additions)(?: property and equipment)?"
+        rf"|net (?:payments? for|{_ADD}) {_PPE}|investments? in {_PPE} net|{_PPE} purchases net"
+    ),
+}
+_CAPEX = _fields(**CAPEX_LABELS)
+ASSET_PURCHASE = (
+    rf"{_ADD} (?:other {_PPE}|(?:\w+ )?equipment|(?:\w+ )?vessels(?: and equipment| under construction)?"
+    r"|(?:\w+ )?under construction|assets under development|construction in progress)"
+)
+_SPENDING_LABEL = re.compile(
+    ASSET_PURCHASE
+    + r"|(?:additions to|improvements to) (?:(?:\w+ )?properties|concession assets)"
+    r"|purchases? of (?:\w+ )*equipment and improvements|funding for (?:\w+ )*construction (?:\w+ )*capital expenditures(?: on real estate)?"
+    r"|(?:\w+ )*(?:development costs|construction costs|capital (?:project )?expenditures(?: development and redevelopment| other)?)"
+    r"|drilling and development"
+)
+_SPENDING_PART = re.compile(
+    r"Payments(?:ToAcquire\w*Property(?:Plant)?AndEquipment\w*|ToAcquirePropertySubjectTo\w+"
+    r"|To(?:ExploreAnd)?Develop\w+|For(?:Software|CapitalExpenditures\w+|Improvements\w+)"
+    r"|\w*ConstructionExpenditures|ToAcquire\w+UnderConstruction)|CapitalExpenditures(?:For|To)\w+"
+)
+_EXCLUDED_SPENDING = re.compile(
+    "deposit|deferred|accrued|exploration|financing|other investing|non cash|noncash|unpaid"
+)
+_NON_CAPEX = re.compile(
+    "noncash|notyetpaid|businesscombination|securities|acquirebusiness|acquisitionsfrom"
+)
+
+
+def _capital_spending(tag, label, known):
+    label = label.removesuffix(" note")
+    if label != "capital expenditures" and _NON_CAPEX.search(tag.lower()):
+        return
+    if (match := _CAPEX.fullmatch(label)) and (
+        match.lastgroup in {"productive_asset_purchases", "ppe_purchases"}
+        or tag not in _PURCHASES
+        and not tag.startswith("PaymentsForCapitalExpendituresOf")
+    ):
+        return match.lastgroup
+    if known:
+        return
+    if tag.lower() == "paymentstoacquirepropertyplantandequipmentnet":
+        return "net_capex"
+    if (
+        _SPENDING_PART.fullmatch(tag)
+        or (
+            tag == "PaymentsToAcquireOtherProductiveAssets"
+            and re.search(
+                "capital expenditures|renewals|equipment|long lived|software", label
+            )
+        )
+        or (_SPENDING_LABEL.fullmatch(label) and not _EXCLUDED_SPENDING.search(label))
+    ):
+        return "capex:" + tag.lower()
+
+
+def cost_label(label):
+    return re.split(
+        r" \(?(?:exclu(?:ding|des|sive of)|before (?:depreciation|amorti[sz]ation)|including related part)",
+        label,
+        1,
+    )[0]
+
+
+def _activity_costs(table, contexts, units, caption, eligible):
+    costs = defaultdict(dict)
+    activities = set()
+    overhead = False
+    for row in table.iter("{*}tr"):
+        cells = [
+            cell
+            for cell in row.iter(_IX + "nonFraction")
+            if units.get(cell.get("unitRef")) == "money"
+        ]
+        if not cells:
+            continue
+        node = cells[-1]
+        name = node.get("name", "")
+        prefix, _, tag = name.partition(":")
+        namespace = node.nsmap.get(prefix)
+        if not namespace:
+            continue
+        raw = caption(node)
+        if _DA_ROW.fullmatch(raw) or tag == "SellingGeneralAndAdministrativeExpense":
+            overhead = True
+            continue
+        raw = cost_label(raw) if "cost" in raw else raw
+        label = raw.removeprefix("total ")
+        if "Revenue" in tag and not tag.startswith(("Cost", "OtherCost")):
+            activities.add(label)
+            continue
+        cost = _COST_ROW.fullmatch(label)
+        if overhead and tag in {"CostsAndExpenses", "OperatingExpenses"}:
+            continue
+        if not cost and not (tag in _INPUT_TAGS and namespace.startswith(_GAAP)):
+            if label.startswith("cost of "):
+                if label[8:] not in activities and not tag.startswith("CostOfRevenue"):
+                    continue
+            elif tag.endswith("Purchases") and label.startswith("purchases of "):
+                if _NON_CAPEX.search(tag.lower()):
+                    continue
+            elif _INPUT_LABEL.fullmatch(label):
+                if _OVERHEAD.search(label):
+                    continue
+            elif not (
+                label
+                and label not in {"other", "total"}
+                and _COST_SUFFIX.search(tag)
+                and (label in activities or set(label.split(" and ")) <= activities)
+            ):
+                continue
+        for cell in cells:
+            ctx = contexts.get(cell.get("contextRef"))
+            if ctx is None or cell.get("name") != name:
+                continue
+            member = ctx.member
+            if member:
+                if member not in _PRODUCT_COSTS and not member.startswith("segment:"):
+                    continue
+                ctx = ctx._replace(member="")
+            elif tag == "OtherCostOfOperatingRevenue":
+                continue
+            if ctx not in eligible:
+                continue
+            value = _number(cell)
+            if value is None:
+                continue
+            key = tag, member
+            if cost:
+                value = abs(value)
+            if (
+                not member
+                and cost
+                and cost.lastgroup == "cost_of_revenue"
+                and tag not in _INPUT_TAGS
+            ):
+                yield ctx, "cost_of_revenue", ((False, False, len(_COST_TAGS)), value)
+                costs.pop(ctx, None)
+                eligible.remove(ctx)
+            elif not member and raw.startswith("total direct "):
+                costs[ctx] = {key: (label, value)}
+                eligible.remove(ctx)
+            elif raw != label or key not in costs[ctx]:
+                costs[ctx][key] = label, value
+    for ctx, rows in costs.items():
+        details = {
+            part
+            for label, _ in rows.values()
+            if " and " in label
+            for part in label.split(" and ")
+        }
+        totals = {member for tag, member in rows if tag in _COST_TAGS}
+        for (tag, member), (label, value) in rows.items():
+            if (
+                label in details
+                or (member and (tag, "") in rows)
+                or (member in totals and tag not in _COST_TAGS)
+            ):
+                continue
+            if member.startswith("segment:"):
+                field = "direct_cost:" + member.rsplit(":", 1)[1]
+                if (
+                    len(rows) == 2
+                    and (tag, "service_cost") in rows
+                    and field.startswith("direct_cost:product")
+                ):
+                    field = "product_cost"
+            else:
+                field = member or "direct_cost:" + (label or tag.lower())
+            yield ctx, field, (0 if member else 1, value)
+
+
 _IN_DEBT = {
     "current_maturities": ("current_maturities_with_leases", "current_finance_leases"),
     "short_term_borrowings": ("combined_current", "current_finance_leases"),
@@ -533,11 +908,128 @@ def _labels(row):
                 yield " ".join(words)
 
 
-_CREDIT_LINES = {"SecuredDebt", "UnsecuredDebt", "LineOfCredit"}
+def _da_heading(table):
+    for row in table.iter("{*}tr"):
+        if next(row.iter(_IX + "nonFraction"), None) is not None:
+            break
+        labels = {
+            text
+            for text in _labels(row)
+            if re.match(r"(?:depreciation|amorti[sz]ation|depletion)\b", text)
+        }
+        if labels:
+            return labels.pop() if len(labels) == 1 else ""
+    return ""
+
+
+_NARRATIVE = {
+    "CommercialPaper",
+    "DebtAndCapitalLeaseObligations",
+    "InterestExpenseDebt",
+}
+_INTEREST_LABELS = {
+    "interest expense",
+    "interest and debt expense",
+    "interest expense net of amounts capitalized",
+}
+_BORROWING_PARTS = {*LOAN_PARTS, *NOTE_FIELDS}
+_LOAN = (
+    r"(?:(?:interest.bearing|finance|financial|bank|senior|secured|unsecured|convertible|exchangeable|term|government|promissory|revolving) )*"
+    r"(?:loans?|borrowings?|debentures?|bonds|(?:loan )?notes?|debts?|indebtedness|credit lines?|(?:operating |credit |debt )?facilit(?:y|ies))"
+    r"(?: payables?| net| liabilit(?:y|ies)| (?:loan )?facilit(?:y|ies)| - liability component)?"
+)
+LOAN_ROW = re.compile(
+    r"(?:(non[- ]?current|current|long.term|short.term) (?:(?:portion|maturities) (?:of|on) )?)?"
+    rf"(?:long.term )?({_LOAN}(?: and (?:{_LOAN}|financing(?: obligations)?))?)"
+    r"(?: (?:- )?(non[- ]?current|current)(?: portion)?| and short.term (?:borrowings|debt))?"
+)
+BORROWING_TOTAL = re.compile(
+    r"(?:(?:finance )?debt|borrowings|loans and borrowings?|debt and financing(?: obligations)?)(?: net)?"
+)
+_BORROWING = re.compile(
+    r"(?:(?:corporate and )?subordinated (?:debt|debentures?|liabilities|indebtedness)"
+    r"|(?:convertible |secured |unsecured |senior )+(?:borrowings|debts?|debentures?|loans?|(?:loan )?notes?)"
+    r"|debentures?|term loan|(?:loans?|notes?) payable|bonds and (?:notes issued|subordinated debt)"
+    r"|debt securities (?:in issue|issued)|(?:securiti[sz]ed debt|debt (?:issued by|of) (?:consolidated )?(?:securiti[sz]ation vehicles|variable interest entities))"
+    r"|(?:obligations related to )?(?:securities|assets) sold under (?:agreements to repurchase|repurchase agreements)"
+    r"|repurchase agreements(?: and other similar secured borrowings?|(?: [-–])? non[ -]trading)?)"
+    r"(?: net| payable| at amorti[sz]ed cost| at fair value)?"
+)
+
+
+_LOAN_WORD = re.compile("debt|notes|loans|bonds|borrowings|credit")
+_LOAN_TERM = re.compile("LongTerm|ShortTerm|^AdvancesFrom")
+_MATURITY_TAG = re.compile("Current|Noncurrent|LongtermPortion|^LongTerm")
+
+
+def borrowing_field(label, tag=""):
+    if tag:
+        if "RelatedPart" in tag:
+            label = re.sub(r" (?:to (?:a )?)?related part(?:y|ies)\b", "", label)
+        if note := _NOTES.fullmatch(tag):
+            if label != "other liabilities":
+                return "notes_payable" if note["senior"] else "other_borrowings"
+            return
+        if _COMBINED.fullmatch(label):
+            return "captioned_loan"
+        if re.fullmatch(r"total (?:other )?short term borrowings", label):
+            return "short_term_borrowings"
+        if _CLASSIFIED_LOAN.fullmatch(tag):
+            if "accounts payable" in label or (
+                tag.startswith("Other") and not _LOAN_WORD.search(label)
+            ):
+                return
+            return "classified_loan"
+        label = label.removesuffix(" note")
+        if (
+            label in _BORROWING_LABELS
+            and "Excluding" not in tag
+            and _LOAN_TERM.search(tag)
+        ):
+            return "captioned_loan"
+        if (
+            "CurrentAndNon" not in tag
+            and _MATURITY_TAG.search(tag)
+            and LOAN_ROW.fullmatch(label)
+        ):
+            return "classified_loan"
+    if _BORROWING.fullmatch(label):
+        return (
+            "other_secured_financings" if "repurchase" in label else "other_borrowings"
+        )
+
+
+_BORROWING_TAG = re.compile(
+    "Debt|Debenture|Borrow|Note|Loan|Bond|Liabilities|Repurchase|Lines?OfCredit|CreditFacilit|CreditLine|AdvancesFrom"
+)
 _LIABILITIES = {"LiabilitiesCurrent", "LiabilitiesAndStockholdersEquity"}
+_LIABILITY_TOTALS = {"LiabilitiesCurrent", "LiabilitiesNoncurrent"}
+_NOTES = re.compile(
+    r"(?:(?P<senior>Senior)|Junior|(?:Junior)?Subordinated)(?:Notes|Debentures)(?:AndOtherDebt)?"
+)
+_CLASSIFIED_LOAN = re.compile(
+    r"(?:Convertible|Senior|Secured|Other|JuniorSubordinated)?"
+    r"(?:LongTerm(?:Notes(?:Payable|AndLoans)?|Loans(?:Payable|FromBank)|LineOfCredit)"
+    r"|(?:LongTerm)?(?:Debt|Notes(?:Payable|AndLoansPayable)?|LoansPayable(?:ToBank)?|Lines?OfCredit)(?:Noncurrent|Current))"
+    r"|ShortTerm(?:Debt|BankLoansAndNotesPayable|BorrowingsAndLongTermDebtCurrent)"
+    r"|Lines?OfCreditAndTermLoans(?:Noncurrent|Current)Maturities"
+)
+_SHORT_LOANS = {
+    "ShortTermBorrowings",
+    "OtherShortTermBorrowings",
+    "ShortTermDebt",
+    "ShortTermBankLoansAndNotesPayable",
+}
 _NONCURRENT = {
     "long_term_borrowings": "debt_noncurrent",
     "debt_and_leases": "noncurrent_debt_with_leases",
+}
+_DEBT_MEMBERS = ("segment:", "excluding", "related_debt", "unrelated_debt")
+_SPLIT_DEBT = _IN_DEBT.keys() | {
+    "total_debt",
+    "notes_payable",
+    "current_maturities_with_leases",
+    "noncurrent_debt_with_leases",
 }
 _DEBT_BALANCES = {
     "current_maturities",
@@ -547,15 +1039,21 @@ _DEBT_BALANCES = {
 _DEBT_FIELDS = (
     _NONCURRENT.keys()
     | _IN_DEBT.keys()
-    | {"current_maturities_with_leases", "total_debt", "other_short_term_borrowings"}
+    | {"current_maturities_with_leases", "total_debt"}
 )
-_NOTE_DEBT = {"total_debt", "long_term_borrowings", "debt_noncurrent"}
-_SHORT_DEBT = {
-    "short term debt",
-    "short term debt obligations",
-    "current portion of long term debt net",
-}
+_SHORT_DEBT = {"short term debt", "short term debt obligations"}
 _MATURITIES = {"debt_current", "current_maturities", "current_maturities_with_leases"}
+_BORROWING_LABELS = {
+    "short term debt": "debt_current",
+    "short term borrowings": "short_term_borrowings",
+    "long term borrowings": "debt_noncurrent",
+    "term borrowings": "debt_noncurrent",
+    "other short term borrowings": "other_short_term_borrowings",
+    "long term debt": "debt_noncurrent",
+}
+_DUE_TAGS = {tag for name in _MATURITIES for tag in BALANCE_TAGS[name].split()}
+_DUE = ("current portion", "current maturities")
+_TERM_TOTAL = ("total long term debt", "total including current portion of")
 _DUE_LABELS = {
     "short term debt and current maturities of long term debt",
     "debt maturing within one year",
@@ -577,103 +1075,151 @@ _LEASE_DEBT_LABELS = {
 }
 
 
-def _debt_field(name, label, value, table):
-    if name == "other_short_term_borrowings":
-        if not _BALANCE <= table.keys():
-            return None
-        return name if "CommercialPaper" in table else "short_term_borrowings"
+def _other_liabilities(label):
+    return "other" in label and "liabilities" in label
 
+
+def _loan_part(name, tag, tags, current):
+    if current is None:
+        if name in {"other_borrowings", "other_secured_financings"}:
+            return name
+        current = re.search(r"ShortTerm|(?<!Non)(?<!NetOf)Current", tag)
+    if not current:
+        return "debt_noncurrent"
+    if tags & _DUE_TAGS or "OtherShortTermBorrowings" in tags:
+        return (
+            "other_short_term_borrowings"
+            if "CommercialPaper" in tags
+            else "short_term_borrowings"
+        )
+    return "debt_current" if tag.startswith("ShortTerm") else "current_maturities"
+
+
+def _debt_field(name, label, value, table, balance):
+    tags = table.keys()
     due = table.get("LongTermDebtCurrent")
     portion = table.get("LongTermDebtAndCapitalLeaseObligationsCurrent", due)
     long = table.get("LongTermDebtAndCapitalLeaseObligations")
-    if _LIABILITIES <= table.keys():
-        label = label.removesuffix(" note")
-        if label == "long term debt":
-            return _NONCURRENT.get(name, name)
-        if name == "short_term_borrowings" and portion is None and label in _SHORT_DEBT:
+    if name == "total_debt" and "net debt" in label:
+        return None
+    if label.startswith(_DUE) and name == ("total_debt" if balance else "debt_current"):
+        return "current_maturities"
+    if balance:
+        label = label.removesuffix(" note").removesuffix(" net")
+        if name in _NONCURRENT:
+            if label in {"total debt", "total borrowings", "total borrowed funds"}:
+                return (
+                    "total_borrowings"
+                    if name == "long_term_borrowings"
+                    else "total_debt"
+                )
+            split = "LiabilitiesCurrent" in tags or tags & _SHORT_LOANS
+            if split and (
+                label.startswith("long term")
+                and not re.search(r"including|and current", label)
+                or label == "debt"
+                or not label
+                and tags & _SHORT_LOANS
+            ):
+                return _NONCURRENT[name]
+            return name
+        if name == "current_maturities" and label in _SHORT_DEBT:
+            return "debt_current"
+        if (
+            name == "short_term_borrowings"
+            and portion is None
+            and (
+                label in _SHORT_DEBT
+                or label.startswith("current portion of long term debt")
+            )
+            and not any("Current" in t and _CLASSIFIED_LOAN.fullmatch(t) for t in tags)
+        ):
             return "debt_current"
         if long is not None and name in _MATURITIES and label in _DUE_LABELS:
             return "combined_current"
         return name
 
+    if "FinanceLeaseLiability" in tags and "LongTermDebt" in tags and due is not None:
+        if name in _IN_DEBT:
+            return _IN_DEBT[name][0]
+        if name == "long_term_borrowings":
+            return "debt_and_leases"
+
+    if (
+        name == "current_maturities"
+        and label.startswith("total current ")
+        and BORROWING_TOTAL.fullmatch(label.removeprefix("total current "))
+    ):
+        return "debt_current"
+    if name == "short_term_borrowings":
+        if label == "total debt":
+            return "total_debt"
+        if "CommercialPaper" in tags and label.startswith("bank "):
+            return "short_term_bank_loans"
+        return "short_term_total" if label == "total" else name
     short = table.get("ShortTermBorrowings", table.get("CommercialPaper"))
     later = table.get("LongTermDebtNoncurrent")
     if name == "total_debt":
-        if _PRINCIPAL_SCHEDULE in table and "debt" not in label:
+        if label.startswith("balance ") and due is None and later is None:
+            return None
+        if "including interest" in label or (
+            _PRINCIPAL_SCHEDULE in table and "debt" not in label
+        ):
             return None
         if long is None and "LongTermDebtAndCapitalLeaseObligationsCurrent" in table:
             long = later
         if long is not None and short is None and "DebtCurrent" not in table:
-            if portion is None or long + portion != value:
-                return None
+            return "debt_and_leases" if reconciles(value, long, portion) else None
+        if label in ("", "total", "long term debt") and reconciles(value, later, due):
             return "debt_and_leases"
-        if label.startswith("total long term debt") and "short term" not in label:
+        if label == "long term debt":
+            return "debt_and_leases" if due is None else "noncurrent_debt_with_leases"
+        if label.startswith(_TERM_TOTAL) and "short term" not in label:
             return "debt_and_leases"
+        if label == "total" and (
+            "DebtCurrent" not in tags or later is None and long is None
+        ):
+            return None
         return name
 
-    total = table.get("DebtAndCapitalLeaseObligations")
-    if name == "current_maturities":
-        if None not in (short, long) and total == short + value + long:
-            return "current_maturities_with_leases"
-        return name
+    total = table.get(BALANCE_TAGS["total_debt"])
+    if name == "current_maturities" and reconciles(total, short, value, long):
+        return "current_maturities_with_leases"
     term = table.get("LongTermDebt")
     combined = table.get(BALANCE_TAGS["debt_and_leases"])
     if name == "debt_current" and long is not None:
         leases = table.get("FinanceLeaseLiability")
-        balance = value + long
-        if balance in (total, combined) or (
-            leases is not None and balance - leases == term
+        if any(reconciles(x, value, long) for x in (total, combined)) or (
+            leases is not None and reconciles(term, value + long, -leases)
         ):
             return "combined_current"
     if name == "long_term_borrowings":
         if _PRINCIPAL_SCHEDULE in table and "carrying" not in label:
             return None
-        if label == "total debt net" or (label == "total debt" and later is None):
+        if label in {"total debt net", "total carrying value of debt"} or (
+            later is None
+            and label in {"total debt", "total debt net of debt issuance costs"}
+        ):
             return "total_borrowings"
-    if due is not None:
-        if name == "debt_noncurrent" and label == "total debt":
-            return "total_borrowings" if value - due in (term, combined) else None
-        if name in _NONCURRENT and value + due == later:
-            return "debt_noncurrent"
+    if name == "debt_noncurrent" and label == "total debt":
+        if due is None:
+            return "long_term_borrowings"
+        if any(reconciles(value, due, x) for x in (term, combined)):
+            return "total_borrowings"
+        return None
+    if name in _NONCURRENT and reconciles(later, value, due):
+        return "debt_noncurrent"
     return name
 
 
-def _quarter_dates(notes, contexts, cover):
-    if (cover.end - cover.start).days < 363:
-        return {}
-    for note in notes:
-        text = " ".join(" ".join(note.itertext()).lower().split())
-        if "first quarter second quarter third quarter fourth quarter" not in text:
-            continue
-        rows = defaultdict(list)
-        for node in note.iter(_IX + "nonFraction"):
-            ctx = contexts.get(node.get("contextRef"))
-            if ctx and ctx.start and ctx.start >= cover.start and ctx.end <= cover.end:
-                rows[node.get("name")].append((node, ctx))
-        dates = {tuple(c for _, c in row) for row in rows.values()}
-        if len(dates) != 1 or len(group := dates.pop()) != 4:
-            continue
-        a, b, c, d = group
-        start = c.end + timedelta(days=1)
-        if (
-            all(
-                q.cik == cover.cik and not q.member and quarter_span(q.start, q.end)
-                for q in group
-            )
-            and a.start == cover.start
-            and d.end == cover.end
-            and a.end + timedelta(days=1) == b.start
-            and b.end + timedelta(days=1) == c.start
-            and d.start > start
-            and quarter_span(start, d.end)
-        ):
-            return {row[-1][0]: d._replace(start=start) for row in rows.values()}
-    return {}
+def _in_note(node):
+    notes = node.iterancestors(_IX + "nonNumeric", _IX + "continuation")
+    return next(notes, None) is not None
 
 
 def _only_rent(node):
-    row = next(node.iterancestors("{*}tr"), ())
-    if next(_labels(row), "") != "rental income":
+    row = next(node.iterancestors("{*}tr"), None)
+    if row is None or next(_labels(row), "") != "rental income":
         return False
 
     def neighbor(before):
@@ -684,410 +1230,588 @@ def _only_rent(node):
     return neighbor(True) == "revenues" and neighbor(False) == "expenses"
 
 
-def _operating_total(label, value, rows):
-    if not re.fullmatch(
-        r"net cash (?:provided by|used in) operating activities", label
-    ):
-        return False
-    amounts = {}
-    for tag, _, name, _, amount in rows:
-        key = name or tag
-        if key in _CASH_COMPONENTS and amounts.setdefault(key, amount) != amount:
-            return False
-    change = amounts.pop(_CASH_CHANGE, None)
-    return len(amounts) == 3 and change == value + sum(amounts.values())
+_MEMBER_FIELD = {
+    "noncontrolling_equity": "consolidated_equity",
+    "segment_assets": "total_assets",
+    "subsequent": "stock_split_ratio",
+    **dict.fromkeys(_LEASES.values(), "finance_leases"),
+    **dict.fromkeys(
+        _PARTS["FiniteLivedIntangibleAssetsByMajorClassAxis"].values(),
+        "intangible_amortization",
+    ),
+}
 
 
-def _reconciles(*terms):
-    if not (difference := sum(terms)):
-        return True
-    rounding = sum(
-        Decimal("0.5").scaleb(scale)
-        for value in terms
-        if (scale := value.as_tuple().exponent) > 0
-    )
-    return abs(difference) <= rounding
-
-
-def _statement_value(amounts, field):
-    return next(
-        (amounts[tag] for tag in FLOW_TAGS[field].split() if tag in amounts), None
-    )
-
-
-def _operating_breakdown(rows, amounts, components):
-    pretax = amounts.get(FLOW_TAGS["pretax_income"])
-    if (
-        pretax is None
-        or amounts.keys()
-        & {"OperatingIncomeLoss", "CostsAndExpenses", "OperatingExpenses"}
-        or any(amounts[tag] != v for tag, _, _, _, v in rows)
-    ):
-        return
-    costs = {name: _number(node) for name, node in components}
-    if (
-        len(costs) != len(components)
-        or None in costs.values()
-        or "selling_general_administrative" not in costs
-    ):
-        return
-    if (net := costs.pop("nonoperating", None)) is None:
-        return
-    interest = [
-        -value if name == "interest_expense" else value
-        for _, _, name, _, value in rows
-        if name
-        in {"interest_income", "interest_expense", "interest_income_expense_net"}
-    ]
-    if "GrossProfit" in amounts:
-        gross = [amounts["GrossProfit"]]
-    else:
-        sales = _statement_value(amounts, "revenue")
-        cost = _statement_value(amounts, "cost_of_revenue")
-        if sales is None or cost is None:
-            return
-        gross = [sales, -cost]
-    if _reconciles(*gross, *interest, net, -pretax, *(-v for v in costs.values())):
-        return costs
-
-
-def _matched_parts(parts, amounts, income):
-    values = dict(parts)
-    if len(values) != len(parts):
-        return {}
-    if values.keys() == {"other_current_leases", "other_noncurrent_leases"}:
-        return (
-            values
-            if sum(values.values()) == amounts.get("FinanceLeaseLiability")
-            else {}
+def _narrative_debt(node, name, text):
+    if name == "interest_expense":
+        return re.match(
+            r"interest expense(?:,? primarily | was | totaled ).+ (?:is|was) included in other income\b",
+            text,
         )
-    if (
-        values.keys() == {"other_amortization", "software_amortization"}
-        and "Depreciation" in amounts
-        and amounts.get("DepreciationDepletionAndAmortization")
-        == amounts["Depreciation"] + sum(values.values())
-    ):
-        return values
-    if income and values.keys() == {
-        "product_revenue",
-        "service_revenue",
-        "product_cost",
-        "service_cost",
-    }:
-        if (
-            "GrossProfit" in amounts
-            or _statement_value(amounts, "cost_of_revenue") is not None
-        ):
-            return {}
-        sales = [amounts[tag] for tag in FLOW_TAGS["revenue"].split() if tag in amounts]
-        if len(sales) == 1 and _reconciles(
-            sales[0], -values.pop("product_revenue"), -values.pop("service_revenue")
-        ):
-            return values
-    return {}
+    number = re.escape("".join(node.itertext()).strip())
+    if name == "commercial_paper":
+        return re.search(r"outstanding|totaled|borrowings", text) and not re.search(
+            rf"(?<![\d.]){number}\s*(?:million|billion)?\s*commercial paper program",
+            text,
+        )
+    amount = re.compile(rf"(?<![\d.]){number}(?!\d)")
+    sentence = next(filter(amount.search, text.split(". ")), "")
+    return re.search(r"\b(?:debt|borrowings)\b", sentence) and not re.search(
+        r"\b(?:guarantees?|(?:net|long[ -]term) (?:debt|borrowings))\b", sentence
+    )
 
 
-def _amounts(doc, contexts, cover, units, dates, lease_locations, included_leases):
-    groups = defaultdict(list)
-    lease_rows = defaultdict(set)
-    parts = defaultdict(list)
-    expenses = defaultdict(list)
-    texts = {}
-    net_share_tables = set()
+_PART_TOTALS = {
+    "finance_leases": ("FinanceLeaseLiability",),
+    "intangible_amortization": ("DepreciationDepletionAndAmortization", "Depreciation"),
+}
 
-    def caption(node):
-        row = next(node.iterancestors("{*}tr"), ())
-        if row not in texts:
-            texts[row] = next(_labels(row), "")
-        return texts[row]
 
-    def prose(node, *containers):
-        block = next(node.iterancestors(*containers), node)
-        if block not in texts:
-            texts[block] = " ".join("".join(block.itertext()).lower().split())
-        return texts[block]
-
-    for node in doc.iter(_IX + "nonFraction"):
-        ctx = dates.get(node) or contexts.get(node.get("contextRef"))
-        if ctx is None or ctx.cik != cover.cik:
+def _components(ctx, groups, amounts):
+    for field, rows in groups.items():
+        values = dict(rows)
+        if len(values) != len(rows):
             continue
-        prefix, _, tag = node.get("name", "").partition(":")
-        name, rank, unit = _TAGS.get(tag, (None, 0, None))
-        if not unit or units.get(node.get("unitRef")) != unit:
-            continue
-        share_column = ctx.member in {"common_shares", "treasury_shares"}
-        if share_column and (unit != "shares" or ctx.start or ctx.end != cover.end):
-            continue
-        namespace = node.nsmap.get(prefix, "")
-        if tag == "EntityCommonStockSharesOutstanding":
-            if not namespace.startswith(_DEI) or ctx.end != cover.end:
-                continue
-        elif not namespace.startswith(_GAAP):
-            if not namespace or tag not in _EXTENSIONS:
-                continue
-            name = None
-        subsequent = ctx.member == "subsequent" or ctx.end > cover.end
-        if subsequent and name != "stock_split_ratio":
-            continue
-        table = next(node.iterancestors("{*}table"), None)
-        if tag in _OPERATING_COSTS or tag in _NONOPERATING:
-            if table is not None and not ctx.member and ctx.start:
-                expenses[ctx, table].append(
-                    (_OPERATING_COSTS.get(tag, "nonoperating"), node)
-                )
-            continue
-        value = _number(node)
-        if value is None:
-            continue
-        if name == "stock_split_ratio":
-            if (
-                ctx.member not in {"", "subsequent"}
-                or ctx.end < cover.start
-                or value <= 0
-                or (ctx.start and ctx.start.replace(day=1) != ctx.end.replace(day=1))
+        if tags := _PART_TOTALS.get(field):
+            if len(values) == 2 and reconciles(
+                *(amounts.get(t) for t in tags), *values.values()
             ):
-                continue
-            if subsequent and not re.search(
-                r"retro(?:actively|spectively) adjusted", prose(node, "{*}p", "{*}div")
-            ):
-                continue
-            yield ctx, name, (0, 0, value)
+                for name, value in values.items():
+                    yield ctx, name, (1, value)
             continue
-        if share_column:
-            if table is None:
-                continue
-            if tag == "SharesOutstanding":
-                name = ctx.member
-            if ctx.member == "common_shares" and tag in {
-                "SharesIssued",
-                "CommonStockSharesIssued",
+        if "LiabilitiesAndStockholdersEquity" not in amounts:
+            continue
+        axes = {m.rpartition(":")[0] for m in values}
+        if len(axes) == 1 and next(iter(axes)).startswith("segment:"):
+            if len(values) == 1 and field not in {
+                "short_term_borrowings",
+                "notes_payable",
             }:
-                name = "issued_shares"
-            elif name != ctx.member:
                 continue
-            if name == "treasury_shares":
-                tag, value = name, abs(value)
-            elif name == "common_shares":
-                name = "common_stock_column"
-            ctx, rank = ctx._replace(member=""), 2
-        elif ctx.member.startswith("excluding"):
-            if name != "interest_expense" or not caption(node).replace(
-                " ", ""
-            ).endswith(ctx.member):
-                continue
-            ctx, tag, name = ctx._replace(member=""), "InterestExpenseOther", None
-        elif ctx.member:
-            plain = ctx._replace(member="")
-            if ctx.member == "segment_assets":
-                if (
-                    name == "total_assets"
-                    and not ctx.start
-                    and caption(node) == "total assets"
-                ):
-                    yield plain, ctx.member, (0, 0, value)
-            elif ctx.member in {"product", "service"}:
-                if ctx.start and table is not None:
-                    if name == "revenue":
-                        parts[plain, table].append((ctx.member + "_revenue", value))
-                    elif name == "cost_of_revenue" and re.fullmatch(
-                        r"cost of (?:sales|services?|products?|(?:product|service) revenues?)",
-                        caption(node),
-                    ):
-                        parts[plain, table].append((ctx.member + "_cost", value))
-            elif (
-                table is not None
-                and ctx.member.endswith("_amortization") == bool(ctx.start)
-                and name
-                == ("intangible_amortization" if ctx.start else "finance_leases")
-            ):
-                parts[plain, table].append((ctx.member, value))
-            continue
-        if tag == "LiabilitiesAndStockholdersEquity" and not ctx.start:
-            yield ctx, "liabilities_and_equity", (0, 0, value)
-        if table is None and name in {"commercial_paper", "total_debt"}:
-            text = prose(node, "{*}p", "{*}div")
-            number = re.escape("".join(node.itertext()).strip())
-            if name == "total_debt":
-                amount = re.compile(rf"(?<![\d.]){number}(?!\d)")
-                text = next(filter(amount.search, text.split(". ")), "")
-                if re.search(r"\bguarantees?\b", text) or not re.search(
-                    r"\b(?:debt|borrowings)\b", text
-                ):
-                    continue
-            elif not re.search(r"outstanding|totaled|borrowings", text) or re.search(
-                rf"(?<![\d.]){number}\s*(?:million|billion)?\s*commercial paper program",
-                text,
+            if any(
+                re.search("elimination|consolidated|subtotal|:total", m) for m in values
             ):
                 continue
-        if (
-            name == "issued_shares"
-            and not ctx.start
-            and table is not None
-            and re.search(
-                r"\bissued,? net of (?:repurchased|treasury) (?:common )?(?:stock|shares)\b",
-                prose(node, "{*}td"),
-            )
-        ):
-            net_share_tables.add(table)
-        if name in _LEASES:
-            labels = {
-                label
-                for label in _labels(next(node.iterancestors("{*}tr"), ()))
-                if "debt" in label or "borrowings" in label or "liabilities" in label
-            }
-            lease_rows[ctx, name].update(labels)
-            if value:
-                lease_locations[ctx, name].update(labels)
-        groups[ctx, table].append((tag, node, name, rank, value))
-
-    for (ctx, table), rows in groups.items():
-        amounts = {tag: v for tag, _, _, _, v in rows} if table is not None else {}
-        primary = (_CASH_FLOW if ctx.start else _BALANCE) <= amounts.keys()
-        income = (
-            ctx.start
-            and "IncomeTaxExpenseBenefit" in amounts
-            and ("NetIncomeLoss" in amounts or "ProfitLoss" in amounts)
-        )
-        statement_rows = _STATEMENT_ROWS if primary else _INCOME_ROWS if income else {}
-        balance = not ctx.start and (primary or _LIABILITIES <= amounts.keys())
-        debt_labels = _DEBT_FIELDS if balance else _NOTE_DEBT
-        if (
-            income
-            and (items := expenses.get((ctx, table)))
-            and (costs := _operating_breakdown(rows, amounts, items))
-        ):
-            for field, value in costs.items():
-                yield ctx, field, (0, 0, value)
-        if components := parts.get((ctx, table)):
-            for component, value in _matched_parts(components, amounts, income).items():
-                yield ctx, component, (0, 0, value)
-        costs = not primary and amounts.get(_ISSUANCE_COSTS)
-        for tag, node, name, rank, value in rows:
-            if tag == "SharesIssued" and "treasury_shares" not in amounts:
-                continue
-            if name == "issued_shares" and table in net_share_tables and balance:
-                name = "common_shares"
-            if name == "common_stock_column" and any(
-                _BALANCE <= {row[0] for row in groups.get((ctx, t), ())}
-                for t in net_share_tables
-            ):
-                name = "common_shares"
-            if costs:
-                if tag == _ISSUANCE_COSTS:
-                    costs = None
-                elif name in {"total_debt", "debt_and_leases"}:
-                    continue
+        elif len(values) == 2:
+            a, b = sorted(m.rsplit(":", 1)[-1] for m in values)
             if (
+                (a, b) != ("related_debt", "unrelated_debt")
+                and a != "excluding" + b
+                and b != "excluding" + a
+            ):
+                continue
+        else:
+            continue
+        yield ctx, field, (float("inf"), sum(values.values()))
+
+
+class _Reader:
+    def __init__(self, lease_locations):
+        self.foreign_revenue = False
+        self.components = defaultdict(lambda: defaultdict(list))
+        self.leases = defaultdict(dict)
+        self.lease_locations = lease_locations
+        self.net_tables = set()
+        self.pending = defaultdict(set)
+        self.texts = {}
+
+    def caption(self, node):
+        row = next(node.iterancestors("{*}tr"), ())
+        if row not in self.texts:
+            self.texts[row] = next(_labels(row), "")
+        return self.texts[row]
+
+    def prose(self, node, *containers):
+        block = next(node.iterancestors(*(containers or ("{*}p", "{*}div"))), node)
+        if block not in self.texts:
+            self.texts[block] = " ".join("".join(block.itertext()).lower().split())
+        return self.texts[block]
+
+    def facts(self, doc, contexts, cover, units, period):
+        investing = set()
+        for node in doc.iter(_IX + "nonFraction"):
+            ctx = contexts.get(node.get("contextRef"))
+            if ctx is None or ctx.cik != cover.cik or ctx.member in _PRODUCT_COSTS:
+                continue
+            prefix, _, tag = node.get("name", "").partition(":")
+            member = ctx.member
+            if tag != FLOW_TAGS["stock_split_ratio"]:
+                if member == "subsequent" or ctx.end > cover.end:
+                    continue
+                if (
+                    period
+                    and tag not in _ISSUED
+                    and (ctx.end != period.end or ctx.start not in (None, period.start))
+                ):
+                    continue
+            namespace = None
+            if tag in _IFRS_EQUIVALENTS:
+                namespace = node.nsmap.get(prefix, "")
+                if namespace.startswith(_IFRS):
+                    tag = _IFRS_EQUIVALENTS[tag]
+                    if tag == "ShortTermBorrowings" and self.caption(node) in {
+                        "current borrowings",
+                        "current liabilities",
+                    }:
+                        tag = "DebtCurrent"
+
+            name, rank, unit = _TAGS.get(tag, (None, 0, None))
+            actual = units.get(node.get("unitRef"))
+            if not actual:
+                if ctx == cover and (
+                    name == "revenue" or tag.lower() in _REVENUE_ALIASES
+                ):
+                    self.foreign_revenue = True
+                continue
+            if unit:
+                if namespace is None:
+                    namespace = node.nsmap.get(prefix, "")
+                if tag == "EntityCommonStockSharesOutstanding":
+                    if not namespace.startswith(_DEI) or ctx.end != cover.end:
+                        continue
+                elif not namespace.startswith(_STANDARD) and not (
+                    member.startswith("segment:") and name in _SPLIT_DEBT
+                ):
+                    name = None
+                    if tag not in _EXTENSIONS:
+                        unit = None
+
+            if member.startswith("capex:"):
+                ctx = ctx._replace(member="")
+                if ctx not in investing or not (
+                    tag in _PURCHASES or _SPENDING_PART.fullmatch(tag)
+                ):
+                    continue
+                if re.search(r"acquisition|noncash|notyetpaid|elimination", member):
+                    continue
+                name, rank, unit = member + ":" + tag.lower(), -1, "money"
+            elif ctx.start and not member:
+                if not unit and (alias := _ALTERNATIVES.get(tag.lower())):
+                    name, rank, unit = alias
+                if tag == "CashFlowFromUsedInOperatingActivities" and self.caption(
+                    node
+                ).endswith("operating activities"):
+                    tag = FLOW_TAGS["operating_cash_flow"]
+                    name, rank, unit = "operating_cash_flow", 1, "money"
+                if tag in _OPERATING_TOTALS:
+                    investing.add(ctx)
+                elif tag in _INVESTING_TOTALS:
+                    investing.discard(ctx)
+                elif ctx in investing and (
+                    spending := _capital_spending(tag, self.caption(node), name)
+                ):
+                    name, rank, unit = spending, -1, "money"
+                elif (
+                    name in DA_LABELS or not name and _DA_TAG.search(tag)
+                ) and "Impair" not in tag:
+                    match = _DA_ROW.fullmatch(self.caption(node).removesuffix(" note"))
+                    if (
+                        match
+                        and match.lastgroup != name
+                        and (name or not _in_note(node))
+                    ):
+                        name, rank, unit = match.lastgroup, 0, "money"
+                elif (
+                    not name
+                    and tag.endswith("FreeCashFlow")
+                    and self.caption(node) == "free cash flow"
+                ):
+                    name, rank, unit = "free_cash_flow", 1, "money"
+                elif (
+                    not unit
+                    and _COMBINED_CAPEX.match(tag)
+                    and not _NON_CAPEX.search(tag.lower())
+                ):
+                    name, rank, unit = "combined_capex", 0, "money"
+            elif (
+                not member
+                and not unit
+                and _BORROWING_TAG.search(tag)
+                and (loan := borrowing_field(self.caption(node), tag))
+            ):
+                name, rank, unit = loan, 0, "money"
+            if actual != unit or (not namespace and not node.nsmap.get(prefix)):
+                continue
+            if ctx.member:
+                if member in _SHARE_COLUMNS:
+                    if unit != "shares" or ctx.start or ctx.end != cover.end:
+                        continue
+                elif member.startswith(_DEBT_MEMBERS):
+                    if ctx.start:
+                        if name != "interest_expense" or not member.startswith(
+                            "excluding"
+                        ):
+                            continue
+                    elif name not in _SPLIT_DEBT:
+                        continue
+                elif name != _MEMBER_FIELD[member]:
+                    continue
+            if (value := _number(node)) is not None:
+                if rank == -1 or name in CAPEX_LABELS or member == "treasury_shares":
+                    value = abs(value)
+                yield ctx, node, tag, name, rank, value
+
+    def select(self, ctx, table, rows):
+        caption = self.caption
+        amounts = {tag: v for tag, _, _, _, v in rows} if table is not None else {}
+        tags = amounts.keys()
+        if ctx.start:
+            primary = bool(tags & _OPERATING_TOTALS and tags & _INVESTING_TOTALS)
+            earnings = bool(tags & _EARNINGS)
+            income = earnings and "IncomeTaxExpenseBenefit" in tags
+            main_income = income or _INCOME <= tags
+            balance = False
+            sales = (earnings or "OperatingIncomeLoss" in tags) and tags & _REVENUE_TAGS
+            if (income or sales) and not tags & _COST_TOTALS and not _in_note(table):
+                self.pending[table].add(ctx)
+        else:
+            primary = _BALANCE <= tags
+            balance = (
+                primary or _LIABILITIES <= tags or {"Assets", "Liabilities"} <= tags
+            )
+            main_income = income = earnings = False
+        statement_rows = _STATEMENT_ROWS if primary else _INCOME_ROWS if income else {}
+        if groups := self.components.get((ctx, table)):
+            yield from _components(ctx, groups, amounts)
+        classified = defaultdict(dict)
+        liabilities = "Assets" not in tags
+        current = None
+        if balance and "LiabilitiesCurrent" in tags:
+            current = (
+                next(t for t in tags if t in _LIABILITY_TOTALS) == "LiabilitiesCurrent"
+            )
+        split_debt = balance and (
+            current is not None
+            or "DebtCurrent" in tags
+            or any(t.startswith("ShortTerm") or t in _SHORT_LOANS for t in tags)
+        )
+        before_costs = (
+            not ctx.start
+            and not primary
+            and any(amounts.get(t) for t in _ISSUANCE_COSTS)
+        )
+        fair_value = (
+            not ctx.start
+            and not balance
+            and any("FairValueDisclosure" in t for t in tags)
+        )
+        for tag, node, name, rank, value in rows:
+            if tag == "Assets":
+                liabilities = True
+            if tag in _LIABILITY_TOTALS:
+                current = tag == "LiabilitiesNoncurrent"
+            if tag in _ISSUANCE_COSTS:
+                before_costs = False
+                continue
+            if rank == -1:
+                if primary or _CASH_SECTIONS <= tags or tag in _PURCHASES:
+                    yield ctx, name, (rank, value)
+                continue
+            row = statement_rows.get(tag)
+            if row and (not row[1] or re.fullmatch(row[1], caption(node))):
+                name, rank = row[0], 0
+                if tag == "InterestExpenseNet":
+                    value = -value
+                if (
+                    name == "da_excluding_intangible_amortization"
+                    and "AmortizationOfIntangibleAssets" not in tags
+                ):
+                    continue
+            elif name in _DEBT_FIELDS:
+                if (
+                    fair_value
+                    or before_costs
+                    and name in {"total_debt", "debt_and_leases"}
+                ):
+                    continue
+                name = _debt_field(
+                    name, caption(node) if amounts else "", value, amounts, balance
+                )
+            if primary and name in _DEBT_BALANCES:
+                rank = -1
+            if name is None or bool(ctx.start) != (name in FLOW_FIELDS):
+                continue
+            part = (
+                current is not None
+                and name in _BORROWING_PARTS
+                or name
+                in {
+                    "other_borrowings",
+                    "other_secured_financings",
+                    "classified_loan",
+                    "other_short_term_borrowings",
+                }
+                or (
+                    name == "debt_noncurrent"
+                    and "LongTermNotesPayable" in tags
+                    and caption(node).endswith("bank loans")
+                )
+            )
+            if part:
+                if not (balance and liabilities):
+                    continue
+                name = _loan_part(name, tag, tags, current)
+            if name == "other_cost_of_revenue" and (
+                not income or caption(node) == "other operating expenses"
+            ):
+                continue
+            if name in DA_LABELS:
+                label = caption(node)
+                if (
+                    name == "cash_flow_da"
+                    and table is not None
+                    and label in ("", "total", "consolidated")
+                ):
+                    if table not in self.texts:
+                        self.texts[table] = _da_heading(table)
+                    label = self.texts[table] or label
+                    if charge := _DA_ROW.fullmatch(label):
+                        name = charge.lastgroup
+                if re.search("impairment|exceptional", label):
+                    continue
+                if "accretion" not in label and not label.startswith("net "):
+                    value = abs(value)
+                adjusted = rank == _ADJUSTED
+                rank = 0 if primary else 1 if main_income else 2
+                if name == "cash_flow_da":
+                    conventional = (
+                        tag == "DepreciationAndAmortization"
+                        and "depletion" not in label
+                    )
+                    if "exclu" in label or not (
+                        conventional
+                        or "depreciation" in label
+                        and re.search("amorti[sz]ation", label)
+                        or primary
+                        and not label
+                        and tag == "DepreciationDepletionAndAmortization"
+                    ):
+                        continue
+                    if re.search("Excluding(?:AmortizationOf)?Intangible", tag) or (
+                        primary
+                        and tag == "OtherDepreciationAndAmortization"
+                        and any(r[2] == "intangible_amortization" for r in rows)
+                    ):
+                        name = "da_excluding_intangible_amortization"
+                    else:
+                        if (
+                            main_income
+                            and tag == "DepreciationAndAmortization"
+                            and _COST_DA in amounts
+                        ):
+                            value += abs(amounts[_COST_DA])
+                        rank = _da_quality(label), adjusted, rank, tag == _COST_DA
+            elif name in _RANKED:
+                if name == "cost_of_revenue" and table is None and _in_note(node):
+                    continue
+                rank = rank == _ADJUSTED, not (primary or main_income), rank
+            elif name == "revenue":
+                if tag == "Revenues" and _TAX_EQUIVALENT in tags:
+                    continue
+                note = _in_note(node)
+                if tag == "OperatingLeaseLeaseIncome" and (
+                    note
+                    or not {"CostsAndExpenses", "NetIncomeLoss"} <= tags
+                    or not _only_rent(node)
+                ):
+                    continue
+                rank = rank == _ADJUSTED, not main_income, note, rank
+            elif name in CAPEX_LABELS and name != "net_capex":
+                label = caption(node)
+                if re.search(
+                    "securities|business acquisition|acquisitions from|noncash|non cash",
+                    label,
+                ):
+                    continue
+                if "net of sales" in label or "net of proceeds" in label:
+                    name = "net_capex"
+            elif (
+                name == "continuing_operating_cash_flow"
+                and _CASH_SECTIONS <= tags
+                and re.fullmatch(
+                    r"net cash (?:provided by|used in) operating activities",
+                    caption(node),
+                )
+            ):
+                yield ctx, "captioned_operating_cash_flow", (rank, value)
+            elif name == "interest_income_expense_net":
+                label = caption(node)
+                if label == "interest income":
+                    name, rank = "interest_income", 3
+                elif "other" in label and "debt" not in label:
+                    continue
+            elif name == "interest_expense":
+                label = caption(node)
+                debt_expense = tag == "InterestAndDebtExpense" or (
+                    tag == "InterestExpenseDebt" and table is not None
+                )
+                if debt_expense and (
+                    primary or not earnings or label not in _INTEREST_LABELS
+                ):
+                    continue
+                if re.fullmatch(r"interest expense net(?: [a-z])?", label):
+                    name, rank, value = "interest_income_expense_net", -1, -value
+            elif (
                 tag == "InvestmentIncomeNonoperating"
                 and caption(node) != "interest income"
             ):
                 continue
-            if name == "equity_method_income" and not (
-                income
-                and FLOW_TAGS["pretax_before_affiliates"] in amounts
-                and "equity" in caption(node)
+            elif name == "equity_method_income":
+                if (
+                    not income
+                    or FLOW_TAGS["pretax_before_affiliates"] not in tags
+                    or "equity" not in caption(node)
+                ):
+                    continue
+            elif name in {
+                "unclassified_borrowings",
+                "combined_current",
+                "captioned_loan",
+            } or (not part and name in _BORROWING_PARTS):
+                label = caption(node)
+                if balance and _COMBINED.fullmatch(label):
+                    name, rank = "debt_current", -1
+                elif name not in {"unclassified_borrowings", "combined_current"}:
+                    field = _BORROWING_LABELS.get(label)
+                    if balance and field and (field != "debt_noncurrent" or split_debt):
+                        name, rank = field, -1
+                    elif name == "captioned_loan" or not primary:
+                        continue
+            elif name == "issued_shares":
+                if tag == "SharesIssued" and "treasury_shares" not in tags:
+                    continue
+                if balance and table in self.net_tables:
+                    name = "common_shares"
+            elif name == "common_stock_column" and ctx in self.net_periods:
+                name = "common_shares"
+            elif name in _LEASES and any(
+                _other_liabilities(text) for text in self.leases[ctx, name]
+            ):
+                name = _LEASES[name]
+            if balance and name in _IN_DEBT:
+                inclusive, lease = _IN_DEBT[name]
+                label = caption(node)
+                locations = self.leases.get((ctx, lease), {})
+                if re.search(r"(?:finance|capital) lease", label) or label in locations:
+                    name = inclusive
+                    if locations.get(label) and not _other_liabilities(label):
+                        self.lease_locations[ctx, lease].add("debt")
+            if name == "short_term_borrowings" and (
+                tags.isdisjoint(_DUE_TAGS) or "and current" in caption(node)
+            ):
+                name = "short_term_total"
+            if part:
+                classified[name][tag] = value
+            else:
+                yield ctx, name, (rank, value)
+
+        for field, components in classified.items():
+            if (
+                field == "current_maturities"
+                and len(components) > 1
+                and tags.isdisjoint(_SHORT_LOANS)
+            ):
+                field = "debt_current"
+            yield ctx, field, (1, sum(components.values()))
+
+    def amounts(self, doc, contexts, cover, units, period):
+        statements = defaultdict(list)
+        for ctx, node, tag, name, rank, value in self.facts(
+            doc, contexts, cover, units, period
+        ):
+            member = ctx.member
+            if member:
+                ctx = ctx._replace(member="")
+            if name == "stock_split_ratio":
+                if (
+                    member not in {"", "subsequent"}
+                    or ctx.end < cover.start
+                    or value <= 0
+                ):
+                    continue
+                if ctx.start and ctx.start.replace(day=1) != ctx.end.replace(day=1):
+                    continue
+                if (member or ctx.end > cover.end) and not re.search(
+                    r"retro(?:actively|spectively) adjusted",
+                    self.prose(node),
+                ):
+                    continue
+                yield ctx, name, (0, value)
+                continue
+            table = next(node.iterancestors("{*}table"), None)
+            if member in _SHARE_COLUMNS:
+                if table is None:
+                    continue
+                if member == "common_shares" and tag in _ISSUED:
+                    name = "issued_shares"
+                elif name != member and tag != "SharesOutstanding":
+                    continue
+                elif member == "treasury_shares":
+                    tag = name = member
+                else:
+                    name = "common_stock_column"
+                rank = 2
+            elif ctx.start and member.startswith("excluding"):
+                if not self.caption(node).replace(" ", "").endswith(member):
+                    continue
+                tag, name = "InterestExpenseOther", None
+            elif member:
+                if bool(ctx.start) != (name in FLOW_FIELDS):
+                    continue
+                if member == "noncontrolling_equity":
+                    yield ctx, member, (1, value)
+                elif member == "segment_assets":
+                    if self.caption(node) == "total assets":
+                        yield ctx, member, (0, value)
+                elif table is not None:
+                    self.components[ctx, table][name].append((member, value))
+                continue
+            if tag == "LiabilitiesAndStockholdersEquity" and not ctx.start:
+                yield ctx, "liabilities_and_equity", (0, value)
+            if (
+                table is None
+                and tag in _NARRATIVE
+                and not _narrative_debt(node, name, self.prose(node))
             ):
                 continue
-            if name == "interest_income_expense_net":
-                interest = caption(node)
-                if interest == "interest income":
-                    name, rank = "interest_income", 3
-                elif "other" in interest and "debt" not in interest:
-                    continue
-            elif name == "interest_expense":
-                interest = caption(node)
-                if tag == "InterestExpenseDebt" and table is None:
-                    text = prose(node, "{*}p", "{*}div")
-                    if not re.match(
-                        r"interest expense(?:,? primarily | was | totaled ).+ (?:is|was) included in other income\b",
-                        text,
-                    ):
+            if (
+                name == "issued_shares"
+                and not ctx.start
+                and table is not None
+                and re.search(
+                    r"\bissued,? net of (?:repurchased|treasury) (?:common )?(?:stock|shares)\b",
+                    self.prose(node, "{*}td"),
+                )
+            ):
+                self.net_tables.add(table)
+            if name in _LEASES:
+                labels = self.leases[ctx, name]
+                for label in _labels(next(node.iterancestors("{*}tr"), ())):
+                    if not re.search("debt|borrowings|liabilities", label):
                         continue
-                elif tag in {"InterestAndDebtExpense", "InterestExpenseDebt"} and (
-                    primary
-                    or amounts.keys().isdisjoint({"NetIncomeLoss", "ProfitLoss"})
-                    or interest
-                    not in {
-                        "interest expense",
-                        "interest and debt expense",
-                        "interest expense net of amounts capitalized",
-                    }
-                ):
-                    continue
-                if re.fullmatch(r"interest expense net(?: [a-z])?", interest):
-                    name, rank, value = "interest_income_expense_net", -1, -value
-            if tag == "Revenues" and _TAX_EQUIVALENT in amounts:
-                continue
-            if tag in _CREDIT_LINES:
-                if not primary or not _CREDIT_LINES <= amounts.keys():
-                    continue
-                if tag == "UnsecuredDebt" and "notes" not in caption(node):
-                    continue
-            row = statement_rows.get(tag)
-            label = caption(node) if amounts and (row or name in debt_labels) else ""
-            if row and re.fullmatch(row[1], label):
-                name, rank = row[0], 0
-                if tag == "InterestExpenseNet":
-                    value = -value
-                if name == "da_excluding_intangible_amortization":
-                    if ctx.start and "AmortizationOfIntangibleAssets" in amounts:
-                        yield ctx, name, (0, 0, value)
-                    continue
-            else:
-                if name in _DEBT_FIELDS:
-                    name = _debt_field(name, label, value, amounts)
-                if primary and name in _DEBT_BALANCES:
-                    rank = -1
-            if name is None or bool(ctx.start) != (name in FLOW_TAGS):
-                continue
-            if tag in _OPERATING_PARTS:
-                if FLOW_TAGS["operating_cash_flow"] in amounts:
-                    continue
-                if not _OPERATING_PARTS <= amounts.keys():
-                    if (
-                        table is None
-                        or name != "continuing_operating_cash_flow"
-                        or not _operating_total(caption(node), value, rows)
-                    ):
+                    label = re.sub(r" (?:non )?current$", "", label)
+                    labels[label] = value or labels.get(label)
+                    if not value:
                         continue
-                    name, rank = "operating_cash_flow", 1
-            elif name == "revenue":
-                notes = node.iterancestors(_IX + "nonNumeric", _IX + "continuation")
-                in_note = next(notes, None) is not None
-                if tag == "OperatingLeaseLeaseIncome" and (
-                    in_note
-                    or not {"CostsAndExpenses", "NetIncomeLoss"} <= amounts.keys()
-                    or not _only_rent(node)
-                ):
-                    continue
-                rank = (not _INCOME <= amounts.keys(), in_note, rank)
-            elif name == "cash_flow_da":
-                label = caption(node)
-                if re.search(r"depletion|accretion|impairment|exclu|other", label):
-                    continue
-                if tag != "DepreciationAndAmortization" and not (
-                    "depreciation" in label and "amortization" in label
-                ):
-                    continue
-                if primary:
-                    rank = -1
-            elif name in _LEASES:
-                if any(
-                    "other" in label and "liabilities" in label
-                    for label in lease_rows[ctx, name]
-                ):
-                    name = _LEASES[name]
-            elif balance and name in _IN_DEBT:
-                inclusive, lease = _IN_DEBT[name]
-                if label in lease_rows.get((ctx, lease), ()):
-                    name = inclusive
-                    if label in lease_locations.get((ctx, lease), ()) and not (
-                        "other" in label and "liabilities" in label
+                    if _other_liabilities(label):
+                        self.lease_locations[ctx, name].add("other")
+                    elif (
+                        re.sub(r"^finance leases? | note$", "", label)
+                        in _LEASE_DEBT_LABELS[name]
                     ):
-                        included_leases.add((ctx, lease))
-            decimals = node.get("decimals", "INF")
-            precision = -int(decimals) if re.fullmatch(r"-?\d{1,2}", decimals) else -100
-            yield ctx, name, (rank, precision, value)
+                        self.lease_locations[ctx, name].add("debt")
+            statements[ctx, table].append((tag, node, name, rank, value))
+
+        self.net_periods = {
+            ctx
+            for (ctx, table), rows in statements.items()
+            if table in self.net_tables and _BALANCE <= {row[0] for row in rows}
+        }
+        for (ctx, table), rows in statements.items():
+            yield from self.select(ctx, table, rows)
+
+        for table, periods in self.pending.items():
+            yield from _activity_costs(table, contexts, units, self.caption, periods)
 
 
 _QUARTER_FIELDS = {
@@ -1110,112 +1834,70 @@ _HIDDEN = re.compile(
 )
 
 
-def _quarter_rows(table):
-    rows = []
+def _quarter_table(table, cover):
     for node in chain(table.iterancestors(), table.iter()):
-        style = "".join(node.get("style", "").lower().split())
-        if node.tag == _IX + "nonFraction" or (
-            (node.get("hidden") is not None or _HIDDEN.search(style))
+        if node.tag == _IX + "nonFraction" or node.get("hidden") is not None:
+            return {}
+        if (
+            _HIDDEN.search("".join(node.get("style", "").lower().split()))
             and "".join(node.itertext()).strip()
         ):
-            return []
+            return {}
+    rows = []
     for tr in table.iter("{*}tr"):
-        cells, start = [], 0
-        for cell in tr:
-            if "display:none" in "".join(cell.get("style", "").lower().split()):
-                continue
-            span = cell.get("colspan", "1")
-            if not re.fullmatch("[1-9][0-9]?", span) or cell.get("rowspan", "1") != "1":
-                return []
-            end = start + int(span)
-            text = " ".join("".join(cell.itertext()).lower().split())
-            if text and text != "$":
-                cells.append((text, range(start, end)))
-            start = end
-        if cells:
-            rows.append(cells)
-    return rows
-
-
-def _quarter_table(table, cover, periods):
-    rows = _quarter_rows(table)
+        if any(c.get("rowspan", "1") != "1" for c in tr):
+            return {}
+        cells = [" ".join("".join(c.itertext()).lower().split()) for c in tr]
+        if row := [c for c in cells if c and c != "$"]:
+            rows.append(row)
+    if rows and rows[0][-1].endswith("quarterly financial data"):
+        rows.pop(0)
     if len(rows) < 4:
         return {}
-    if rows[0][-1][0].endswith("quarterly financial data"):
-        rows.pop(0)
-    years, (units, *cols) = rows[:2]
-    order = [k for k, _ in cols]
+    years, (unit, *order) = rows[:2]
     if not re.fullmatch(
         r"\(?(?:in )?millions(?: of dollars)?, except per[ -](?:common )?share (?:information|amounts|data)\)?",
-        units[0],
+        unit,
     ):
         return {}
+    year = cover.end.year
     forward = order == ["first", "second", "third", "fourth"]
     if forward:
-        if (
-            len(years) != 1
-            or years[0][0] != "quarter"
-            or rows[2][0][0].split("(")[0] != str(cover.end.year)
-        ):
+        if years != ["quarter"] or rows[2][0].split("(")[0] != str(year):
             return {}
     else:
-        if len(years) > 2 or order not in (
-            ["fourth", "third", "second", "first"] * len(years),
-            ["4th q", "3rd q", "2nd q", "1st q"] * len(years),
-        ):
+        headers = [y.removesuffix(" quarters") for y in years]
+        if headers not in ([str(year)], [str(year), str(year - 1)]):
             return {}
-        for j, (title, span) in enumerate(years):
-            if (
-                title.removesuffix(" quarters") != str(cover.end.year - j)
-                or cols[4 * j][1].start not in span
-                or cols[4 * j + 3][1][-1] not in span
-            ):
-                return {}
-    annuals = [periods.get(cover, {})]
-    if len(years) == 2:
-        year = cover.end.year - 1
-        prior = _Context(cover.cik, date(year, 1, 1), date(year, 12, 31))
-        annuals.append(periods.get(prior, {}))
+        reverse = (
+            ["fourth", "third", "second", "first"],
+            ["4th q", "3rd q", "2nd q", "1st q"],
+        )
+        if not any(order == labels * len(years) for labels in reverse):
+            return {}
     data = {}
-    for i, ((label, _), *cells) in enumerate(rows):
+    for i, (label, *cells) in enumerate(rows):
         if not (key := _QUARTER_FIELDS.get(label)):
             continue
-        if key in data or len(cells) != len(cols):
+        if key in data or len(cells) != len(order):
             return {}
         eps = key.endswith("_eps")
-        if eps and rows[i - 1][0][0] != (
+        if eps and rows[i - 1][0] != (
             "earnings" if key == "diluted_eps" else "per common share data"
         ):
             return {}
         pattern = r"-?\d+\.\d{2}" if eps else r"-?(?:\d+|\d{1,3}(?:,\d{3})+)"
-        values = data[key] = []
-        for (text, pos), (_, col) in zip(cells, cols):
-            if pos.start not in col or pos[-1] not in col:
-                return {}
-            text = re.sub(r"^\(([^()]+)\)$", r"-\1", text)
+        values = []
+        for cell in reversed(cells) if forward else cells:
+            text = re.sub(r"^\(([^()]+)\)$", r"-\1", cell)
             if not re.fullmatch(pattern, text):
                 return {}
             values.append(Decimal(text.replace(",", "")).scaleb(0 if eps else 6))
-        if forward:
-            values.reverse()
-        if not eps and any(
-            sum(values[j * 4 : j * 4 + 4]) != annual.get(key)
-            for j, annual in enumerate(annuals)
-        ):
-            return {}
-    if "net_interest_income" in annuals[0]:
-        for a, b, k in (
-            ("net_interest_income", "noninterest_income", "revenue"),
-            ("income_tax", "parent_net_income", "pretax_income"),
-        ):
-            if not {a, b, k} <= data.keys() or any(
-                x + y != total for x, y, total in zip(data[a], data[b], data[k])
-            ):
-                return {}
+        data[key] = values
     return data if "revenue" in data else {}
 
 
-def _quarter_summary(doc, cover, contexts, periods, candidates):
+def _quarter_summary(doc, cover, contexts):
     headings = doc.xpath(
         "//text()[contains(., 'Quarterly')]/parent::*"
         "[normalize-space(text())='Quarterly Results' or normalize-space(text())='Quarterly Financial Data'"
@@ -1225,15 +1907,13 @@ def _quarter_summary(doc, cover, contexts, periods, candidates):
     )
     result = {}
     for heading in headings:
-        table = next(heading.iterancestors("{*}table"), None)
-        if table is None:
-            matches = heading.xpath(
-                "following::*[local-name()='table' and normalize-space()][1]"
-            )
-            if not matches:
-                continue
-            table = matches[0]
-        data = _quarter_table(table, cover, periods)
+        tables = heading.xpath(
+            "ancestor::*[local-name()='table'][1] | following::*[local-name()='table' and normalize-space()][1]"
+        )
+        if not tables:
+            continue
+        table = tables[0]
+        data = _quarter_table(table, cover)
         if not data:
             continue
         periods_in_year = {
@@ -1254,95 +1934,101 @@ def _quarter_summary(doc, cover, contexts, periods, candidates):
                         q.cik, q.start.replace(year=year), q.end.replace(year=year)
                     )
                 values = {k: v[j] for k, v in data.items()}
-                if q in result or any(
-                    periods[q].get(k) != values[k]
-                    for k in candidates.get(q, {}).keys() & values.keys()
-                ):
+                if q in result:
                     return {}
                 result[q] = values
     return result
 
 
-def _read(document, annual_report, view="all"):
+def _read(document, annual_report, currency, view="report", *, period=None):
+    currency = currency_code(currency)
     parser = etree.XMLParser(resolve_entities=False, collect_ids=False)
-    root = etree.fromstring(document, parser)
-    contexts, units = _resources(root)
-    documents = [root]
+    documents = [etree.fromstring(document, parser)]
     if annual_report is not None:
-        attachment = etree.fromstring(annual_report, parser)
+        documents.append(etree.fromstring(annual_report, parser))
+    contexts, units = {}, {}
+    headers, issuers = zip(*(_resources(doc, contexts, units) for doc in documents))
+    cover, interim_cover = _cover(headers, contexts)
+    if annual_report is not None:
+        root, attachment = documents
+        interim = (cover.end - cover.start).days < 350
+        if interim and not interim_cover:
+            raise ValueError("Unexpected linked interim report")
         title = root.findtext(".//{*}title", "").strip()
-        attached_title = attachment.findtext(".//{*}title", "").strip()
-        if (
-            not title
-            or not attached_title
-            or not (
-                re.fullmatch(re.escape(title) + r"_d\d+", attached_title)
-                or title == attached_title + "_d2"
+        linked = attachment.findtext(".//{*}title", "").strip()
+        paired = (
+            title
+            and linked
+            and (
+                re.fullmatch(re.escape(title) + r"_d\d+", linked)
+                or title == linked + "_d2"
             )
-        ):
-            raise ValueError("Unmatched annual report")
-        attached_contexts, attached_units = _resources(attachment)
-        for key, ctx in attached_contexts.items():
-            if contexts.setdefault(key, ctx) != ctx:
-                raise ValueError("Conflicting annual report context")
-        for key, unit in attached_units.items():
-            if units.setdefault(key, unit) != unit:
-                raise ValueError("Conflicting annual report unit")
-        documents.append(attachment)
+        )
+        if not paired:
+            suffix = r"[0-9]{8}" if interim else cover.end.strftime("%Y%m%d")
+            shared = set(root.nsmap.values()).intersection(attachment.nsmap.values())
+            if not any(re.search(f"/{suffix}$", uri) for uri in shared):
+                raise ValueError("Unmatched financial report")
+        if issuers[1] - {cover.cik}:
+            raise ValueError("Conflicting financial report context")
 
-    cover, schedules = _cover(documents, contexts)
-    if annual_report is not None:
-        if (cover.end - cover.start).days < 350:
-            raise ValueError("Unmatched annual report")
-        if any(ctx.cik != cover.cik for ctx in attached_contexts.values()):
-            raise ValueError("Conflicting annual report context")
-
-    periods = defaultdict(lambda: defaultdict(list))
+    if period and (period.cik != cover.cik or period.start > period.end):
+        raise ValueError("Invalid issuer or reporting period")
+    if view == "current":
+        period = cover
+    summaries = []
+    year = cover.end.year
+    if (
+        view in {"report", "quarter"}
+        and cover.start == date(year, 1, 1)
+        and cover.end == date(year, 12, 31)
+        and currency in units.values()
+    ):
+        summaries = [
+            doc
+            for doc, raw in zip(documents, (document, annual_report))
+            if b"Quarterly Financial Data" in raw or b"Quarterly Results" in raw
+        ]
+    multiple_currencies = summaries and any(
+        unit[:1].isupper() and unit.partition("/")[0] != currency
+        for unit in units.values()
+    )
+    kinds = {
+        currency: "money",
+        f"{currency}/shares": "money/shares",
+        "shares": "shares",
+        "pure": "pure",
+    }
+    units = {key: kinds.get(unit) for key, unit in units.items()}
+    periods = defaultdict(dict)
     splits = {}
     lease_locations = defaultdict(set)
-    included_leases = set()
     for doc in documents:
-        notes = schedules.get((doc, cover)) if view != "filed" else None
-        dates = _quarter_dates(notes, contexts, cover) if notes else {}
-        for ctx, name, candidate in _amounts(
-            doc, contexts, cover, units, dates, lease_locations, included_leases
+        reader = _Reader(lease_locations)
+        for ctx, name, candidate in reader.amounts(
+            doc, contexts, cover, units, None if summaries else period
         ):
             if name == "stock_split_ratio":
-                ratio = candidate[2]
+                ratio = candidate[1]
                 if splits.setdefault(ctx.end, ratio) != ratio:
                     raise ValueError("Conflicting stock split ratios")
             else:
-                periods[ctx][name].append(candidate)
-    for (ctx, name), labels in lease_locations.items():
-        if (
-            not ctx.start
-            and any("other" in label and "liabilities" in label for label in labels)
-            and (
-                (ctx, name) in included_leases
-                or any(
-                    label.removeprefix("finance leases ")
-                    .removeprefix("finance lease ")
-                    .removesuffix(" note")
-                    in _LEASE_DEBT_LABELS[name]
-                    for label in labels
-                )
-            )
-        ):
-            periods[ctx]["conflicting_lease_locations"].append((0, 0, Decimal(1)))
+                fields = periods[ctx]
+                if name not in fields or candidate[0] < fields[name][0]:
+                    fields[name] = candidate
+        if reader.foreign_revenue:
+            summaries.clear()
+    for (ctx, _), locations in lease_locations.items():
+        if locations == {"other", "debt"}:
+            periods[ctx]["conflicting_lease_locations"] = (0, Decimal(1))
     if splits:
-        periods[cover]["stock_split_ratio"].append((0, 0, prod(splits.values())))
+        periods[cover]["stock_split_ratio"] = (0, prod(splits.values()))
     resolved = {ctx: _resolve(fields) for ctx, fields in periods.items()}
-    if (
-        view != "filed"
-        and cover.start == date(cover.end.year, 1, 1)
-        and cover.end == date(cover.end.year, 12, 31)
-    ):
-        for doc, raw in zip(documents, (document, annual_report)):
-            if b"Quarterly Financial Data" in raw or b"Quarterly Results" in raw:
-                for ctx, facts in _quarter_summary(
-                    doc, cover, contexts, resolved, periods
-                ).items():
-                    resolved[ctx] = facts | resolved.get(ctx, {})
+    if multiple_currencies and "revenue" not in resolved.get(cover, {}):
+        summaries.clear()
+    for doc in summaries:
+        for ctx, facts in _quarter_summary(doc, cover, contexts).items():
+            resolved[ctx] = facts | resolved.get(ctx, {})
     if view == "quarter":
         cover = _quarter(cover, resolved)
         if cover is None:
@@ -1350,14 +2036,12 @@ def _read(document, annual_report, view="all"):
     return cover, resolved, tuple(splits.items())
 
 
-def _filing(ctx, periods):
-    balance = periods.get(_Context(ctx.cik, None, ctx.end), {})
-    return Filing(
-        ctx.cik,
-        (ctx.start or ctx.end).isoformat(),
-        ctx.end.isoformat(),
-        periods.get(ctx, {}) | balance,
-    )
+def _filing(ctx, periods, currency):
+    facts = Metrics(periods.get(ctx, {}), currency=currency)
+    if ctx.start:
+        facts.update(periods.get(_Context(ctx.cik, None, ctx.end), {}))
+    start = ctx.start or ctx.end
+    return Filing(ctx.cik, start.isoformat(), ctx.end.isoformat(), facts)
 
 
 def _quarter(cover, periods):
@@ -1386,8 +2070,14 @@ def _prior(cover, periods):
             yield ctx
 
 
-def read_report(document: bytes, annual_report: bytes | None = None) -> Report:
-    cover, periods, splits = _read(document, annual_report)
+def read_report(
+    document: bytes, annual_report: bytes | None = None, *, currency: str = "USD"
+) -> Report:
+    cover, periods, splits = _read(document, annual_report, currency)
+    return _report(cover, periods, currency, splits)
+
+
+def _report(cover, periods, currency, splits=()):
     opening = _Context(cover.cik, None, cover.start - timedelta(days=1))
     quarter = _quarter(cover, periods)
     prior = sorted(_prior(cover, periods), reverse=True)
@@ -1398,33 +2088,43 @@ def read_report(document: bytes, annual_report: bytes | None = None) -> Report:
             if ctx.start and ctx.end < cover.end and quarter_span(ctx.start, ctx.end)
         )
     return Report(
-        _filing(cover, periods),
-        _filing(quarter, periods) if quarter and quarter != cover else None,
-        _filing(opening, periods) if periods.get(opening) else None,
-        tuple(_filing(ctx, periods) for ctx in prior),
+        _filing(cover, periods, currency),
+        _filing(quarter, periods, currency) if quarter and quarter != cover else None,
+        _filing(opening, periods, currency) if periods.get(opening) else None,
+        tuple(_filing(ctx, periods, currency) for ctx in prior),
         splits,
     )
 
 
 def read_comparatives(
-    document: bytes, *, quarter: bool = False, annual_report: bytes | None = None
+    document: bytes,
+    *,
+    quarter: bool = False,
+    annual_report: bytes | None = None,
+    currency: str = "USD",
 ) -> tuple[Filing, Filing | None]:
     cover, periods, _ = _read(
-        document, annual_report, "quarter" if quarter else "filed"
+        document, annual_report, currency, "quarter" if quarter else "filed"
     )
     prior = max(_prior(cover, periods), default=None)
     if prior and (cover.end - prior.end).days > 373:
         prior = None
-    return _filing(cover, periods), _filing(prior, periods) if prior else None
+    return _filing(cover, periods, currency), _filing(
+        prior, periods, currency
+    ) if prior else None
 
 
 def read_filing(
-    document: bytes, *, quarter: bool = False, annual_report: bytes | None = None
+    document: bytes,
+    *,
+    quarter: bool = False,
+    annual_report: bytes | None = None,
+    currency: str = "USD",
 ) -> Filing:
     cover, periods, _ = _read(
-        document, annual_report, "quarter" if quarter else "filed"
+        document, annual_report, currency, "quarter" if quarter else "current"
     )
-    return _filing(cover, periods)
+    return _filing(cover, periods, currency)
 
 
 def read_facts(
@@ -1434,18 +2134,16 @@ def read_facts(
     start: str,
     end: str,
     annual_report: bytes | None = None,
-) -> dict[str, Decimal]:
+    currency: str = "USD",
+) -> Metrics:
     ctx = _Context(cik.zfill(10), date.fromisoformat(start), date.fromisoformat(end))
-    view = "all" if quarter_span(ctx.start, ctx.end) else "filed"
-    cover, periods, _ = _read(document, annual_report, view)
-    if ctx.cik != cover.cik or ctx.start > ctx.end:
-        raise ValueError("Invalid issuer or reporting period")
-    return _filing(ctx, periods).facts
+    view = "report" if quarter_span(ctx.start, ctx.end) else "filed"
+    _, periods, _ = _read(document, annual_report, currency, view, period=ctx)
+    return _filing(ctx, periods, currency).facts
 
 
-class Sales(NamedTuple):
-    revenue: Decimal | None
-    cost_of_revenue: Decimal | None
+class Sales(namedtuple("Sales", "revenue cost_of_revenue")):
+    currency: str
 
 
 def read_sales(
@@ -1455,13 +2153,23 @@ def read_sales(
     start: str | None = None,
     end: str | None = None,
     annual_report: bytes | None = None,
+    currency: str = "USD",
 ) -> Sales:
     if cik is None and start is None and end is None:
-        facts = read_filing(document, annual_report=annual_report).facts
+        facts = read_filing(
+            document, annual_report=annual_report, currency=currency
+        ).facts
     elif cik and start and end:
         facts = read_facts(
-            document, cik=cik, start=start, end=end, annual_report=annual_report
+            document,
+            cik=cik,
+            start=start,
+            end=end,
+            annual_report=annual_report,
+            currency=currency,
         )
     else:
         raise ValueError("Supply cik, start and end together")
-    return Sales(facts.get("revenue"), facts.get("cost_of_revenue"))
+    sales = Sales(facts.get("revenue"), facts.get("cost_of_revenue"))
+    sales.currency = facts.currency
+    return sales

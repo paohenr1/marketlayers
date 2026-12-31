@@ -1,9 +1,9 @@
 from datetime import date
 from functools import cached_property
 
-from .history import History, _calculate_returns, compound_growth, returns
-from .metrics import free_cash_flow, margin, revenue
-from .models import is_annual
+from .history import History, compound_growth, returns
+from .metrics import cash_flows, margin, revenue
+from .models import currency_code, is_annual
 from .reader import read_report
 from .sec import Filings
 
@@ -22,23 +22,33 @@ def _snapshot(periods):
 
 
 class Company:
-    def __init__(self, source, *, years=1, cache_dir=None):
+    def __init__(self, source, *, years=1, cache_dir=None, currency="USD"):
         if type(years) is not int or years < 1:
             raise ValueError("years must be a positive integer")
+        self._currency = currency_code(currency)
         self._years = years
         self._merged = None
+        self._return_values = {}
+        self._return_inputs = -1
         self._sec = None
         if isinstance(source, str):
-            self._sec = Filings(source, cache_dir)
+            self._sec = Filings(source, cache_dir, self.currency)
         else:
             if isinstance(source, bytes):
                 source = [source]
             self._local = _ordered(
-                read_report(*item) if isinstance(item, tuple) else read_report(item)
+                read_report(
+                    *(item if isinstance(item, tuple) else (item,)),
+                    currency=self.currency,
+                )
                 for item in source
             )
             if len({r.filing.cik for r in self._local}) != 1:
                 raise ValueError("Supply filings for one issuer")
+
+    @property
+    def currency(self):
+        return self._currency
 
     @property
     def cik(self):
@@ -91,7 +101,7 @@ class Company:
 
     def free_cash_flow(self):
         if self._latest:
-            return free_cash_flow(self._latest.filing.facts)
+            return cash_flows(self._latest.filing.facts)[1]
 
     def revenue_cagr(self, years):
         if type(years) is not int or years < 1:
@@ -121,37 +131,24 @@ class Company:
         if start is not None:
             return compound_growth(amount, start, years)
 
-    @cached_property
-    def _returns(self):
-        report = self._latest
-        prior = (
-            report.comparatives
-            if self._sec or len(self._local) == 1
-            else self._history.periods.values()
-        )
-        return _calculate_returns(
-            report.filing, report.opening, filter(is_annual, prior)
-        )
-
-    @cached_property
-    def _prior_returns(self):
-        report = self._latest
-        history = (
-            self._annual_history if self._years == 2 else History(self._annuals(2))
-        )
-        return returns(
-            report.filing,
-            report.opening,
-            history=filter(is_annual, history.periods.values()),
-        )
-
     def _return(self, metric):
-        if not self._latest:
+        report = self._latest
+        if not report:
             return None
-        values, missing = self._returns
-        if self._sec and metric in missing:
-            values = self._prior_returns
-        return values.get(metric)
+        inputs = len(self._sec.loaded) if self._sec else len(self._local)
+        if self._return_inputs == inputs:
+            return self._return_values.get(metric)
+        if self._sec:
+            prior = (r.filing for r in self._sec.loaded.values())
+        else:
+            prior = self._history.periods.values()
+        years = {p.end: p for p in prior if is_annual(p)}
+        years.update((p.end, p) for p in report.comparatives if is_annual(p))
+        self._return_values = returns(
+            report.filing, report.opening, history=years.values()
+        )
+        self._return_inputs = inputs
+        return self._return_values.get(metric)
 
     def roa(self):
         return self._return("return_on_assets")
