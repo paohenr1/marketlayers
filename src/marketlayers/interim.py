@@ -9,6 +9,7 @@ from lxml import etree
 
 from .models import quarter_span
 from .reader import (
+    ACTIVITY_RESULT,
     ASSET_PURCHASE,
     BEFORE_CREDIT_LOSSES,
     BORROWING_TOTAL,
@@ -551,6 +552,19 @@ def _statement(table, title, start, end, year):
             label = section + " " + label
         if kind == "income" and "cost" in label:
             label = cost_label(label)
+        if (
+            sales
+            and not bank
+            and priority < 2
+            and (
+                label == "gross margin"
+                and "%" not in section
+                and all("%" not in v for _, _, v in cells)
+                or "gross_profit" in year.facts
+                and ACTIVITY_RESULT.fullmatch(label)
+            )
+        ):
+            label = "gross profit"
         if bank:
             if label.startswith(
                 ("interest earned", "interest income", "total interest income")
@@ -584,6 +598,17 @@ def _statement(table, title, start, end, year):
                 )
             elif name == "cost_of_revenue":
                 rank = priority, not label.startswith("total ")
+            elif (
+                name
+                in {
+                    "gross_profit",
+                    "operating_income",
+                    "pretax_income",
+                    "consolidated_net_income",
+                }
+                and not bank
+            ):
+                sales = False
             elif name == "productive_asset_purchases":
                 rank = priority, "cash capital expenditure" not in label
             elif name == "asset_purchase":

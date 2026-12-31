@@ -1266,6 +1266,10 @@ SALES_LINE = re.compile(
 )
 EXPENSE_LINE = re.compile(r"\b(?:costs?|expenses?|depreciation|depletion)\b")
 NET_SALES = r"(?:total )?(?:net )?(?:sales|revenues?)(?: from continuing operations| to third parties)?"
+ACTIVITY_RESULT = re.compile(
+    r"(?!(?:other|non|net|adjusted|total) )\w+ operating (?:earnings|income|profit|loss)"
+    r"|(?:earnings|income|profit|loss) from (?!continuing |discontinued |unconsolidated )\w+ operations?"
+)
 
 
 def _only_sales(node, label):
@@ -1445,6 +1449,13 @@ class _Reader:
                     name, rank, unit = alias
                 elif not unit and tag.startswith("RevenueFrom"):
                     name, rank, unit = "revenue", _SALES_COMPONENT, "money"
+                elif (
+                    not unit
+                    and "Operat" in tag
+                    and ACTIVITY_RESULT.fullmatch(self.caption(node))
+                    and not _in_note(node)
+                ):
+                    name, rank, unit = "activity_result", _ADJUSTED, "money"
                 if tag == "CashFlowFromUsedInOperatingActivities" and self.caption(
                     node
                 ).endswith("operating activities"):
@@ -1458,6 +1469,14 @@ class _Reader:
                     spending := _capital_spending(tag, self.caption(node), name)
                 ):
                     name, rank, unit = spending, -1, "money"
+                elif (
+                    not unit
+                    and "CashCapitalExpenditure" in tag
+                    and re.fullmatch(
+                        r"(?:total )?cash capital expenditures?", self.caption(node)
+                    )
+                ):
+                    name, rank, unit = "productive_asset_purchases", -2, "money"
                 elif (
                     name in DA_LABELS or not name and _DA_TAG.search(tag)
                 ) and "Impair" not in tag:
@@ -1606,6 +1625,10 @@ class _Reader:
                 )
             if primary and name in _DEBT_BALANCES:
                 rank = -1
+            if name == "activity_result":
+                if "OperatingIncomeLoss" not in tags or not sales:
+                    continue
+                name = "gross_profit"
             if name is None or bool(ctx.start) != (name in FLOW_FIELDS):
                 continue
             part = (
@@ -1634,6 +1657,15 @@ class _Reader:
                 continue
             if name in DA_LABELS:
                 label = caption(node)
+                if (
+                    not primary
+                    and "GrossProfit" in tags
+                    and any(
+                        t == "GrossProfit" and "segment" in caption(cell)
+                        for t, cell, *_ in rows
+                    )
+                ):
+                    continue
                 if (
                     name == "cash_flow_da"
                     and table is not None
@@ -1693,6 +1725,8 @@ class _Reader:
                     label = caption(node)
                     if not (re.fullmatch(NET_SALES, label) or _only_sales(node, label)):
                         continue
+                    if "Revenues" not in tags:
+                        rank = _TAGS["Revenues"][1]
                 rank = rank == _ADJUSTED, not main_income, note, rank
             elif name in CAPEX_LABELS and name != "net_capex":
                 label = caption(node)
