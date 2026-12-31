@@ -257,6 +257,16 @@ income statement, then the notes. Stop at the first qualifying amount.
    that does not overlap. Never add two pairs that both include depletion.
    Use a note to separate a mixed charge when the breakdown reconciles.
 6. Use depreciation or amortization alone if only one is available.
+   When neither broad component is reported, a separate technology or
+   software amortization charge or finance lease depreciation on the
+   primary cash flow statement can supply a partial amount.
+
+Read the scope in the heading as well as the row. Depreciation explicitly
+including amortization is a combined amount. When a statement separates
+intangible amortization from depreciation and other amortization, include
+both rows once. Prefer clearly identified statement amounts to an
+unlabeled figure in a note. When deriving a quarter or trailing year, use
+comparable reported totals before partial components.
 
 Exclude mixed totals that explicitly include impairment or other exceptional
 charges. Mixed charges can overstate D&A and EBITDA. A single component can

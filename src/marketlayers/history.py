@@ -440,7 +440,9 @@ _GROSS_CAPEX = {"productive_asset_purchases", "ppe_purchases", "combined_capex"}
 
 def _reclassify(periods, p, old, merged):
     facts = p.facts
-    if "da_excluding_intangible_amortization" in facts and "cash_flow_da" not in facts:
+    if "cash_flow_da" not in facts and (
+        "da_excluding_intangible_amortization" in facts or "income_da" in facts
+    ):
         merged.pop("cash_flow_da", None)
     pairs = _RECLASSIFICATIONS
     if inputs := cost_fields(facts):
@@ -735,7 +737,7 @@ class History:
         missing = {}
         if "parent_net_income" not in facts and "consolidated_net_income" not in facts:
             missing["parent_net_income"] = _OWNERSHIP
-        if _DA_TOTALS.isdisjoint(facts) and _da(facts) is None:
+        if _DA_TOTALS.isdisjoint(facts):
             missing["depreciation_and_amortization"] = _DA_TOTALS
         if not missing:
             return period

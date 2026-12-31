@@ -246,6 +246,7 @@ def _number(node, scale=None):
 _SRT = ("http://fasb.org/srt/", "https://fasb.org/srt/")
 _AXIS_NS = {
     "ClassesOfShareCapitalAxis": _IFRS,
+    "ClassesOfIntangibleAssetsAndGoodwillAxis": _IFRS,
     "ComponentsOfEquityAxis": _IFRS,
     "ContinuingAndDiscontinuedOperationsAxis": _IFRS,
     "ConsolidationItemsAxis": _SRT,
@@ -258,6 +259,9 @@ _PARTS = {
     "LimitedPartnersCapitalAccountByClassAxis": {},
     "PartnerTypeOfPartnersCapitalAccountAxis": {},
     "ClassesOfShareCapitalAxis": {"OrdinarySharesMember": "common_shares"},
+    "ClassesOfIntangibleAssetsAndGoodwillAxis": {
+        "IntangibleAssetsOtherThanGoodwillMember": "intangible_amortization",
+    },
     "ComponentsOfEquityAxis": {
         "IssuedCapitalMember": "common_shares",
         "SharePremiumMember": "common_shares",
@@ -327,7 +331,7 @@ def _member(part):
         "PartnerTypeOfPartnersCapitalAccountAxis",
     }:
         if tag == "CommonUnitsMember":
-            return "common_units"
+            return "pooled_common_shares"
         if tag.endswith("PreferredUnitsMember"):
             return "preferred:" + tag
         return
@@ -476,6 +480,14 @@ def select_operating_cash_flow(facts):
 
 def _resolve(candidates):
     result = {name: value for name, (_, value) in candidates.items()}
+    if (
+        "note_da" in result
+        and "intangible_amortization" in result
+        and (
+            "depreciation" in result or "da_excluding_intangible_amortization" in result
+        )
+    ):
+        del result["note_da"]
     partners = result.pop("partners_capital", None)
     if partners is not None and "parent_equity" not in result:
         result["parent_equity"] = partners
@@ -645,13 +657,22 @@ _INCOME_ROWS = {
     ),
     "InvestmentIncomeInterest": ("interest_income_expense_net", "interest income net"),
 }
+_PPE = r"(?:(?:property (?:plant |furniture )?|plant |premises )(?:and |& )?(?:other )?equipment|pp[ &]e)"
+_INTANGIBLES = (
+    r"(?:(?:acquired|purchased|acquisition related) )?intangible(?: assets|s)"
+)
 DA_LABELS = {
     "depreciation_and_depletion": r"(?:depreciation (?:and |& )?depletion|depletion (?:and |& )?depreciation)(?: and accretion)?",
     "depletion_and_amortization": r"depletion (?:and |& )?amorti[sz]ation|amorti[sz]ation (?:and |& )?depletion",
-    "depreciation": r"depreciation(?: expense| of property (?:plant )?and equipment)?",
-    "intangible_amortization": r"amorti[sz]ation(?: expense| of (?:acquisition related )?intangible(?: assets|s))?",
+    "depreciation": (
+        rf"depreciation(?: expenses?| (?:of|on|-) (?:{_PPE}(?: and software)?|fixed assets|owned (?:or sale leaseback )?\w+))?"
+        r"|amorti[sz]ation of property plant and (?:\w+ )?development"
+    ),
+    "intangible_amortization": rf"amorti[sz]ation(?: expenses?| of {_INTANGIBLES}(?: and land use rights)?)?",
+    "software_amortization": r"amorti[sz]ation of (?:technology|software)",
     "cash_flow_da": (
-        r"(?:depletion )?depreciation (?:depletion )?(?:(?:and|&) )?(?:other )?amorti[sz]ation(?: expense| cost| and (?:accretion|decommissioning|other charges))?"
+        r"(?:depletion )?depreciation (?:depletion )?(?:(?:and|&) )?(?:other )?amorti[sz]ation"
+        rf"(?: expenses?| cost| and (?:accretion|decommissioning|other charges)| of (?:{_PPE} and )?{_INTANGIBLES})?"
         r"|amorti[sz]ation (?:(?:and|&) )?depreciation"
     ),
 }
@@ -686,7 +707,7 @@ _FINANCE_TAGS = {
     "InterestFeeAndBondIssueCostAmortizationExpense",
 }
 _DA_TAG = re.compile(
-    r"Depreciat|Deplet|(?:^|For)Amorti[sz]ation(?:Expense|Of(?:IntangibleAssets?|Equipment))?$"
+    r"Depreciat|Deplet|(?:^|For)Amorti[sz]ation(?:Expense|Of(?:(?:Acquired|AcquisitionRelated)?IntangibleAssets?|Equipment))?$"
 )
 FLOW_FIELDS = FLOW_TAGS.keys() | {
     *DA_LABELS,
@@ -746,6 +767,7 @@ _IFRS_EQUIVALENTS = {
     "AdjustmentsForDepreciationExpense": "Depreciation",
     "AdjustmentsForAmortisationExpense": "AmortizationOfIntangibleAssets",
     "DepreciationExpense": "Depreciation",
+    "DepreciationPropertyPlantAndEquipment": "Depreciation",
     "AmortisationIntangibleAssetsOtherThanGoodwill": "AmortizationOfIntangibleAssets",
     "CashFlowsFromUsedInOperatingActivities": FLOW_TAGS["operating_cash_flow"],
     "CashFlowsFromUsedInOperatingActivitiesContinuingOperations": FLOW_TAGS[
@@ -869,7 +891,6 @@ _REVENUE_TAGS = set(FLOW_TAGS["revenue"].split())
 _SALES_COMPONENT = len(_REVENUE_TAGS)
 _PURCHASES = {FLOW_TAGS["productive_asset_purchases"], FLOW_TAGS["ppe_purchases"]}
 _ADD = r"(?:(?:payments? for )?(?:purchases?|acquisitions?|additions?|investments?|expenditures?) (?:of|to|in|for|on)|(?:cash )?payments? (?:for|related to))"
-_PPE = r"(?:(?:property (?:plant |furniture )?|plant |premises )(?:and |& )?(?:other )?equipment|pp[ &]e)"
 _RELATED = r"(?:(?:computer |capitalized )?software(?: capitalization| and intangible assets)?|(?:other )?intangibles?(?: assets)?|(?:intangible and )?other assets)"
 _GRANTS = r"(?: net of (?:\w+ )*grants?)?"
 CAPEX_LABELS = {
@@ -1893,8 +1914,8 @@ class _Reader:
                 ):
                     ctx = ctx._replace(member="")
                     rank = 2
-                elif member == "common_units":
-                    if name != "pooled_common_shares":
+                elif member in {"pooled_common_shares", "intangible_amortization"}:
+                    if name != member:
                         continue
                     ctx = ctx._replace(member="")
                 elif member.startswith("preferred:"):
@@ -2176,6 +2197,8 @@ class _Reader:
             ):
                 name = "cost_of_revenue"
                 self.pending[table].discard(ctx)
+            if name == "finance_lease_depreciation" and not primary:
+                continue
             if name in DA_LABELS:
                 label = caption(node)
                 if (
@@ -2219,7 +2242,10 @@ class _Reader:
                         continue
                     if re.search("Excluding(?:AmortizationOf)?Intangible", tag) or (
                         primary
-                        and tag == "OtherDepreciationAndAmortization"
+                        and (
+                            tag == "OtherDepreciationAndAmortization"
+                            or "other amortization" in label
+                        )
                         and any(r[2] == "intangible_amortization" for r in rows)
                     ):
                         name = "da_excluding_intangible_amortization"
@@ -2230,6 +2256,8 @@ class _Reader:
                             and _COST_DA in amounts
                         ):
                             value += abs(amounts[_COST_DA])
+                        if table is None and _in_note(node):
+                            name = "note_da"
                         rank = _da_quality(label), adjusted, rank, tag == _COST_DA
             elif name in _RANKED:
                 if name == "cost_of_revenue" and table is None and _in_note(node):

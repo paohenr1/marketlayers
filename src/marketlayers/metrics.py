@@ -150,6 +150,12 @@ def _da(facts):
         return facts["depreciation_and_depletion"] + (amort or 0)
     if "depletion_and_amortization" in facts:
         return facts["depletion_and_amortization"]
+    if depreciation is None and amort is None:
+        return _sum_available(
+            facts.get("finance_lease_depreciation"),
+            facts.get("software_amortization"),
+            facts.get("other_amortization"),
+        )
     return amort if depreciation is None else depreciation + (amort or 0)
 
 

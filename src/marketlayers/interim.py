@@ -685,7 +685,7 @@ def _statement(table, start, end, year, balance_priority, order):
         left, right, label = label_cell
         label = (
             re.sub(
-                r"\s*\((?:notes? )?(?:(?!000)\d[^)]*|[ivx]+)\)|(?:/\s*)?\((?:loss|income|profit|used in)\)(?:\s*/)?|,",
+                r"\s*\((?:notes? )?(?:(?!000)\d[^)]*|[ivx]+)\)+|(?:/\s*)?\((?:loss|income|profit|used in)\)(?:\s*/)?|,",
                 "",
                 label,
             )
@@ -738,6 +738,12 @@ def _statement(table, start, end, year, balance_priority, order):
                 section = ""
         if label == "property plant and equipment":
             label = section + " " + label
+        if label == "other amortization" and "intangible_amortization" in year.facts:
+            label = "amortization"
+        if label == "depreciation" and re.search(
+            r"\bdepreciation \(?including amorti[sz]ation\b", title
+        ):
+            label = "depreciation and amortization"
         if kind == "income" and "cost" in label:
             label = cost_label(label)
         if (
