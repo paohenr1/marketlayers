@@ -568,7 +568,10 @@ statements can leave gaps.
 For an untagged table, match the issuer through the SEC filing record.
 Use the fiscal calendar from the annual report and confirm the quarter or
 cumulative period from the column headings. In fiscal Q1, the quarter and
-year to date cover the same period. Accept “period ended” with a matching
+year to date cover the same period. If a standalone quarter gives only an
+end date and the preceding cumulative statement for that fiscal year closed
+exactly 13 weeks earlier, start the quarter on the next day. Keep explicitly
+reported start dates. Accept “period ended” with a matching
 end date and no conflicting duration. For later quarters, the heading must
 distinguish a quarter from a cumulative period. For example, “three quarters
 ended” means nine months. Match balances by date. If a balance sheet

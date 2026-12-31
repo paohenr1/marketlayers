@@ -72,6 +72,10 @@ class Filing(NamedTuple):
         return getattr(self.facts, "currency", "USD")
 
 
+class EndDatedQuarter(Filing):
+    __slots__ = ()
+
+
 class Period(NamedTuple):
     cik: str
     start: str

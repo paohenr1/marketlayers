@@ -7,7 +7,7 @@ from itertools import chain
 
 from lxml import etree
 
-from .models import quarter_span
+from .models import EndDatedQuarter, quarter_span
 from .reader import (
     ACTIVITY_RESULT,
     ASSET_PURCHASE,
@@ -787,7 +787,12 @@ def _statement(table, start, end, year, balance_priority, order):
                     not (
                         label.endswith("and other income")
                         or label.startswith("net ")
-                        and ("excise" in prior or "sales tax" in prior)
+                        and (
+                            "excise" in prior
+                            or "sales tax" in prior
+                            or prior.startswith("other ")
+                            and SALES_LINE.fullmatch(prior)
+                        )
                     ),
                     not label.startswith("total "),
                 )
@@ -1088,4 +1093,7 @@ def read_interim(document, year, start, end, cover=None):
     ]
     if choices:
         cover = min(choices, key=lambda c: (abs((c.end - end).days), c.start))
-        return _report(cover, periods, year.currency)
+        report = _report(cover, periods, year.currency)
+        if report.quarter:
+            return report._replace(quarter=EndDatedQuarter(*report.quarter))
+        return report

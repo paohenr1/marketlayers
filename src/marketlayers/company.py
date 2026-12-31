@@ -1,9 +1,9 @@
-from datetime import date
+from datetime import date, timedelta
 from functools import cached_property
 
 from .history import History, compound_growth, returns
 from .metrics import cash_flows, margin, revenue
-from .models import currency_code, is_annual
+from .models import EndDatedQuarter, currency_code, is_annual
 from .reader import read_report
 from .sec import Filings
 
@@ -14,6 +14,15 @@ def _ordered(reports):
         end = report.filing.end
         if by_date.setdefault(end, report) != report:
             raise ValueError(f"Conflicting filings for {end}")
+    for end, report in by_date.items():
+        if isinstance(report.quarter, EndDatedQuarter):
+            prior = date.fromisoformat(end) - timedelta(weeks=13)
+            previous = by_date.get(prior.isoformat())
+            if previous and previous.filing.start == report.filing.start:
+                start = (prior + timedelta(days=1)).isoformat()
+                by_date[end] = report._replace(
+                    quarter=report.quarter._replace(start=start)
+                )
     return tuple(by_date[end] for end in sorted(by_date))
 
 
