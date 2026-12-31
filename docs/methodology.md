@@ -511,8 +511,11 @@ balances on the actual date and combine only compatible periods.
 
 Discovery considers filings submitted within 86 days of the expected
 close. It favors financial statements and interim reports over summaries
-and presentations. It checks at most two documents and stops when one
-supplies usable results. Late reports, irregular calendars and image-only
+and presentations. Check at most two candidates. Stop at the first usable
+result unless it lacks total assets and the second exhibit belongs to the
+same filing. Prefer fuller statements with total assets for the same
+reported end date. Keep standalone quarters and comparative periods that
+only the summary supplies. Late reports, irregular calendars and image-only
 statements can leave gaps.
 
 For an untagged table, match the issuer through the SEC filing record.

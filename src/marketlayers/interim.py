@@ -817,6 +817,25 @@ def needs_cover(document):
     )
 
 
+def complete_interim(summary, statement):
+    if (
+        "total_assets" not in statement.filing.facts
+        or statement.filing.end != summary.filing.end
+    ):
+        return summary
+    if statement.filing.start > summary.filing.start:
+        return summary._replace(quarter=statement.filing)
+    quarter = summary.quarter
+    if summary.filing.start > statement.filing.start:
+        quarter = summary.filing
+    dates = {p[1:3] for p in statement.comparatives}
+    missing = tuple(p for p in summary.comparatives if p[1:3] not in dates)
+    return statement._replace(
+        quarter=statement.quarter or quarter,
+        comparatives=statement.comparatives + missing,
+    )
+
+
 def read_interim(document, year, start, end, cover=None):
     if cover is not None or b"inlineXBRL" in document and b":context " in document:
         report = read_report(
