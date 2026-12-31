@@ -201,6 +201,10 @@ def cash_flows(facts, capex=None):
 def cash(facts):
     if "cash_and_equivalents" in facts:
         return facts["cash_and_equivalents"]
+    if "cash" in facts:
+        if "cash_equivalents" in facts:
+            return facts["cash"] + facts["cash_equivalents"]
+        return facts.get("period_end_cash", facts["cash"])
     unrestricted = _less(
         facts.get("cash_including_restricted"), facts.get("restricted_cash", 0)
     )

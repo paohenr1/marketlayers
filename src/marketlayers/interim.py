@@ -14,6 +14,7 @@ from .reader import (
     BEFORE_CREDIT_LOSSES,
     BORROWING_TOTAL,
     CAPEX_LABELS,
+    CASH_TOTAL,
     COST_LABELS,
     CURRENT_LOANS,
     DA_LABELS,
@@ -77,7 +78,9 @@ _BALANCE = _fields(
     current_assets="(?:total )?current assets",
     total_liabilities="(?:total )?liabilities",
     current_liabilities="(?:total )?current liabilities",
-    cash_and_equivalents="cash and cash equivalents",
+    cash_and_equivalents=CASH_TOTAL,
+    cash="cash",
+    cash_equivalents="cash equivalents",
     goodwill="goodwill",
     goodwill_and_intangibles="goodwill and (?:other )?intangible assets",
     other_intangibles="(?:other )?intangible assets(?: net)?",
@@ -93,7 +96,7 @@ _BALANCE = _fields(
 _CASH = _fields(
     **DA_LABELS,
     **CAPEX_LABELS,
-    period_end_cash=r"cash and cash equivalents (?:[-–—] )?(?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)",
+    period_end_cash=r"cash(?: and (?:cash )?equivalents)? (?:[-–—] )?(?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)",
     dividends_paid="(?:cash )?dividends paid",
     operating_cash_flow=r"(?:net )?cash(?: flows?| (?:in|out)flow(?:/\(outflow\))?)? (?:provided (?:\(used\) )?(?:by|from|in)|from(?:/\(used\) in)?|generated (?:by|from|in)|used (?:in|by)) operating activities|(?:net )?cash provided by operations",
     free_cash_flow=r"free cash flow(?: \(non-(?:u\.s\. )?gaap(?: measure)?\))?",
@@ -720,6 +723,8 @@ def _statement(table, title, start, end, year, balance_priority=3):
                 name = "operating_interest_expense"
             if name == "parent_equity" and re.fullmatch(_NCI, prior):
                 name = "consolidated_equity"
+            if name == "period_end_cash" and "equivalents" not in label:
+                name, rank = "cash", 2
             if name == "revenue":
                 sales = True
                 rank = (
@@ -876,7 +881,7 @@ def _statement(table, title, start, end, year, balance_priority=3):
                 if not number:
                     yield dates, name, Decimal(0), 2
                     continue
-                if name == "period_end_cash":
+                if name in {"period_end_cash", "cash"}:
                     dates = None, dates[1]
                 value = Decimal(
                     re.sub("[, ]", "", number[1].replace("–", "-").replace("−", "-"))

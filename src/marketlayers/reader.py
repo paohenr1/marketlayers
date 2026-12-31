@@ -105,6 +105,8 @@ BALANCE_TAGS = {
     "total_assets": "Assets LiabilitiesAndStockholdersEquity",
     "current_assets": "AssetsCurrent",
     "cash_and_equivalents": "CashAndCashEquivalentsAtCarryingValue",
+    "cash": "Cash",
+    "cash_equivalents": "CashEquivalents",
     "cash_including_restricted": "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
     "restricted_cash": "RestrictedCashAndCashEquivalents",
     "total_liabilities": "Liabilities",
@@ -441,6 +443,11 @@ def _cover(metadata, contexts):
 
 def _resolve(candidates):
     result = {name: value for name, (_, value) in candidates.items()}
+    if (balance := result.pop("reported_cash_balance", None)) is not None:
+        if "restricted_cash" in result:
+            result["cash_including_restricted"] = balance
+        else:
+            result["cash_and_equivalents"] = balance
     cash = result.pop("captioned_operating_cash_flow", None)
     if cash is not None and "discontinued_operating_cash_flow" not in result:
         result.setdefault("operating_cash_flow", cash)
@@ -508,7 +515,9 @@ CURRENT_LOANS = (
     r"(?:the )?current (?:portion|maturities) of (?:long.term (?:debts?|loans?|borrowings)|term loans)"
 )
 _COMBINED = re.compile(CURRENT_LOANS)
+CASH_TOTAL = r"(?:total )?cash and (?:cash )?equivalents?"
 _STATEMENT_ROWS = {
+    BALANCE_TAGS["cash_including_restricted"]: ("reported_cash_balance", CASH_TOTAL),
     "ShortTermDebtAndLongTermDebtCurrentMaturities": ("debt_current", CURRENT_LOANS),
     "NotesAndLoansPayable": ("short_term_borrowings", None),
     "LineOfCreditAndCommercialPaper": ("drawn_credit", None),
@@ -544,11 +553,11 @@ _STATEMENT_ROWS = {
     **dict.fromkeys(
         (
             "Cash",
+            "CashCashEquivalentsAndFederalFundsSold",
             "CashCashEquivalentsAndShortTermInvestments",
-            "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
             "CashAndCashEquivalentsExcludingTimeDeposits",
         ),
-        ("cash_and_equivalents", r"cash and (?:cash )?equivalents"),
+        ("cash_and_equivalents", CASH_TOTAL),
     ),
 }
 BEFORE_CREDIT_LOSSES = r"net operating income before .*(?:credit losses|impairment).*"
@@ -1953,6 +1962,9 @@ class _Reader:
                     name == "da_excluding_intangible_amortization"
                     and "AmortizationOfIntangibleAssets" not in tags
                 ):
+                    continue
+            elif name in {"cash", "cash_equivalents"}:
+                if not balance or caption(node) not in {"", name.replace("_", " ")}:
                     continue
             elif name in _DEBT_FIELDS:
                 if (
