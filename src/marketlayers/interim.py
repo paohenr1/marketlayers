@@ -77,8 +77,8 @@ _BALANCE = _fields(
     goodwill_and_intangibles="goodwill and (?:other )?intangible assets",
     other_intangibles="(?:other )?intangible assets(?: net)?",
     preferred_equity="preferred shares",
-    parent_equity=r"(?:total )?(?:(?:parent )?company )?(?:stock|share)holders['’]? equity(?: \(deficit\))?|(?:total )?equity attributable to (?!non).+|attributable to (?:shareholders|owners) of .+|controlling interests",
-    consolidated_equity="total equity",
+    parent_equity=r"(?:total )?(?:(?:parent )?company )?(?:stock|share)holders['’]? equity(?: \(deficit\))?|(?:total )?equity attributable to (?!non).+|attributable to (?:shareholders|owners) of .+|controlling interests|net equity",
+    consolidated_equity="total (?:net )?equity",
     noncontrolling_equity=_NCI,
     **_DEBT,
     due_liabilities=r"current portion of long.term liabilities|long.term liabilities - current portion",
@@ -389,7 +389,39 @@ def _balance_groups(body, heading):
     return groups
 
 
-def _statement(table, title, start, end, year):
+def _month_end(heads, start, end):
+    if start.day != 1 or end.day != monthrange(end.year, end.month)[1]:
+        return
+    offsets = {}
+    for i, (a, b, x) in enumerate(heads):
+        match = re.fullmatch(r"(?:as (?:at|of) )?([a-z]{3})[ -]?((?:20)?\d\d)?", x)
+        if not match or not (month := _MONTHS.get(match[1])):
+            continue
+        years = [
+            s for p, q, s in heads if (a, b) == (p, q) and re.fullmatch(r"20\d\d", s)
+        ]
+        if match[2]:
+            years.append(match[2])
+        if len(years) != 1:
+            return
+        year = int(years[0]) if len(years[0]) == 4 else 2000 + int(years[0])
+        offset = 12 * (end.year - year) + end.month - month
+        if offset not in (0, 3, 6, 9, 12) or offset in offsets:
+            return
+        offsets[offset] = i
+    if 0 not in offsets or len(offsets) < 2:
+        return
+    order = sorted(offsets)
+    if list(offsets) not in (order, order[::-1]):
+        return
+    for offset in offsets.keys() & {0, 12}:
+        i = offsets[offset]
+        year = end.year - offset // 12
+        day = monthrange(year, end.month)[1]
+        heads[i] = (*heads[i][:2], f"{day} {month_abbr[end.month].lower()} {year}")
+
+
+def _statement(table, title, start, end, year, balance_priority=3):
     rows = _rows(table)
     heads = []
     for row in rows:
@@ -449,7 +481,7 @@ def _statement(table, title, start, end, year):
         priority = 2
     fields = {"balance": _BALANCE, "cash": _CASH}.get(kind, _INCOME)
     if re.search(
-        r"\b(?:segment(?:s|ation|al)?|guarantors?|obligors?|vies?|variable interest entit(?:y|ies)|standalone|unconsolidated)\b",
+        r"\b(?:segment(?:s|ation|al)?|guarantors?|obligors?|vies?|variable interest entit(?:y|ies)|stand[- ]?alone|unconsolidated)\b",
         lead[-70:],
     ) or re.search(r"summary of (?!consolidated\b|group\b)\w+ $", lead):
         return
@@ -486,6 +518,8 @@ def _statement(table, title, start, end, year):
     shared_day = None
     duration = ""
     before, _, after = title.rpartition("ended ")
+    if kind == "balance" and priority < balance_priority:
+        _month_end(heads, start, end)
     if kind == "balance" and not _DAY.search(heading):
         caption = title[matches[-1].end() :] if matches else title
         by_year = defaultdict(list)
@@ -595,6 +629,10 @@ def _statement(table, title, start, end, year):
             label = "net profit"
         prior, previous = previous, label
         if len(cells) == 1 and cells[0] == label_cell:
+            if section == "liabilities" and not re.search(
+                "current|assets|liabilities|equity", label
+            ):
+                continue
             section = prior if label == "attributable to" else label
             if label == "current" and prior in {"assets", "liabilities"}:
                 section = "current " + prior
@@ -925,6 +963,7 @@ def read_interim(document, year, start, end, cover=None):
         return
     periods = defaultdict(dict)
     best = {}
+    balance_priority = 3
     recent = deque(maxlen=8)
     root = etree.HTML(document)
     if root is None:
@@ -933,8 +972,10 @@ def read_interim(document, year, start, end, cover=None):
         if node.tag == "table":
             title = " ".join(recent)[-420:]
             for dates, name, value, priority in _statement(
-                node, title, start, end, year
+                node, title, start, end, year, balance_priority
             ):
+                if name == "total_assets" and dates[1] == end:
+                    balance_priority = min(priority, balance_priority)
                 ctx = _Context(year.cik, *dates)
                 key = ctx, "income_da" if name == "cash_flow_da" else name
                 if key not in best or priority < best[key][0]:

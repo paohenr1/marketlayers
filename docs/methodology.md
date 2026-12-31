@@ -536,7 +536,10 @@ year to date cover the same period. Accept “period ended” with a matching
 end date and no conflicting duration. For later quarters, the heading must
 distinguish a quarter from a cumulative period. For example, “three quarters
 ended” means nine months. Match balances by date. Prefer consolidated
-statements to results summaries. Exclude divisional figures,
+statements to results summaries. When a balance sheet gives only months
+and years, use the regular month-end confirmed by a reporting period in
+the same exhibit. Require an unambiguous sequence of dated columns.
+Skip irregular calendars and conflicting dates. Exclude divisional figures,
 parent-only statements, percentages and change columns from consolidated
 amounts. Distinguish profit attributable to owners from comprehensive
 income and per-share amounts even when row labels repeat.
