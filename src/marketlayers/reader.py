@@ -1054,6 +1054,7 @@ BORROWING_TOTAL = re.compile(
 )
 _BORROWING = re.compile(
     r"(?:(?:corporate and )?subordinated (?:debt|debentures?|liabilities|indebtedness)"
+    r"|(?:core )?(?:structural|operational) borrowings(?: of .+)?"
     r"|(?:convertible |secured |unsecured |senior )+(?:borrowings|debts?|debentures?|loans?|(?:loan )?notes?)"
     r"|debentures?|term loan|(?:loans?|mortgages?|notes?) payable|bonds and (?:notes issued|subordinated debt)"
     r"|debt securities (?:in issue|issued)|(?:securiti[sz]ed debt|debt (?:issued by|of) (?:consolidated )?(?:securiti[sz]ation vehicles|variable interest entities))"
@@ -1124,6 +1125,13 @@ def borrowing_field(label, tag=""):
 
 _BORROWING_TAG = re.compile(
     "Debt|Debenture|Borrow|Note|Loan|Bond|Liabilities|Payable|Repurchase|Lines?OfCredit|CreditFacilit|CreditLine|AdvancesFrom"
+)
+_ISSUED_DEBT = {"DebtSecurities", "SubordinatedLiabilities"}
+_SECURED_FUNDING = re.compile(
+    r"(?:ObligationsRelatedTo)?SecuritiesSoldUnder(?:AgreementsToRepurchase|RepurchaseAgreements)"
+)
+_DEBT_AT_COST_OR_FAIR_VALUE = re.compile(
+    r"(?:Securiti[sz]ationLiabilities|DebtSecuritiesIssued)At(?:Amorti[zs]edCost|FairValue(?:ThroughProfitOrLoss\w*)?)"
 )
 _LIABILITIES = {"LiabilitiesCurrent", "LiabilitiesAndStockholdersEquity"}
 _LIABILITY_TOTALS = {"LiabilitiesCurrent", "LiabilitiesNoncurrent"}
@@ -1257,6 +1265,8 @@ def _debt_field(name, label, value, table, balance):
         return "current_maturities"
     if balance:
         label = label.removesuffix(" note").removesuffix(" net")
+        if name == "total_debt" and label in {"long term debt", "long term borrowings"}:
+            return "debt_noncurrent"
         if name in _NONCURRENT:
             if label in {"total debt", "total borrowings", "total borrowed funds"}:
                 return (
@@ -1576,6 +1586,20 @@ class _Reader:
             if tag in _IFRS_EQUIVALENTS:
                 namespace = node.nsmap.get(prefix, "")
                 if namespace.startswith(_IFRS):
+                    if tag == "Borrowings":
+                        scope = " ".join(
+                            p.get("name", "")
+                            for p in node.iterancestors(_IX + "nonNumeric")
+                        )
+                        if (
+                            "Maturities" in scope
+                            or "Subordinated" in scope
+                            or (
+                                "Deposits" in scope
+                                and self.caption(node) == "borrowings"
+                            )
+                        ):
+                            continue
                     tag = _IFRS_EQUIVALENTS[tag]
                     if tag == "ShortTermBorrowings" and self.caption(node) in {
                         "current borrowings",
@@ -1697,13 +1721,19 @@ class _Reader:
                     )
                 ):
                     continue
-            elif (
-                not member
-                and not unit
-                and _BORROWING_TAG.search(tag)
-                and (loan := borrowing_field(self.caption(node), tag))
-            ):
-                name, rank, unit = loan, 0, "money"
+            elif not member and not unit and _BORROWING_TAG.search(tag):
+                if (
+                    tag in _ISSUED_DEBT
+                    and node.nsmap.get(prefix, "").startswith(_IFRS)
+                    or _DEBT_AT_COST_OR_FAIR_VALUE.fullmatch(tag)
+                ):
+                    loan = "other_borrowings"
+                elif _SECURED_FUNDING.fullmatch(tag):
+                    loan = "other_secured_financings"
+                else:
+                    loan = borrowing_field(self.caption(node), tag)
+                if loan:
+                    name, rank, unit = loan, 0, "money"
             if actual != unit or (not namespace and not node.nsmap.get(prefix)):
                 continue
             if (
@@ -1932,7 +1962,7 @@ class _Reader:
                 )
             )
             if part:
-                if not (balance and liabilities):
+                if not balance or not liabilities and tag not in _ISSUED_DEBT:
                     continue
                 name = _loan_part(name, tag, tags, current)
             if name == "other_cost_of_revenue" and (
@@ -2261,6 +2291,21 @@ class _Reader:
             if table in self.net_tables and _BALANCE <= {row[0] for row in rows}
         }
         for (ctx, table), rows in statements.items():
+            if (
+                table is None
+                and not ctx.start
+                and _BALANCE
+                <= {
+                    tag
+                    for tag, node, *_ in rows
+                    if tag in _BALANCE and not _in_note(node)
+                }
+            ):
+                statement, notes = [], []
+                for row in rows:
+                    (notes if _in_note(row[1]) else statement).append(row)
+                yield from self.select(ctx, doc, statement)
+                rows = notes
             yield from self.select(ctx, table, rows)
 
         for table, periods in self.pending.items():
