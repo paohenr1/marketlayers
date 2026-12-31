@@ -20,8 +20,10 @@ from .reader import (
     DASHES,
     EXCLUDED_SPENDING,
     EXPENSE_LINE,
+    FINANCE_LABELS,
     LOAN_ROW,
     NET_SALES,
+    OPERATING_EXPENSES,
     PROJECT_SPENDING,
     SALES_LINE,
     _Context,
@@ -36,16 +38,19 @@ from .reader import (
 
 _INCOME = _fields(
     **DA_LABELS,
+    **FINANCE_LABELS,
     revenue=rf"{NET_SALES}|(?:total )?operating (?:revenues?|sales)|gross revenues?|total revenues? and (?:other )?income|revenues? from (?:sales|products and services|(?:\w+ )?operations)|sales and other operating revenues|sales revenues?|turnover",
     **COST_LABELS,
     gross_profit=r"(?:total )?gross (?:profit|loss)(?: from continuing operations)?",
-    operating_income=r"(?:net )?operating (?:profit|income|loss|earnings)(?: from continuing operations)?|(?:income|profit|loss|earnings) from operations",
+    operating_income=r"(?:net )?operating (?:profit|income|loss|earnings)(?: from continuing operations)?|(?:income|profit|loss|earnings|results?) from operat(?:ions|ing activities)"
+    r"|(?:income|profit|earnings|loss) before (?:net )?financ(?:e|ial|ing) (?:costs?|items?|income|expenses?)(?: \(expenses?\))?(?: results of equity-accounted investments)? and (?:income )?tax(?:es)?(?: \(ebit\))?",
+    operating_expenses=OPERATING_EXPENSES,
     net_interest_income="net interest income",
     noninterest_income="non.?interest income",
     interest_income=r"interest income",
-    interest_expense=r"interest expense|finance costs",
+    interest_expense=r"interest expense",
     interest_income_expense_net=r"(?:net interest expense|interest expense (?:net|\(net\)))",
-    pretax_income=r"(?:(?:net|operating) )?(?:profit|earnings|income|loss) before (?:income )?tax(?:es|ation)?",
+    pretax_income=r"(?:(?:net|operating) )?(?:profit|earnings|income|loss) before (?:income (?:and \w+ )?)?tax(?:es|ation)?(?: from continuing operations)?",
     continuing_income=r"(?:net )?(?:income|profit|loss) from continuing operations",
     consolidated_net_income=(
         r"(?:consolidated )?net (?:income|loss|earnings|profit)(?: for the (?:period|quarter|year))?"
@@ -96,11 +101,13 @@ _CASH = _fields(
 )
 
 _MAGNITUDES = {
+    *FINANCE_LABELS,
     *CAPEX_LABELS,
     *DA_LABELS,
     *COST_LABELS,
     "asset_purchase",
     "interest_expense",
+    "operating_expenses",
     "dividends_paid",
     "total_liabilities",
     "current_liabilities",
@@ -613,7 +620,7 @@ def _statement(table, title, start, end, year, balance_priority=3):
         left, right, label = label_cell
         label = (
             re.sub(
-                r"\s*\((?:notes? )?(?:(?!000)\d[^)]*|[ivx]+)\)|/?\((?:loss|income|profit|used in)\)/?|,",
+                r"\s*\((?:notes? )?(?:(?!000)\d[^)]*|[ivx]+)\)|(?:/\s*)?\((?:loss|income|profit|used in)\)(?:\s*/)?|,",
                 "",
                 label,
             )
@@ -705,6 +712,12 @@ def _statement(table, title, start, end, year, balance_priority=3):
         exponent = scale
         if field:
             name = field.lastgroup
+            if name == "operating_expenses" and (
+                sales or not section.startswith("operating ")
+            ):
+                continue
+            if name in FINANCE_LABELS and "operating_interest_expense" in year.facts:
+                name = "operating_interest_expense"
             if name == "parent_equity" and re.fullmatch(_NCI, prior):
                 name = "consolidated_equity"
             if name == "revenue":

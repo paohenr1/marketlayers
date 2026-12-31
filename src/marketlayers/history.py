@@ -32,7 +32,7 @@ from .models import (
     reconciles,
     same_currency,
 )
-from .reader import BALANCE_TAGS, CASH_PARTS, FLOW_FIELDS
+from .reader import BALANCE_TAGS, CASH_PARTS, FINANCE_LABELS, FLOW_FIELDS
 
 _BALANCES = BALANCE_TAGS.keys() | {
     "period_end_cash",
@@ -650,6 +650,9 @@ class History:
             facts = first.facts.copy()
             for key in blocked:
                 del facts[key]
+            if "operating_income" in blocked or "ebit" in blocked:
+                for key in FINANCE_LABELS:
+                    facts.pop(key, None)
             first = first._replace(facts=facts)
         return first, blocked
 

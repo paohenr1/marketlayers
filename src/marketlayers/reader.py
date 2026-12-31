@@ -582,6 +582,7 @@ _INCOME_ROWS = {
         ),
     ),
     "InterestExpenseAggregateExpenses": ("interest_expense", "interest expense"),
+    "InterestIncomeOther": ("interest_income", "interest income"),
     "InterestExpenseBorrowings": ("interest_expense", "interest expense"),
     "InterestExpenseOther": (
         "interest_expense",
@@ -619,11 +620,26 @@ def _da_quality(label):
 
 _COST_DA = "CostOfGoodsAndServicesSoldDepreciationAndAmortization"
 _DA_ROW = _fields(**DA_LABELS)
+_FINANCE = r"financ(?:e|ing|ial) (?:costs?|charges?|expenses?)"
+FINANCE_LABELS = {
+    "net_finance_costs": rf"net {_FINANCE}|{_FINANCE} (?:net|\(net\))|cost of net debt",
+    "finance_costs": rf"(?:total )?{_FINANCE}|interest and other financ(?:ial|ing) expenses?"
+    r"|interest fees and (?:bond|debt) issue cost amortization expense",
+}
+_FINANCE_ROW = _fields(**FINANCE_LABELS)
+OPERATING_EXPENSES = r"total operating (?:expenses|\(expenses\))(?: income)?"
+_FINANCE_TAGS = {
+    "FinanceCosts",
+    "FinanceIncomeCost",
+    "CostOfDebtNet",
+    "InterestFeeAndBondIssueCostAmortizationExpense",
+}
 _DA_TAG = re.compile(
     r"Depreciat|Deplet|(?:^|For)Amorti[sz]ation(?:Expense|Of(?:IntangibleAssets?|Equipment))?$"
 )
 FLOW_FIELDS = FLOW_TAGS.keys() | {
     *DA_LABELS,
+    *FINANCE_LABELS,
     "net_interest_income",
     "property_improvements",
     "da_excluding_intangible_amortization",
@@ -631,12 +647,14 @@ FLOW_FIELDS = FLOW_TAGS.keys() | {
 _EXTENSIONS = (
     _STATEMENT_ROWS.keys()
     | _INCOME_ROWS.keys()
+    | _FINANCE_TAGS
     | {
         _TAX_EQUIVALENT,
         "CurrentIncomeTaxExpenseBenefit",
         "InterestRevenueExpense",
         "GrossInvestmentIncomeOperating",
         "NetInvestmentIncome",
+        "OperatingExpense",
     }
 )
 _TAGS = dict.fromkeys(
@@ -714,7 +732,7 @@ _PROFIT_TAGS = {
     "operating_income": "OperatingIncome OperatingIncomeLoss OperatingProfit",
     "gross_profit": FLOW_TAGS["gross_profit"],
     "parent_net_income": "NetIncomeLoss NetIncomeAttributableToParent",
-    "ebit": "EBIT EarningsBeforeInterestAndTaxes",
+    "ebit": "EBIT EarningsBeforeInterestAndTaxes ProfitLossBeforeFinanceIncomeCostsAndIncomeTaxExpense",
     "ebitda": "EBITDA EarningsBeforeInterestTaxesDepreciationAndAmortization",
     "free_cash_flow": FLOW_TAGS["free_cash_flow"],
 }
@@ -1033,11 +1051,10 @@ _NARRATIVE = {
     "DebtAndCapitalLeaseObligations",
     "InterestExpenseDebt",
 }
-_INTEREST_LABELS = {
-    "interest expense",
-    "interest and debt expense",
-    "interest expense net of amounts capitalized",
-}
+_INTEREST_EXPENSE = re.compile(
+    r"interest (?:and debt )?expense(?: net(?: of amounts capitalized)?| and amortization of debt discount)?"
+    r"|financing interest expense(?: on long term borrowings)?"
+)
 _BORROWING_PARTS = {*LOAN_PARTS, *NOTE_FIELDS}
 _LOAN = (
     r"(?:(?:interest.bearing|finance|financial|bank|senior|secured|unsecured|convertible|exchangeable|term|government|promissory|revolving) )*"
@@ -1825,6 +1842,7 @@ class _Reader:
             yield from _components(ctx, groups, amounts)
         classified = defaultdict(dict)
         liabilities = "Assets" not in tags
+        before_gross = earnings and "GrossProfit" in tags
         current = None
         if balance and "LiabilitiesCurrent" in tags:
             current = (
@@ -1852,6 +1870,8 @@ class _Reader:
         for tag, node, name, rank, value in rows:
             if tag == "Assets":
                 liabilities = True
+            if tag == "GrossProfit":
+                before_gross = False
             if tag in _LIABILITY_TOTALS:
                 current = tag == "LiabilitiesNoncurrent"
             if tag in _ISSUANCE_COSTS:
@@ -1907,6 +1927,24 @@ class _Reader:
                 bank and name == "operating_income" and caption(node) == "total income"
             ):
                 name, rank = "revenue", 0
+            elif (
+                tag == "OperatingExpense"
+                and earnings
+                and "GrossProfit" in tags
+                and not before_gross
+                and "OperatingIncomeLoss" not in tags
+                and re.fullmatch(OPERATING_EXPENSES, caption(node))
+            ):
+                name = "operating_expenses"
+            elif tag in _FINANCE_TAGS:
+                if not earnings or bank or _in_note(node):
+                    continue
+                match = _FINANCE_ROW.fullmatch(caption(node).removesuffix(" note"))
+                if not match:
+                    continue
+                name = match.lastgroup
+                if tag == "FinanceIncomeCost":
+                    value = -value
             elif row and (not row[1] or re.fullmatch(row[1], caption(node))):
                 name, rank = row[0], 0
                 if tag == "InterestExpenseNet":
@@ -2088,16 +2126,20 @@ class _Reader:
                     continue
                 elif main_income and not _in_note(node):
                     rank = -1
+            elif name == "interest_expense" and before_gross:
+                name = "operating_interest_expense"
             elif name == "interest_expense":
                 label = caption(node)
                 debt_expense = tag == "InterestAndDebtExpense" or (
                     tag == "InterestExpenseDebt" and table is not None
                 )
                 if debt_expense and (
-                    primary or not earnings or label not in _INTEREST_LABELS
+                    primary or not earnings or not _INTEREST_EXPENSE.fullmatch(label)
                 ):
                     continue
-                if re.fullmatch(r"interest expense net(?: [a-z])?", label):
+                if re.fullmatch(
+                    r"interest (?:and debt )?expense net(?: [a-z])?", label
+                ):
                     name, rank, value = "interest_income_expense_net", -1, -value
             elif (
                 tag == "InvestmentIncomeNonoperating"

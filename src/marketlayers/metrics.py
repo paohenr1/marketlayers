@@ -122,6 +122,8 @@ def _ebit(facts, operating):
         return _less(pretax, facts["interest_income_expense_net"])
     if "interest_expense" in facts:
         return _add(pretax, facts["interest_expense"] - facts.get("interest_income", 0))
+    if operating is None:
+        return _add(pretax, _first(facts, "net_finance_costs", "finance_costs"))
 
 
 def amortization(facts):

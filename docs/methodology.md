@@ -97,7 +97,7 @@ identify every company-defined measure or extract untagged amounts reliably.
 | Equity | `common_shares`, `issued_shares`, `treasury_shares`, `preferred_equity`, `noncontrolling_equity`, `goodwill_and_intangibles`, `goodwill`, `other_intangibles`, `finite_intangibles`, `indefinite_intangibles`, `crypto_assets`, `licenses`, `trademarks`, `residual_intangibles` |
 | Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `period_end_cash`, `total_liabilities`, `current_liabilities`, `parent_equity`, `consolidated_equity` |
 | Earnings | `pretax_income`, `pretax_before_affiliates`, `equity_method_income`, `statutory_tax_rate`, `national_tax_rate`, `continuing_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `operating_interest_expense`, `interest_income`, `investment_income` |
-| Additional reported amounts | `ebit`, `ebitda`, `free_cash_flow`, `combined_interest_expense` |
+| Additional reported amounts | `ebit`, `ebitda`, `free_cash_flow`, `combined_interest_expense`, `net_finance_costs`, `finance_costs` |
 | D&A | `cash_flow_da`, `income_da`, `note_da`, `da_excluding_intangible_amortization`, `depreciation_and_depletion`, `depletion_and_amortization`, `depreciation`, `finance_lease_depreciation`, `intangible_amortization`, `software_amortization`, `other_amortization` |
 | Borrowings | `debt_current`, `additional_current_debt`, `short_term_borrowings`, `short_term_bank_loans`, `other_short_term_borrowings`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings`, `total_borrowings` |
 | Borrowing components | `secured_debt`, `unsecured_notes`, `notes_payable`, `loans_payable`, `drawn_credit`, `other_borrowings`, `other_secured_financings`, `additional_borrowings` |
@@ -226,6 +226,11 @@ all costs of sales.
   available, use it as an approximation of the other, even without gross profit.
   Never feed a substitute back into its source. The measures can differ by
   substantial nonoperating gains or losses.
+- When neither measure is available and financing interest is missing,
+  add reported net finance costs to pretax income, or use gross finance
+  costs if the net amount is missing. Use the income statement total once.
+  Exclude operating interest and lines explicitly mixed with unrelated
+  items. Finance costs can include fees or accretion and overstate EBIT.
 - **`ebitda`** adds the selected D&A to EBIT. When operating income stands
   in for EBIT, this excludes nonoperating earnings.
 
