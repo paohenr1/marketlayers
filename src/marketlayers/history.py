@@ -745,16 +745,18 @@ class History:
                             for key in cost_fields(facts):
                                 facts.pop(key)
                         facts.update(baseline.facts)
-                    if not blocked:
-                        for key, amount in _income_amounts(facts).items():
-                            if amount is not None or key in facts:
-                                continue
-                            for q in four:
-                                if q.end not in amounts:
-                                    amounts[q.end] = _income_amounts(q.facts)
-                            values = [amounts[q.end][key] for q in four]
-                            if None not in values:
-                                facts[key] = sum(values)
+                    compatible = _income_amounts(first.facts) if blocked else None
+                    for key, amount in _income_amounts(facts).items():
+                        if amount is not None or key in facts or key in blocked:
+                            continue
+                        for q in four:
+                            if q.end not in amounts:
+                                amounts[q.end] = _income_amounts(q.facts)
+                        values = [amounts[q.end][key] for q in four]
+                        if None not in values and (
+                            not compatible or compatible[key] == values[0]
+                        ):
+                            facts[key] = sum(values)
                     baseline = summed._replace(calculated=frozenset(_fields(facts)))
             if baseline and baseline.facts:
                 result.append(_with_quarter_shares(baseline, quarter))
