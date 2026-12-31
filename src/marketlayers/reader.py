@@ -461,6 +461,12 @@ def _cover(metadata, contexts):
     return cover, interim_cover
 
 
+def select_operating_cash_flow(facts):
+    if "operating_cash_flow" in facts or not CASH_PARTS <= facts.keys():
+        for field in CASH_PARTS:
+            facts.pop(field, None)
+
+
 def _resolve(candidates):
     result = {name: value for name, (_, value) in candidates.items()}
     partners = result.pop("partners_capital", None)
@@ -478,9 +484,7 @@ def _resolve(candidates):
     cash = result.pop("captioned_operating_cash_flow", None)
     if cash is not None and "discontinued_operating_cash_flow" not in result:
         result.setdefault("operating_cash_flow", cash)
-    if "operating_cash_flow" in result or not CASH_PARTS <= result.keys():
-        for field in CASH_PARTS:
-            result.pop(field, None)
+    select_operating_cash_flow(result)
     short = result.pop("short_term_total", None)
     if short is not None and short != result.get("current_maturities"):
         result.setdefault("short_term_borrowings", short)

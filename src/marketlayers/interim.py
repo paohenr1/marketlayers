@@ -14,6 +14,7 @@ from .reader import (
     BEFORE_CREDIT_LOSSES,
     BORROWING_TOTAL,
     CAPEX_LABELS,
+    CASH_PARTS,
     CASH_TOTAL,
     COST_LABELS,
     CURRENT_LOANS,
@@ -35,6 +36,7 @@ from .reader import (
     combined_debt,
     cost_label,
     read_report,
+    select_operating_cash_flow,
     share_scale,
 )
 
@@ -105,7 +107,13 @@ _CASH = _fields(
     **CAPEX_LABELS,
     period_end_cash=r"cash(?: and (?:cash )?equivalents)? (?:[-–—] )?(?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)",
     dividends_paid="(?:cash )?dividends paid",
-    operating_cash_flow=r"(?:net )?cash(?: flows?| (?:in|out)flow(?:/\(outflow\))?)? (?:provided (?:\(used\) )?(?:by|from|in)|from(?:/\(used\) in)?|generated (?:by|from|in)|used (?:in|by)) operating activities|(?:net )?cash provided by operations",
+    operating_cash_flow=(
+        r"(?:[a-z][.)] )?(?:total )?(?:net )?cash(?: flows?| (?:in|out)flows?(?:/\(outflows?\))?)? "
+        r"(?:(?:provided (?:\(used\) )?|generated |used )(?:by|from|in)|from(?:/\(used\) in)?) "
+        r"(?:(?:continuing|discontinued) )?operating activities"
+        r"(?: (?:of|from) (?:continuing|discontinued) operations)?"
+        r"|(?:net )?cash provided by operations|(?:net )?operating cash flows?(?: attributable to discontinued operations)?|(?:total )?operating activities"
+    ),
     free_cash_flow=r"free cash flow(?: \(non-(?:u\.s\. )?gaap(?: measure)?\))?",
     asset_purchase=ASSET_PURCHASE,
 )
@@ -128,7 +136,7 @@ _MAGNITUDES = {
 _TITLES = re.compile(
     r"(?P<balance>balance sheets?|statements? of financial position)"
     r"|(?P<cash>to free cash flow|cash flows? statements?|statements? of cash flows?)"
-    r"|(?P<income>(?:income|earnings) statements?|statements? of (?:(?:comprehensive|net) )?(?:operations?|income|earnings|profit|loss))"
+    r"|(?P<income>(?:income|earnings) statements?|statements? of (?:(?:comprehensive|net|\(loss\)) )?(?:operations?|income|earnings|profit|loss))"
 )
 _CURRENCIES = {
     "hk$": "HKD",
@@ -480,7 +488,9 @@ def _statement(table, start, end, year, balance_priority, order):
             title,
         )
     )
-    if "reconciliation of basic" in title[-140:] and "per share" in title[-100:]:
+    if "per share" in title[-100:] and (
+        "reconciliation of basic" in title[-140:] or "basic diluted" in heading
+    ):
         kind, priority, lead = "shares", 2, title
     elif matches and not summary:
         match = matches[-1]
@@ -503,6 +513,12 @@ def _statement(table, start, end, year, balance_priority, order):
             if kind != "balance":
                 return
             priority = 2
+    elif re.match(r"net cash .*\bcontinuing operating activities\b", row[0][2]):
+        kind, priority, lead, text = "cash", 1, title, heading
+    elif "free cash flow" in title[-150:] and re.match(
+        r"net cash .*\boperating activities\b", row[0][2]
+    ):
+        kind, priority, lead, text = "reconciliation", 2, title, heading
     elif (
         row[0][2] == "total assets"
         and re.search(r"\bas (?:at|of)\b", heading)
@@ -525,7 +541,9 @@ def _statement(table, start, end, year, balance_priority, order):
             return
         kind = "income"
         priority = 2
-    fields = {"balance": _BALANCE, "cash": _CASH}.get(kind, _INCOME)
+    fields = {"balance": _BALANCE, "cash": _CASH, "reconciliation": _CASH}.get(
+        kind, _INCOME
+    )
     if re.search(
         r"\b(?:segment(?:s|ation|al)?|guarantors?|obligors?|vies?|variable interest entit(?:y|ies)|stand[- ]?alone|unconsolidated|parent company)\b",
         lead[-70:],
@@ -585,7 +603,7 @@ def _statement(table, start, end, year, balance_priority, order):
         a, b, c, d = match.groups()
         shared_day = _MONTHS[a or d], int(b or c)
         if span := re.search(
-            r"\bfor (?:the )?((?:three|six|nine|twelve|3|6|9|12)[ -]months?(?: periods?)?|(?:two |three )?quarters?|periods?) $",
+            r"\b(?:for|between) (?:the )?((?:three|six|nine|twelve|3|6|9|12)[ -]months?(?: periods?)?|(?:two |three )?quarters?|periods?) $",
             before[matches[-1].end() :] if matches else before,
         ):
             duration = span[1] + " ended"
@@ -643,6 +661,10 @@ def _statement(table, start, end, year, balance_priority, order):
             None,
         )
         if not label_cell:
+            if kind == "cash" and previous.endswith(
+                "discontinued operating activities"
+            ):
+                section = "net cash from operating activities"
             if (
                 not cells[0][0]
                 or section in groups
@@ -654,6 +676,7 @@ def _statement(table, start, end, year, balance_priority, order):
                     "revenue",
                     "cost of revenues",
                     "cost of revenue",
+                    "net cash from operating activities",
                 }
             ):
                 continue
@@ -682,6 +705,8 @@ def _statement(table, start, end, year, balance_priority, order):
         if label == "profit" and previous == "total taxes":
             label = "net profit"
         prior, previous = previous, label
+        if kind == "shares" and "months ended" in label:
+            break
         if len(cells) == 1 and cells[0] == label_cell:
             if (section == "liabilities" or section in groups) and not re.fullmatch(
                 r"(?:non[- ]?)?current(?: liabilities)?|.*(?:assets|liabilities|equity)",
@@ -758,6 +783,19 @@ def _statement(table, start, end, year, balance_priority, order):
         exponent = scale
         if field:
             name = field.lastgroup
+            if kind == "reconciliation" and name != "free_cash_flow":
+                continue
+            if name == "operating_cash_flow":
+                if (
+                    label in {"operating activities", "operating cash flow"}
+                    and "working capital" not in prior
+                ):
+                    continue
+                if "continuing" in label:
+                    name = "continuing_operating_cash_flow"
+                elif "discontinued" in label:
+                    name = "discontinued_operating_cash_flow"
+                rank = priority, not label.startswith(("net ", "total "))
             if name == "finance_leases":
                 if not _LIABILITY_GROUP.fullmatch(section):
                     continue
@@ -943,6 +981,8 @@ def _statement(table, start, end, year, balance_priority, order):
                 continue
             if pos not in columns:
                 header = " ".join(x for a, b, x in heads if a <= pos < b)
+                if kind == "shares" and "diluted" in header:
+                    continue
                 codes = currency_codes(header) or money
                 if codes != {currency} and (codes or not anchored):
                     columns[pos] = None
@@ -1011,6 +1051,7 @@ def _statement(table, start, end, year, balance_priority, order):
 
 
 _FLOWS = {
+    *CASH_PARTS,
     "revenue",
     "operating_cash_flow",
     "consolidated_net_income",
@@ -1104,6 +1145,9 @@ def read_interim(document, year, start, end, cover=None):
                         recent.append(words)
     for (ctx, _), (_, name, value) in best.items():
         periods[ctx][name] = value
+    for ctx, facts in periods.items():
+        if ctx.start:
+            select_operating_cash_flow(facts)
     choices = [
         c
         for c, p in periods.items()
