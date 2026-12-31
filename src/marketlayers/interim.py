@@ -135,7 +135,7 @@ _MONEY = re.compile(
     + r"|usd|cad|eur|gbp|cny|twd|jpy|dkk|brl|sek|inr|hkd|mxn|pen|kzt)(?![a-z])"
 )
 _SCALE = re.compile(
-    r"\bm\$|thousand|['’]000|\b000s\b|million|billion|crore|(?:[$€£]|usd|eur|gbp)\s*m\b"
+    r"(?P<thousands>thousand|['’]000|\b000['’]?s\b)|\bm\$|million|billion|crore|(?:[$€£]|usd|eur|gbp)\s*m\b"
 )
 _NUMBER = re.compile(
     r"(?:[($€£¥\s]*)([-–−]?\s*(?:\d{1,3}(?:[ ,]\d{3})+|\d+)(?:\.\d+)?)\)?"
@@ -156,7 +156,7 @@ def _share_scale(label, heading):
         return 0
     if units := re.search(
         r"shares?(?: count| data)? in (thousand|million)|"
-        r"(thousand|million)s? (?:of (?:[\w. ]{1,25} and )?)?shares\b",
+        r"((?:thousand|million)s?|000['’]?s) (?:of (?:[\w. ]{1,25} and )?)?shares\b",
         heading,
     ):
         return 6 if "million" in units[0] else 3
@@ -200,7 +200,9 @@ def _column(header, start, end, instant, shared_day):
     header = re.sub(
         r"\b(?:three|3)(?: months)? (?:and|&) (?:six|nine|6|9) months?\b", "", header
     )
-    header = re.sub(r"\b(q[1-3]|[1-3]q|[369]m)['’\x92]?(\d\d)\b", r"\1 20\2", header)
+    header = re.sub(
+        r"\b(q[1-3]|[1-3]q|[369]m|h1|1h)['’\x92]?(\d\d)\b", r"\1 20\2", header
+    )
     header = re.sub(
         r"(?<!\d{4}[./-]\d\d)(?<=\d)[./-](\d\d)\b(?![./-]\d)", r" 20\1", header
     )
@@ -406,14 +408,7 @@ def _statement(table, title, start, end, year):
     if kind == "shares":
         scale = 0
     elif units:
-        scale = {
-            "thousand": 3,
-            "'000": 3,
-            "’000": 3,
-            "000s": 3,
-            "billion": 9,
-            "crore": 7,
-        }.get(units[0], 6)
+        scale = 3 if units.lastgroup else {"billion": 9, "crore": 7}.get(units[0], 6)
     elif re.search(
         r"expressed in (?:united states|u\.s\.|us|canadian) dollars\b", text
     ):
@@ -534,6 +529,10 @@ def _statement(table, title, start, end, year):
         label = re.sub(r"\s+\d+(?:,\d+)*$", "", " ".join(label.rstrip("-+").split()))
         if label == "total" and re.fullmatch("total non[- ]?current assets", previous):
             label = "total assets"
+        if kind == "income" and label.startswith("profits"):
+            label = re.sub(r"^profits\b", "profit", label)
+        if label == "profit" and previous == "total taxes":
+            label = "net profit"
         prior, previous = previous, label
         if len(cells) == 1:
             section = prior if label == "attributable to" else label
