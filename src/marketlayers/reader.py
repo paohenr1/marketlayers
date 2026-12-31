@@ -608,12 +608,12 @@ _INCOME_ROWS = {
     "InvestmentIncomeInterest": ("interest_income_expense_net", "interest income net"),
 }
 DA_LABELS = {
-    "depreciation_and_depletion": r"depreciation (?:and |& )?depletion|depletion (?:and |& )?depreciation",
+    "depreciation_and_depletion": r"(?:depreciation (?:and |& )?depletion|depletion (?:and |& )?depreciation)(?: and accretion)?",
     "depletion_and_amortization": r"depletion (?:and |& )?amorti[sz]ation|amorti[sz]ation (?:and |& )?depletion",
     "depreciation": r"depreciation(?: expense| of property (?:plant )?and equipment)?",
     "intangible_amortization": r"amorti[sz]ation(?: expense| of (?:acquisition related )?intangible(?: assets|s))?",
     "cash_flow_da": (
-        r"(?:depletion )?depreciation (?:depletion )?(?:(?:and|&) )?(?:other )?amorti[sz]ation(?: expense| cost| and accretion| and other charges)?"
+        r"(?:depletion )?depreciation (?:depletion )?(?:(?:and|&) )?(?:other )?amorti[sz]ation(?: expense| cost| and (?:accretion|decommissioning|other charges))?"
         r"|amorti[sz]ation (?:(?:and|&) )?depreciation"
     ),
 }
@@ -624,7 +624,11 @@ def _fields(**patterns):
 
 
 def _da_quality(label):
-    return "other" in label, "accretion" in label, "depletion" in label
+    return (
+        "other" in label or "decommissioning" in label,
+        "accretion" in label,
+        "depletion" in label,
+    )
 
 
 _COST_DA = "CostOfGoodsAndServicesSoldDepreciationAndAmortization"
@@ -2064,9 +2068,9 @@ class _Reader:
                         conventional
                         or "depreciation" in label
                         and re.search("amorti[sz]ation", label)
-                        or primary
-                        and not label
+                        or not label
                         and tag == "DepreciationDepletionAndAmortization"
+                        and (primary or table is None and not _in_note(node))
                     ):
                         continue
                     if re.search("Excluding(?:AmortizationOf)?Intangible", tag) or (

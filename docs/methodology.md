@@ -243,10 +243,11 @@ income statement, then the notes. Stop at the first qualifying amount.
 1. Depreciation and amortization alone.
 2. Depreciation, depletion and amortization.
 3. Depreciation, amortization and accretion.
-4. Depreciation, amortization and other charges.
+4. Depreciation, amortization and other charges, such as decommissioning.
 5. Sum non-overlapping components. When depletion is reported together
    with depreciation or amortization, use that pair even if the third
-   component is missing. Add only a separately reported third component
+   component is missing. A pair that includes accretion can also qualify.
+   Add only a separately reported third component
    that does not overlap. Never add two pairs that both include depletion.
    Use a note to separate a mixed charge when the breakdown reconciles.
 6. Use depreciation or amortization alone if only one is available.
