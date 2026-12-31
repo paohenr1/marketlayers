@@ -523,7 +523,7 @@ _COMBINED = re.compile(CURRENT_LOANS)
 CASH_TOTAL = r"(?:total )?cash and (?:cash )?equivalents?"
 _STATEMENT_ROWS = {
     BALANCE_TAGS["cash_including_restricted"]: ("reported_cash_balance", CASH_TOTAL),
-    "ShortTermDebtAndLongTermDebtCurrentMaturities": ("debt_current", CURRENT_LOANS),
+    "ShortTermDebtAndLongTermDebtCurrentMaturities": ("debt_current", None),
     "NotesAndLoansPayable": ("short_term_borrowings", None),
     "LineOfCreditAndCommercialPaper": ("drawn_credit", None),
     "RevolvingCreditFacilityAndCommercialPaper": ("drawn_credit", None),
@@ -1114,7 +1114,10 @@ def _includes_leases(label):
     return (
         "lease" in label
         and "operating" not in label
-        and re.search(r"\blease (?:liabilities|obligations)\b", label)
+        and re.search(
+            r"\b(?:lease (?:liabilities|obligations)|(?:borrowings|debt) and leases)\b",
+            label,
+        )
         and _LOAN_WORD.search(label)
     )
 

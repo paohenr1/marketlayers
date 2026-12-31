@@ -92,8 +92,8 @@ _BALANCE = _fields(
     goodwill_and_intangibles="goodwill and (?:other )?intangible assets",
     other_intangibles="(?:other )?intangible assets(?: net)?",
     preferred_equity="preferred shares",
-    parent_equity=r"(?:total )?(?:(?:parent )?company |common )?(?:stock|share)holders['’]? equity(?: \(deficit\))?|(?:total )?equity attributable to (?!non).+|attributable to (?:the )?(?:shareholders|owners) of .+|controlling interests|net equity",
-    consolidated_equity="(?:total (?:net )?)?equity",
+    parent_equity=r"(?:total )?(?:(?:parent )?company |common )?(?:stock|share)holder(?:s['’]?|['’]s) equity(?: \(deficit\))?|(?:total )?equity attributable to (?!non).+|attributable to (?:the )?(?:shareholders|owners) of .+|controlling interests|net equity|total partners['’]? capital",
+    consolidated_equity="(?:total (?:net )?)?equity|total net assets",
     noncontrolling_equity=_NCI,
     **_DEBT,
     due_liabilities=r"current portion of long.term liabilities|long.term liabilities - current portion",
@@ -200,6 +200,7 @@ def _rows(table):
                     .replace("\u200b", "")
                     .replace("\x80", "€")
                     .replace("\x91", "‘")
+                    .replace("\x92", "’")
                     .split()
                 )
                 if text:
@@ -220,9 +221,7 @@ def _column(header, start, end, instant, shared_day):
         "",
         header,
     )
-    header = re.sub(
-        r"\b(q[1-3]|[1-3]q|[369]m|h1|1h)['’\x92]?(\d\d)\b", r"\1 20\2", header
-    )
+    header = re.sub(r"\b(q[1-3]|[1-3]q|[369]m|h1|1h)['’]?(\d\d)\b", r"\1 20\2", header)
     header = re.sub(
         r"(?<!\d{4}[./-]\d\d)(?<=\d)[./-](\d\d)\b(?![./-]\d)", r" 20\1", header
     )
@@ -366,6 +365,8 @@ def _balance_groups(body, heading):
     assets = None
     subtotal = False
     for i, cells in enumerate(body):
+        if cells[0][2] == "total assets":
+            assets = amounts(cells)
         if len(cells) > 1 and (group := _LIABILITY_GROUP.fullmatch(cells[0][2])):
             groups.append(group[1])
         if not cells[0][0] or any(re.search("[a-z]", x) for _, _, x in cells):
@@ -385,6 +386,7 @@ def _balance_groups(body, heading):
             and amounts(cells) != assets
             and (
                 amounts(following) == assets
+                and not following[0][2].startswith("total equity and")
                 or i
                 and "controlling interest" in body[i - 1][0][2]
             )
@@ -427,7 +429,7 @@ def _month_end(heads, start, end):
         heads[i] = (*heads[i][:2], f"{day} {month_abbr[end.month].lower()} {year}")
 
 
-def _statement(table, title, start, end, year, balance_priority=3, assets_title=""):
+def _table(table, title, previous):
     rows = _rows(table)
     heads = []
     for row in rows:
@@ -444,14 +446,26 @@ def _statement(table, title, start, end, year, balance_priority=3, assets_title=
     _align(heads)
     heading = " ".join(x for _, _, x in heads)
     continuation = (
-        assets_title
-        and "total assets" in title
-        and ("liabilities" in heading or title.endswith("liabilities and equity"))
+        previous
         and not _TITLES.search(title)
+        and (
+            "total assets" in title
+            and ("liabilities" in heading or title.endswith("liabilities and equity"))
+            or "total liabilities" in title
+            and re.search(r"\b(?:equity|net assets):?$", heading)
+        )
     )
     if continuation:
-        title = assets_title
+        title, prior = previous
+        if not re.search(r"\d", heading):
+            heads = prior + heads
+            heading = " ".join(x for _, _, x in heads)
     title = title.replace("statement s of ", "statements of ")
+    return title, heads, heading, row, rows, continuation
+
+
+def _statement(table, start, end, year, balance_priority):
+    title, heads, heading, row, rows, continuation = table
     text = title + " " + heading
     matches = list(_TITLES.finditer(text))
     summary = "reported results" in heading or (
@@ -505,7 +519,7 @@ def _statement(table, title, start, end, year, balance_priority=3, assets_title=
         priority = 2
     fields = {"balance": _BALANCE, "cash": _CASH}.get(kind, _INCOME)
     if re.search(
-        r"\b(?:segment(?:s|ation|al)?|guarantors?|obligors?|vies?|variable interest entit(?:y|ies)|stand[- ]?alone|unconsolidated)\b",
+        r"\b(?:segment(?:s|ation|al)?|guarantors?|obligors?|vies?|variable interest entit(?:y|ies)|stand[- ]?alone|unconsolidated|parent company)\b",
         lead[-70:],
     ) or re.search(r"summary of (?!consolidated\b|group\b)\w+ $", lead):
         return
@@ -747,8 +761,11 @@ def _statement(table, title, start, end, year, balance_priority=3, assets_title=
                 continue
             if name in FINANCE_LABELS and "operating_interest_expense" in year.facts:
                 name = "operating_interest_expense"
-            if name == "parent_equity" and re.fullmatch(_NCI, prior):
-                name = "consolidated_equity"
+            if name == "parent_equity":
+                if heading.rstrip(":").endswith("net assets"):
+                    continue
+                if re.fullmatch(_NCI, prior):
+                    name = "consolidated_equity"
             if name == "consolidated_equity":
                 rank = priority, label == "equity"
             if name == "period_end_cash" and "equivalents" not in label:
@@ -1016,7 +1033,7 @@ def read_interim(document, year, start, end, cover=None):
     periods = defaultdict(dict)
     best = {}
     balance_priority = 3
-    assets_title = ""
+    balance_page = None
     recent = deque(maxlen=8)
     root = etree.HTML(document)
     if root is None:
@@ -1024,13 +1041,17 @@ def read_interim(document, year, start, end, cover=None):
     for node in root.iter():
         if node.tag == "table":
             title = " ".join(recent)[-420:]
-            previous, assets_title = assets_title, ""
+            table = _table(node, title, balance_page)
+            balance_page = None
+            if not table:
+                continue
             for dates, name, value, priority in _statement(
-                node, title, start, end, year, balance_priority, previous
+                table, start, end, year, balance_priority
             ):
-                if name == "total_assets" and dates[1] == end:
-                    assets_title = title
-                    balance_priority = min(priority, balance_priority)
+                if name in {"total_assets", "total_liabilities"} and dates[1] == end:
+                    balance_page = table[:2]
+                    if name == "total_assets":
+                        balance_priority = min(priority, balance_priority)
                 ctx = _Context(year.cik, *dates)
                 key = ctx, "income_da" if name == "cash_flow_da" else name
                 if key not in best or priority < best[key][0]:
