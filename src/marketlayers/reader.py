@@ -728,21 +728,26 @@ _PRODUCT_COSTS = frozenset(_PARTS["ProductOrServiceAxis"].values())
 _REVENUE_TAGS = set(FLOW_TAGS["revenue"].split())
 _SALES_COMPONENT = len(_REVENUE_TAGS)
 _PURCHASES = {FLOW_TAGS["productive_asset_purchases"], FLOW_TAGS["ppe_purchases"]}
-_ADD = r"(?:payments? for )?(?:purchases?|acquisitions?|additions?|investments?|expenditures?) (?:of|to|in|for|on)"
-_PPE = r"(?:(?:property (?:plant |furniture )?|plant )(?:and |& )?equipment|pp[ &]e)"
+_ADD = r"(?:(?:payments? for )?(?:purchases?|acquisitions?|additions?|investments?|expenditures?) (?:of|to|in|for|on)|(?:cash )?payments? (?:for|related to))"
+_PPE = r"(?:(?:property (?:plant |furniture )?|plant |premises )(?:and |& )?(?:other )?equipment|pp[ &]e)"
+_RELATED = r"(?:(?:computer |capitalized )?software(?: capitalization| and intangible assets)?|(?:other )?intangibles?(?: assets)?|(?:intangible and )?other assets)"
+_GRANTS = r"(?: net of (?:\w+ )*grants?)?"
 CAPEX_LABELS = {
-    "productive_asset_purchases": r"(?:total )?(?:capital expenditures?|purchases? of fixed assets|cash payments? for capital assets(?: excluding .+)?)",
+    "productive_asset_purchases": r"(?:total )?(?:(?:cash )?capital (?:expenditures?|investments?)|purchases? of fixed assets|fixed asset additions|cash payments? for capital assets(?: excluding .+)?)",
     "ppe_purchases": (
-        rf"{_ADD} (?:{_PPE}|tangible assets)|{_PPE} expenditures?"
+        rf"{_ADD} (?:{_PPE}|tangible assets){_GRANTS}|{_PPE} (?:expenditures?|additions)"
         rf"|capital expenditures? (?:for|on|[-–] purchase of) {_PPE}"
+        rf"|payments? on {_PPE} acquisitions?"
     ),
     "combined_capex": (
-        rf"{_ADD} (?:{_PPE} and (?:(?:computer |capitalized )?software(?: capitalization| and intangible assets)?|intangible assets)"
-        rf"|intangible assets and {_PPE}|(?:\w+ )?properties (?:and property )?plant and equipment)"
+        rf"(?:net )?{_ADD} (?:{_PPE} (?:and )?{_RELATED}{_GRANTS}"
+        rf"|{_RELATED} and {_PPE}|(?:\w+ )?properties (?:and property )?plant and equipment)"
+        rf"|{_RELATED} and {_PPE} additions|(?:\w+ )?interests (?:and )?{_PPE}"
+        rf"|(?:net )?additions to (?:\w+ )?property interests and {_PPE}|capital and exploration expenditures?"
     ),
     "net_capex": (
         r"capital expenditures? net|net capital (?:expenditures?|additions)(?: property and equipment)?"
-        rf"|net (?:payments? for|{_ADD}) {_PPE}|investments? in {_PPE} net|{_PPE} purchases net"
+        rf"|net {_ADD} {_PPE}|{_ADD} {_PPE} net(?: (?:\([a-z]\)|[a-z]|of (?:proceeds from )?sales))?|{_PPE} purchases net"
         rf"|net cash flows? from (?:the )?purchase and sale of {_PPE}"
     ),
 }
@@ -750,20 +755,24 @@ _CAPEX = _fields(**CAPEX_LABELS)
 ASSET_PURCHASE = (
     rf"{_ADD} (?:other {_PPE}|(?:\w+ )?equipment|(?:\w+ )?vessels(?: and equipment| under construction)?"
     r"|(?:\w+ )?under construction|assets under development|construction in progress)"
-)
-_SPENDING_LABEL = re.compile(
-    ASSET_PURCHASE
-    + r"|(?:additions to|improvements to) (?:(?:\w+ )?properties|concession assets)"
+    r"|(?:additions to|improvements to) (?:(?:\w+ )?properties|concession assets)"
     r"|purchases? of (?:\w+ )*equipment and improvements|funding for (?:\w+ )*construction (?:\w+ )*capital expenditures(?: on real estate)?"
     r"|(?:\w+ )*(?:development costs|construction costs|capital (?:project )?expenditures(?: development and redevelopment| other)?)"
     r"|drilling and development"
 )
-_SPENDING_PART = re.compile(
-    r"Payments(?:ToAcquire\w*Property(?:Plant)?AndEquipment\w*|ToAcquirePropertySubjectTo\w+"
-    r"|To(?:ExploreAnd)?Develop\w+|For(?:Software|CapitalExpenditures\w+|Improvements\w+)"
-    r"|\w*ConstructionExpenditures|ToAcquire\w+UnderConstruction)|CapitalExpenditures(?:For|To)\w+"
+_SPENDING_LABEL = re.compile(ASSET_PURCHASE)
+PROJECT_SPENDING = re.compile(
+    r"(?:net )?(?:additions to |expenditures? on |payments? (?:for|on) (?:\w+ )?)?"
+    r"(?:exploration and (?:evaluation|development)|e&e)(?: assets| (?:acquisition )?costs| expenditures?)?"
+    r"|(?:\w+ )?capitalized (?:production )?(?:stripping|development) costs"
 )
-_EXCLUDED_SPENDING = re.compile(
+_SPENDING_PART = re.compile(
+    r"Payments(?:ToAcquire\w*Equipment\w*|ToAcquirePropertySubjectTo\w+|ToAcquireProjects|ForExpendituresOn\w+Properties"
+    r"|To(?:ExploreAnd)?Develop\w+|For(?:Software|Capital(?:Expenditures|Improvements)\w+|Improvements\w+)"
+    r"|\w*ConstructionExpenditures|ToAcquire\w+UnderConstruction)|CapitalExpenditures(?:For|To)\w+"
+    r"|PurchaseOfExplorationAndEvaluationAssets|CashFlowsFromUsedInExploration\w+ClassifiedAsInvestingActivities"
+)
+EXCLUDED_SPENDING = re.compile(
     "deposit|deferred|accrued|exploration|financing|other investing|non cash|noncash|unpaid"
 )
 _NON_CAPEX = re.compile(
@@ -783,17 +792,22 @@ def _capital_spending(tag, label, known):
         return match.lastgroup
     if known:
         return
-    if tag.lower() == "paymentstoacquirepropertyplantandequipmentnet":
+    if tag.lower() == "paymentstoacquirepropertyplantandequipmentnet" or (
+        tag == "PaymentsForProceedsFromProductiveAssets"
+        and "equipment" in label
+        and "proceeds" not in label
+    ):
         return "net_capex"
     if (
         _SPENDING_PART.fullmatch(tag)
+        or PROJECT_SPENDING.fullmatch(label)
         or (
             tag == "PaymentsToAcquireOtherProductiveAssets"
             and re.search(
                 "capital expenditures|renewals|equipment|long lived|software", label
             )
         )
-        or (_SPENDING_LABEL.fullmatch(label) and not _EXCLUDED_SPENDING.search(label))
+        or (_SPENDING_LABEL.fullmatch(label) and not EXCLUDED_SPENDING.search(label))
     ):
         return "capex:" + tag.lower()
 
@@ -925,9 +939,17 @@ _IN_DEBT = {
 def _labels(row):
     for cell in row:
         if next(cell.iter(_IX + "nonFraction"), None) is None:
-            words = re.findall("[a-z]+", "".join(cell.itertext()).lower())
-            if words:
-                yield " ".join(words)
+            text = "".join(cell.itertext()).lower()
+        elif cell is row[0]:
+            text, included, _ = (
+                next(cell.itertext(), "").lower().partition(", including")
+            )
+            if not included:
+                continue
+        else:
+            continue
+        if words := re.findall("[a-z]+", text):
+            yield " ".join(words)
 
 
 def _da_heading(table):
@@ -1349,6 +1371,8 @@ class _Reader:
     def caption(self, node):
         row = next(node.iterancestors("{*}tr"), ())
         if row not in self.texts:
+            if len(row) and next(node.iterancestors("{*}td", "{*}th"), None) is row[0]:
+                return ""
             self.texts[row] = next(_labels(row), "")
         return self.texts[row]
 
@@ -1543,6 +1567,11 @@ class _Reader:
                 continue
             if rank == -1:
                 if primary or _CASH_SECTIONS <= tags or tag in _PURCHASES:
+                    if (
+                        name == "productive_asset_purchases"
+                        and "cash capital expenditure" in caption(node)
+                    ):
+                        rank = -2
                     yield ctx, name, (rank, value)
                 continue
             row = statement_rows.get(tag)

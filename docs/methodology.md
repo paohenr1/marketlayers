@@ -273,7 +273,10 @@ components only in the absence of a qualifying total. Other investing lines
 use `capex:<concept>` with the lowercase filing concept to keep separate
 purchases distinct across periods. Include leasing commissions
 bundled with tenant improvements. Exclude business acquisitions, purchases of
-existing real estate or securities, deposits and noncash additions. Do not
+existing real estate or securities, deposits and noncash additions. Include
+capitalized exploration and evaluation spending and purchases of project
+assets or rights in investing activities, even before production. Exclude
+operating expenses, write-offs and recoveries. Do not
 assume zero spending when no amount qualifies. Net or partial spending can
 overstate free cash flow. Bundled investments can understate it. Negative free
 cash flow is valid.

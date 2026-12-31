@@ -16,9 +16,11 @@ from .reader import (
     COST_LABELS,
     CURRENT_LOANS,
     DA_LABELS,
+    EXCLUDED_SPENDING,
     EXPENSE_LINE,
     LOAN_ROW,
     NET_SALES,
+    PROJECT_SPENDING,
     SALES_LINE,
     _Context,
     _da_quality,
@@ -358,6 +360,10 @@ def _statement(table, title, start, end, year):
         kind = match.lastgroup
         lead = text[: match.start()]
         text = text[match.start() :]
+        if kind == "cash" and re.search(
+            r"\b(?:comparable to|can be found)\b", title[match.end() :]
+        ):
+            return
         if re.search(r"\bconsolidated (?:in|into) (?:the |our )?$", lead) or text[
             len(match[0]) :
         ].startswith(
@@ -578,7 +584,11 @@ def _statement(table, title, start, end, year):
                 )
             elif name == "cost_of_revenue":
                 rank = priority, not label.startswith("total ")
+            elif name == "productive_asset_purchases":
+                rank = priority, "cash capital expenditure" not in label
             elif name == "asset_purchase":
+                if EXCLUDED_SPENDING.search(label):
+                    continue
                 name = "capex:" + label.replace(" ", "")
             elif name == "direct_cost":
                 if not sales:
@@ -604,6 +614,12 @@ def _statement(table, title, start, end, year):
                     continue
                 if prior.endswith("minority interest"):
                     name = "parent_net_income"
+        elif (
+            kind == "cash"
+            and "investing" in section
+            and PROJECT_SPENDING.fullmatch(label)
+        ):
+            name = "capex:" + label.replace(" ", "")
         elif kind == "income":
             if label.startswith("basic") and "average" in section:
                 label = section + " " + label
