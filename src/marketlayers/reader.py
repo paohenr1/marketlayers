@@ -1477,6 +1477,16 @@ class _Reader:
                     name, rank, unit = "revenue", _SALES_COMPONENT, "money"
                 elif (
                     not unit
+                    and tag.startswith("ProfitLossAttributableTo")
+                    and "Parent" in tag
+                    and re.fullmatch(
+                        r"(?:equity )?owners of (?:the )?(?:company|parent)",
+                        self.caption(node),
+                    )
+                ):
+                    name, rank, unit = "parent_net_income", 1, "money"
+                elif (
+                    not unit
                     and "Operat" in tag
                     and ACTIVITY_RESULT.fullmatch(self.caption(node))
                     and not _in_note(node)
@@ -1509,9 +1519,7 @@ class _Reader:
                     )
                 ):
                     name, rank, unit = "productive_asset_purchases", -2, "money"
-                elif (
-                    name in DA_LABELS or not name and _DA_TAG.search(tag)
-                ) and "Impair" not in tag:
+                elif name in DA_LABELS or not name and _DA_TAG.search(tag):
                     match = _DA_ROW.fullmatch(self.caption(node).removesuffix(" note"))
                     if (
                         match
@@ -1636,6 +1644,18 @@ class _Reader:
                     yield ctx, name, (rank, value)
                 continue
             row = statement_rows.get(tag)
+            if (
+                name in {"common_income", "noncontrolling_income"}
+                and "OperatingIncomeLoss" in tags
+                and not tags & _EARNINGS
+                and re.fullmatch(
+                    r"net (?:income|loss)(?: (?:income|loss))?", caption(node)
+                )
+                and not _in_note(node)
+            ):
+                yield ctx, "consolidated_net_income", (1, value)
+                if name == "noncontrolling_income":
+                    continue
             if (
                 bank
                 and tag == "InterestRevenueExpense"
