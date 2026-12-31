@@ -199,7 +199,7 @@ def _rows(table):
 
 _MONTHS = {name.lower(): n for n, name in enumerate(month_abbr) if n}
 _MONTH = rf"({'|'.join(_MONTHS)})[a-z]*"
-_DAY = re.compile(rf"\b{_MONTH}\.?\s*(\d{{1,2}})\b|\b(\d{{1,2}})\s*{_MONTH}\b")
+_DAY = re.compile(rf"\b{_MONTH}\.?\s*(\d{{1,2}})\b|\b(?:at)?(\d{{1,2}})\s*{_MONTH}\b")
 
 
 def _column(header, start, end, instant, shared_day):
@@ -212,7 +212,8 @@ def _column(header, start, end, instant, shared_day):
     header = re.sub(
         r"(?<!\d{4}[./-]\d\d)(?<=\d)[./-](\d\d)\b(?![./-]\d)", r" 20\1", header
     )
-    header = re.sub(r"\b20 (\d\d)\b", r"20\1", header)
+    header = re.sub(r"\b(\d\d?)-([a-z]{3})-(\d\d)\b", r"\1 \2 20\3", header)
+    header = re.sub(r"\b(?:20 |2,0)(\d\d)\b", r"20\1", header)
     years = set(re.findall(r"(?<!\d)20\d\d(?!\d)", header))
     if len(years) != 1 or re.search(
         r"%|change|(?<!retrospectively )adjusted|pro forma|segment|constant currency|\bvs\b",
@@ -473,19 +474,23 @@ def _statement(table, title, start, end, year):
         and currency not in {"MXN", "ARS", "CLP", "COP", "PHP", "UYU", "DOP", "CUP"}
     ):
         return
+    shared_day = None
+    duration = ""
+    before, _, after = title.rpartition("ended ")
     if kind == "balance" and not _DAY.search(heading):
+        caption = title[matches[-1].end() :] if matches else title
         by_year = defaultdict(list)
         for day in re.finditer(
-            rf"(?:{_DAY.pattern}),? (20\d\d)\b", title[matches[-1].end() :]
+            rf"(?:(?:{_DAY.pattern}),? |\b\d{{1,2}}/\d{{1,2}}/)(20\d\d)\b",
+            caption + " " + heading,
         ):
             by_year[day[5]].append(day[0])
         heads = [
             (a, b, by_year[x][0] if len(by_year.get(x, ())) == 1 else x)
             for a, b, x in heads
         ]
-    shared_day = None
-    duration = ""
-    before, _, after = title.rpartition("ended ")
+        if not by_year and len(_DAY.findall(caption)) == 1:
+            after = re.sub(r"^.*\bas (?:at|of) ", "", caption)
     if match := _DAY.match(after):
         a, b, c, d = match.groups()
         shared_day = _MONTHS[a or d], int(b or c)
@@ -772,7 +777,7 @@ def _statement(table, title, start, end, year):
             refs = re.findall(r"\d+(?:\(\d+\))?", notes)
             if name == "debt_noncurrent":
                 loans.update(refs)
-        for pos, stop, raw in cells:
+        for pos, _, raw in cells:
             number = _NUMBER.fullmatch(raw)
             if not number and not (
                 kind == "balance"
@@ -787,7 +792,7 @@ def _statement(table, title, start, end, year):
             ):
                 continue
             if pos not in columns:
-                header = " ".join(x for a, b, x in heads if pos < b and stop > a)
+                header = " ".join(x for a, b, x in heads if a <= pos < b)
                 codes = currency_codes(header) or money
                 if codes != {currency} and (codes or not anchored):
                     columns[pos] = None
