@@ -44,7 +44,7 @@ _INCOME = _fields(
     revenue=rf"{NET_SALES}|(?:total )?operating (?:revenues?|sales)|gross revenues?|total revenues? and (?:other )?income|revenues? from (?:sales|products and services|(?:\w+ )?operations)|sales and other operating revenues|sales revenues?|turnover",
     **COST_LABELS,
     gross_profit=r"(?:total )?gross (?:profit|loss)(?: from continuing operations)?",
-    operating_income=r"(?:net )?operating (?:profit|income|loss|earnings)(?: from continuing operations)?|(?:income|profit|loss|earnings|results?) from operat(?:ions|ing activities)"
+    operating_income=r"(?:net )?operating (?:profit|income|loss|earnings)(?: from continuing operations| \(ebit\))?|(?:income|profit|loss|earnings|results?) from operat(?:ions|ing activities)"
     r"|(?:income|profit|earnings|loss) before (?:net )?financ(?:e|ial|ing) (?:costs?|items?|income|expenses?)(?: \(expenses?\))?(?: results of equity-accounted investments)? and (?:income )?tax(?:es)?(?: \(ebit\))?",
     operating_expenses=OPERATING_EXPENSES,
     net_interest_income="net interest income",
@@ -52,12 +52,12 @@ _INCOME = _fields(
     interest_income=r"interest income",
     interest_expense=r"interest expense",
     interest_income_expense_net=r"(?:net interest expense|interest expense (?:net|\(net\)))",
-    pretax_income=r"(?:(?:net|operating) )?(?:profit|earnings|income|loss) before (?:income (?:and \w+ )?)?tax(?:es|ation)?(?: from continuing operations)?",
+    pretax_income=r"(?:(?:net|operating) )?(?:profit|earnings|income|loss)(?: from operations)? before (?:income (?:and \w+ )?)?tax(?:es|ation)?(?: from continuing operations| expense| recovery(?: \(expense\))?)?",
     continuing_income=r"(?:net )?(?:income|profit|loss) from continuing operations",
     consolidated_net_income=(
-        r"(?:consolidated )?net (?:income|loss|earnings|profit)(?: for the (?:period|quarter|year))?"
-        r"|(?:profit|income|loss) for the (?:period|quarter|year)|(?:profit|loss) after (?:income )?tax"
-        r"|(?:net )?(?:income and comprehensive income|loss and comprehensive loss|earnings and comprehensive earnings)(?: for the period)?"
+        r"(?:consolidated )?net (?:income|loss|earnings|profit)|earnings"
+        r"|(?:net income|(?:net )?(?:profit|loss)) after (?:income )?tax(?:es)?"
+        r"|(?:net )?(?:income and comprehensive income|loss and comprehensive loss|earnings and comprehensive earnings)"
     ),
     parent_net_income=r"(?:net )?(?:profit|income|loss|earnings) attribut(?:able|ed) to (?!.*(?:non.?controlling|minority|ordinary|common|preferred|other equity|hybrid|perpetual)).+|(?:attributable to )?(?:(?:equity )?owners|equity holders) of (?:the )?(?:parent(?: company)?|company)",
     noncontrolling_income=r"(?:(?:net )?(?:income|profit|loss|earnings) attribut(?:able|ed) to )?non.?controlling interests?(?: shareholders)?",
@@ -128,7 +128,7 @@ _MAGNITUDES = {
 _TITLES = re.compile(
     r"(?P<balance>balance sheets?|statements? of financial position)"
     r"|(?P<cash>to free cash flow|cash flows? statements?|statements? of cash flows?)"
-    r"|(?P<income>(?:income|earnings) statements?|statements? of (?:comprehensive )?(?:operations?|income|earnings|profit|loss))"
+    r"|(?P<income>(?:income|earnings) statements?|statements? of (?:(?:comprehensive|net) )?(?:operations?|income|earnings|profit|loss))"
 )
 _CURRENCIES = {
     "hk$": "HKD",
@@ -460,11 +460,11 @@ def _table(table, title, previous):
         if not re.search(r"\d", heading):
             heads = prior + heads
             heading = " ".join(x for _, _, x in heads)
-    title = title.replace("statement s of ", "statements of ")
+    title = re.sub(r"\bstat ?ement ?s of ", "statements of ", title)
     return title, heads, heading, row, rows, continuation
 
 
-def _statement(table, start, end, year, balance_priority):
+def _statement(table, start, end, year, balance_priority, order):
     title, heads, heading, row, rows, continuation = table
     text = title + " " + heading
     matches = list(_TITLES.finditer(text))
@@ -490,7 +490,10 @@ def _statement(table, start, end, year, balance_priority):
             len(match[0]) :
         ].startswith((".", ",", ";", " to ", " captions", " components")):
             return
-        priority = 0 if re.search(r"\bconsolidated\b", lead[-55:]) else 1
+        if "highlights" in lead[-55:] or text[len(match[0]) :].startswith(" data "):
+            priority = 2
+        else:
+            priority = 0 if re.search(r"\bconsolidated\b", lead[-55:]) else 1
         if text[len(match[0]) :].startswith((" information", " analysis")):
             if kind != "balance":
                 return
@@ -610,7 +613,7 @@ def _statement(table, start, end, year, balance_priority):
         and not EXPENSE_LINE.search(row[0][2])
     )
     if sales_before_costs and (following := next(rows, None)):
-        if EXPENSE_LINE.search(following[0][2]):
+        if EXPENSE_LINE.search(following[0][2]) and not fields.fullmatch(row[0][2]):
             row[0] = (*row[0][:2], "revenue")
         rows = chain([following], rows)
     body = chain([row], rows)
@@ -658,14 +661,19 @@ def _statement(table, start, end, year, balance_priority):
                 "",
                 label,
             )
-            .strip(" :")
+            .strip(" :*¹²³⁰⁴⁵⁶⁷⁸⁹⁾")
             .lstrip("-–—\x96\x97 ")
         )
         label = re.sub(r"\s+\d+(?:,\d+)*$", "", " ".join(label.rstrip("-+").split()))
         if label == "total" and re.fullmatch("total non[- ]?current assets", previous):
             label = "total assets"
-        if kind == "income" and label.startswith("profits"):
-            label = re.sub(r"^profits\b", "profit", label)
+        if kind == "income":
+            if label.startswith("profits"):
+                label = re.sub(r"^profits\b", "profit", label)
+            if " for the " in label:
+                label = re.sub(r" for the (?:periods?|quarter|year)$", "", label)
+                if label in {"income", "profit", "loss"}:
+                    label = "net " + label
         if label == "profit" and previous == "total taxes":
             label = "net profit"
         prior, previous = previous, label
@@ -775,11 +783,13 @@ def _statement(table, start, end, year, balance_priority):
                 rank = (
                     priority,
                     bool(combined),
+                    order,
                     not (
                         label.endswith("and other income")
                         or label.startswith("net ")
                         and ("excise" in prior or "sales tax" in prior)
                     ),
+                    not label.startswith("total "),
                 )
             elif name in {"cost_of_revenue", "parent_equity"}:
                 rank = priority, not label.startswith("total ")
@@ -1038,7 +1048,7 @@ def read_interim(document, year, start, end, cover=None):
     root = etree.HTML(document)
     if root is None:
         return
-    for node in root.iter():
+    for order, node in enumerate(root.iter()):
         if node.tag == "table":
             title = " ".join(recent)[-420:]
             table = _table(node, title, balance_page)
@@ -1046,7 +1056,7 @@ def read_interim(document, year, start, end, cover=None):
             if not table:
                 continue
             for dates, name, value, priority in _statement(
-                table, start, end, year, balance_priority
+                table, start, end, year, balance_priority, order
             ):
                 if name in {"total_assets", "total_liabilities"} and dates[1] == end:
                     balance_page = table[:2]
