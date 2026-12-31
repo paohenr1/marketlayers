@@ -168,30 +168,36 @@ def _share_scale(label, heading):
         return 6 if "million" in units[0] else 3
 
 
+_ROWS = etree.XPath("./tr|./tbody/tr|./thead/tr")
+
+
 def _rows(table):
+    rows = _ROWS(table)
+    if len(rows) < 2:
+        return
     spans = {}
-    for index, row in enumerate(table.xpath("./tr|./tbody/tr|./thead/tr")):
+    for index, row in enumerate(rows):
         col = 0
         cells = []
         for cell in row.iterchildren("td", "th"):
             while col in spans and spans[col][0] > index:
                 col = spans[col][1]
-            span = cell.get("colspan", "1")
+            span = cell.get("colspan")
             stop = col + (
-                int(span) if span.isdecimal() and len(span) < 5 and int(span) > 0 else 1
+                int(span)
+                if span and span.isdecimal() and len(span) < 5 and int(span) > 0
+                else 1
             )
-            height = cell.get("rowspan", "1")
-            if height.isdecimal() and len(height) < 5 and int(height) > 1:
+            height = cell.get("rowspan")
+            if height and height.isdecimal() and len(height) < 5 and int(height) > 1:
                 spans[col] = (index + int(height), stop)
-            text = " ".join(
-                " ".join(cell.itertext())
-                .lower()
-                .replace("\u200b", "")
-                .replace("\x80", "€")
-                .split()
-            )
-            if text:
-                cells.append((col, stop, text))
+            raw = " ".join(cell.itertext()) if len(cell) else cell.text
+            if raw:
+                text = " ".join(
+                    raw.lower().replace("\u200b", "").replace("\x80", "€").split()
+                )
+                if text:
+                    cells.append((col, stop, text))
             col = stop
         if cells:
             yield cells
