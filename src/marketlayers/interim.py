@@ -489,8 +489,16 @@ def _statement(table, start, end, year, balance_priority, order):
             )
         )
     )
-    if "per share" in title[-100:] and (
-        "reconciliation of basic" in title[-140:] or "basic diluted" in heading
+    if (
+        not matches
+        or "reconciliation of basic" in title[-140:]
+        or "basic diluted" in heading
+    ) and (
+        "basic eps" in heading
+        or re.search(
+            r"\b(?:earnings|income|loss|profit)\)? per (?:(?:common|ordinary) )?share\b|\beps\b",
+            title[-140:],
+        )
     ):
         kind, priority, lead = "shares", 2, title
     elif matches and not summary:
@@ -1015,7 +1023,11 @@ def _statement(table, start, end, year, balance_priority, order):
                 continue
             if pos not in columns:
                 header = " ".join(x for a, b, x in heads if a <= pos < b)
-                if kind == "shares" and "diluted" in header:
+                if kind == "shares" and (
+                    "diluted" in header
+                    or "preferred" in heading
+                    and "common" not in header
+                ):
                     continue
                 codes = currency_codes(header) or money
                 if codes != {currency} and (codes or not anchored):
