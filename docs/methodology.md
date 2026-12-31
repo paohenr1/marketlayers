@@ -284,9 +284,15 @@ Without a qualifying total, add the magnitudes of available, non-overlapping
 cash spending on productive assets, construction, development and improvements.
 One component is enough, including a reported zero. When the investing
 section splits spending by asset type or consolidated entity, use distinct
-components only in the absence of a qualifying total. Other investing lines
-use `capex:<concept>` with the lowercase filing concept to keep separate
-purchases distinct across periods. Include leasing commissions
+components only in the absence of a qualifying total. Keep separate
+purchases distinct with `capex:<concept>`. Use the lowercase tag for
+tagged spending categories. For spending identified by its caption, use
+the normalized caption so the same item can match an untagged interim row.
+When a comparison consolidates several spending lines into one, use the
+new grouping for periods with all the original components if the comparison
+reconciles. Never count the old lines alongside their replacement.
+
+Include leasing commissions
 bundled with tenant improvements. Exclude business acquisitions, purchases of
 existing real estate or securities, deposits and noncash additions. Include
 capitalized exploration and evaluation spending and purchases of project

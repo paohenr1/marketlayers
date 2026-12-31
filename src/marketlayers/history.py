@@ -435,11 +435,27 @@ def _reclassify(periods, p, old, merged):
             k.startswith("direct_cost:") for k in removed | added
         ):
             pairs = (*pairs, (removed.pop(), added.pop()))
-    added = [k for k in facts.keys() - old.keys() if k.startswith("capex:")]
-    if len(added) == 1 and facts[added[0]]:
-        removed = [k for k in old.keys() - facts.keys() if k.startswith("capex:")]
-        if len(removed) == 1:
-            pairs = (*pairs, (removed[0], added[0]))
+    removed = {k for k in old.keys() - facts.keys() if k.startswith("capex:")}
+    if removed:
+        changed = [
+            k for k in facts if k.startswith("capex:") and facts[k] != old.get(k)
+        ]
+        if len(changed) == 1 and facts[changed[0]]:
+            target = changed[0]
+            parts = removed | ({target} if target in old else set())
+            if reconciles(facts[target], *(old[k] for k in parts)):
+                for key in removed:
+                    del merged[key]
+                for dates, earlier in periods.items():
+                    values = earlier.facts
+                    if parts <= values.keys() and (
+                        target in parts or target not in values
+                    ):
+                        values[target] = sum(values.pop(k) for k in parts)
+                        if len(parts) > 1:
+                            periods[dates] = earlier._replace(
+                                calculated=earlier.calculated | {target}
+                            )
     for source, target in pairs:
         if source in facts:
             source, target = target, source
@@ -451,9 +467,7 @@ def _reclassify(periods, p, old, merged):
             continue
         merged.pop(source, None)
         for (start, end), earlier in periods.items():
-            if not source.startswith("capex:") and (
-                end > p.end or start < p.start and not source.startswith("direct_cost:")
-            ):
+            if end > p.end or start < p.start and not source.startswith("direct_cost:"):
                 continue
             if source in earlier.facts and target not in earlier.facts:
                 earlier.facts[target] = earlier.facts.pop(source)

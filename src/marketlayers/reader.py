@@ -774,7 +774,7 @@ CAPEX_LABELS = {
         rf"|payments? on {_PPE} acquisitions?"
     ),
     "combined_capex": (
-        rf"(?:net )?{_ADD} (?:{_PPE} (?:and )?{_RELATED}{_GRANTS}"
+        rf"(?:net )?{_ADD} (?:{_PPE} (?:and )?{_RELATED}{_GRANTS}(?: net)?"
         rf"|{_RELATED} and {_PPE}|(?:\w+ )?properties (?:and property )?plant and equipment)"
         rf"|{_RELATED} and {_PPE} additions|(?:\w+ )?interests (?:and )?{_PPE}"
         rf"|(?:net )?additions to (?:\w+ )?property interests and {_PPE}|capital and exploration expenditures?"
@@ -792,7 +792,7 @@ ASSET_PURCHASE = (
     r"|(?:additions to|improvements to) (?:(?:\w+ )*properties|concession assets)"
     r"|purchases? of (?:\w+ )*equipment and improvements|funding for (?:\w+ )*construction (?:\w+ )*capital expenditures(?: on real estate)?"
     r"|(?:\w+ )*(?:development costs|construction costs|capital (?:project )?expenditures(?: development and redevelopment| other)?)"
-    r"|drilling and development"
+    r"|drilling and development|capital expenditures of [\w ]+"
 )
 _SPENDING_LABEL = re.compile(ASSET_PURCHASE)
 PROJECT_SPENDING = re.compile(
@@ -807,7 +807,7 @@ _SPENDING_PART = re.compile(
     r"|AdditionsTo\w*Refurbishment|PurchaseOfExplorationAndEvaluationAssets|CashFlowsFromUsedInExploration\w+ClassifiedAsInvestingActivities"
 )
 EXCLUDED_SPENDING = re.compile(
-    "deposit|deferred|accrued|exploration|financing|other investing|non cash|noncash|unpaid"
+    "deposit|deferred|accrued|exploration|financing|other investing|non cash|noncash|unpaid|proceeds|refund|receipt|advances"
 )
 _NON_CAPEX = re.compile(
     "noncash|notyetpaid|businesscombination|securities|acquirebusiness|acquisitionsfrom"
@@ -819,9 +819,7 @@ def _capital_spending(tag, label, known):
     if label != "capital expenditures" and _NON_CAPEX.search(tag.lower()):
         return
     if (match := _CAPEX.fullmatch(label)) and (
-        match.lastgroup in {"productive_asset_purchases", "ppe_purchases"}
-        or tag not in _PURCHASES
-        and not tag.startswith("PaymentsForCapitalExpendituresOf")
+        match.lastgroup != "net_capex" or tag not in _PURCHASES
     ):
         return match.lastgroup
     if known:
@@ -832,19 +830,18 @@ def _capital_spending(tag, label, known):
         and "proceeds" not in label
     ):
         return "net_capex"
-    if (
-        _SPENDING_PART.fullmatch(tag)
-        or tag == "PaymentsForDevelopmentProjectExpenditure"
-        and "develop" in label
-        or PROJECT_SPENDING.fullmatch(label)
-        or (
-            tag == "PaymentsToAcquireOtherProductiveAssets"
-            and re.search(
-                "capital expenditures|renewals|equipment|long lived|software", label
-            )
+    if PROJECT_SPENDING.fullmatch(label):
+        return "capex:" + label.replace(" ", "")
+    if _SPENDING_PART.fullmatch(tag) or (
+        tag == "PaymentsToAcquireOtherProductiveAssets"
+        and re.search(
+            "capital expenditures|renewals|equipment|long lived|software", label
         )
-        or (_SPENDING_LABEL.fullmatch(label) and not EXCLUDED_SPENDING.search(label))
     ):
+        return "capex:" + tag.lower()
+    if _SPENDING_LABEL.fullmatch(label) and not EXCLUDED_SPENDING.search(label):
+        return "capex:" + label.replace(" ", "")
+    if tag == "PaymentsForDevelopmentProjectExpenditure" and "develop" in label:
         return "capex:" + tag.lower()
 
 
