@@ -434,11 +434,17 @@ def _resolve(candidates):
     total = result.pop("liabilities_and_equity", None)
     if segment is not None and total == segment:
         result.setdefault("total_assets", segment)
-    if "noninterest_income" in result:
+    if "noninterest_income" in result or "net_interest_income" in result:
         if "interest_income_expense_net" in result:
-            result["net_interest_income"] = result.pop("interest_income_expense_net")
+            result.setdefault(
+                "net_interest_income", result.pop("interest_income_expense_net")
+            )
         if "interest_expense" in result:
             result["operating_interest_expense"] = result.pop("interest_expense")
+        if "operating_income" in candidates:
+            (_, secondary, _), amount = candidates["operating_income"]
+            if secondary and amount == result.get("revenue"):
+                del result["operating_income"]
     return result
 
 
@@ -511,7 +517,12 @@ _STATEMENT_ROWS = {
         ("cash_and_equivalents", r"cash and (?:cash )?equivalents"),
     ),
 }
+BEFORE_CREDIT_LOSSES = r"net operating income before .*(?:credit losses|impairment).*"
 _INCOME_ROWS = {
+    "RevenueAndOperatingIncome": ("revenue", BEFORE_CREDIT_LOSSES),
+    "NetInterestIncomeAndNetNonInterestIncome": ("revenue", "total income"),
+    "NoninterestIncomeExpense": ("noninterest_income", "non ?interest income"),
+    "TotalNoninterestIncome": ("noninterest_income", "total non ?interest income"),
     **dict.fromkeys(
         (
             "IncomeLossAttributableToParent",
@@ -563,10 +574,15 @@ _DA_TAG = re.compile(
 )
 FLOW_FIELDS = FLOW_TAGS.keys() | {
     *DA_LABELS,
+    "net_interest_income",
     "property_improvements",
     "da_excluding_intangible_amortization",
 }
-_EXTENSIONS = _STATEMENT_ROWS.keys() | _INCOME_ROWS.keys() | {_TAX_EQUIVALENT}
+_EXTENSIONS = (
+    _STATEMENT_ROWS.keys()
+    | _INCOME_ROWS.keys()
+    | {_TAX_EQUIVALENT, "InterestRevenueExpense"}
+)
 _TAGS = dict.fromkeys(
     _BALANCE
     | _INVESTING_TOTALS
@@ -722,6 +738,7 @@ CAPEX_LABELS = {
     "net_capex": (
         r"capital expenditures? net|net capital (?:expenditures?|additions)(?: property and equipment)?"
         rf"|net (?:payments? for|{_ADD}) {_PPE}|investments? in {_PPE} net|{_PPE} purchases net"
+        rf"|net cash flows? from (?:the )?purchase and sale of {_PPE}"
     ),
 }
 _CAPEX = _fields(**CAPEX_LABELS)
@@ -1458,7 +1475,12 @@ class _Reader:
         if ctx.start:
             primary = bool(tags & _OPERATING_TOTALS and tags & _INVESTING_TOTALS)
             earnings = bool(tags & _EARNINGS)
-            income = earnings and "IncomeTaxExpenseBenefit" in tags
+            tax = "IncomeTaxExpenseBenefit" in tags
+            bank = (tax or earnings) and {
+                "InterestRevenueExpense",
+                "InterestExpense",
+            } <= tags
+            income = bank or (earnings and tax)
             main_income = income or _INCOME <= tags
             balance = False
             sales = (earnings or "OperatingIncomeLoss" in tags) and tags & _REVENUE_TAGS
@@ -1469,7 +1491,7 @@ class _Reader:
             balance = (
                 primary or _LIABILITIES <= tags or {"Assets", "Liabilities"} <= tags
             )
-            main_income = income = earnings = False
+            main_income = income = earnings = bank = False
         statement_rows = _STATEMENT_ROWS if primary else _INCOME_ROWS if income else {}
         if groups := self.components.get((ctx, table)):
             yield from _components(ctx, groups, amounts)
@@ -1508,7 +1530,17 @@ class _Reader:
                     yield ctx, name, (rank, value)
                 continue
             row = statement_rows.get(tag)
-            if row and (not row[1] or re.fullmatch(row[1], caption(node))):
+            if (
+                bank
+                and tag == "InterestRevenueExpense"
+                and caption(node) == "net interest income"
+            ):
+                name, rank = "net_interest_income", 0
+            elif (
+                bank and name == "operating_income" and caption(node) == "total income"
+            ):
+                name, rank = "revenue", 0
+            elif row and (not row[1] or re.fullmatch(row[1], caption(node))):
                 name, rank = row[0], 0
                 if tag == "InterestExpenseNet":
                     value = -value
@@ -1604,7 +1636,8 @@ class _Reader:
             elif name in _RANKED:
                 if name == "cost_of_revenue" and table is None and _in_note(node):
                     continue
-                rank = rank == _ADJUSTED, not (primary or main_income), rank
+                secondary = not (primary or main_income) or _in_note(node)
+                rank = rank == _ADJUSTED, secondary, rank
             elif name == "revenue":
                 if tag == "Revenues" and _TAX_EQUIVALENT in tags:
                     continue
@@ -1623,7 +1656,11 @@ class _Reader:
                     label,
                 ):
                     continue
-                if "net of sales" in label or "net of proceeds" in label:
+                if (
+                    "net of sales" in label
+                    or "net of proceeds" in label
+                    or "purchase and sale" in label
+                ):
                     name = "net_capex"
             elif (
                 name == "continuing_operating_cash_flow"

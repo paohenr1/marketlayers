@@ -33,6 +33,7 @@ from .models import (
 from .reader import BALANCE_TAGS, CASH_PARTS, FLOW_FIELDS
 
 _BALANCES = BALANCE_TAGS.keys() | {
+    "period_end_cash",
     "crypto_assets",
     "licenses",
     "trademarks",
@@ -68,7 +69,6 @@ _SPLIT_FIELDS = {
     "closing_price",
 }
 _FLOWS = (FLOW_FIELDS - _SPLIT_FIELDS - {"statutory_tax_rate", "stock_split_ratio"}) | {
-    "net_interest_income",
     "common_dividends_with_equivalents",
     "ordinary_dividends_paid",
     "income_da",

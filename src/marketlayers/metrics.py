@@ -204,6 +204,7 @@ def cash(facts):
     )
     if unrestricted is not None and unrestricted >= 0:
         return unrestricted
+    return facts.get("period_end_cash")
 
 
 def parent_equity(facts):

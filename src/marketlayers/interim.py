@@ -10,6 +10,7 @@ from lxml import etree
 from .models import quarter_span
 from .reader import (
     ASSET_PURCHASE,
+    BEFORE_CREDIT_LOSSES,
     BORROWING_TOTAL,
     CAPEX_LABELS,
     COST_LABELS,
@@ -70,6 +71,7 @@ _BALANCE = _fields(
 _CASH = _fields(
     **DA_LABELS,
     **CAPEX_LABELS,
+    period_end_cash=r"cash and cash equivalents (?:[-–—] )?(?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)",
     dividends_paid="(?:cash )?dividends paid",
     operating_cash_flow=r"(?:net )?cash(?: flows?| (?:in|out)flow(?:/\(outflow\))?)? (?:provided (?:\(used\) )?(?:by|from|in)|from|generated (?:by|from|in)|used (?:in|by)) operating activities|(?:net )?cash provided by operations",
     free_cash_flow=r"free cash flow(?: \(non-(?:u\.s\. )?gaap(?: measure)?\))?",
@@ -299,7 +301,7 @@ def _align(heads):
             heads[index] = heads[first][0], heads[last][1], text
 
 
-def _statement(table, title, start, end, currency, anchored):
+def _statement(table, title, start, end, year):
     rows = _rows(table)
     heads = []
     for row in rows:
@@ -331,7 +333,9 @@ def _statement(table, title, start, end, currency, anchored):
         text = text[match.start() :]
         if re.search(r"\bconsolidated (?:in|into) (?:the |our )?$", lead) or text[
             len(match[0]) :
-        ].startswith((".", ",", ";", " captions", " components", " information")):
+        ].startswith(
+            (".", ",", ";", " to ", " captions", " components", " information")
+        ):
             return
         priority = 0 if re.search(r"\bconsolidated\b", lead[-55:]) else 1
     else:
@@ -378,6 +382,8 @@ def _statement(table, title, start, end, currency, anchored):
         r"\b(?:by segment|per segment|pro forma|parent company only|vs)\b", text
     ):
         return
+    currency = year.currency
+    anchored = "revenue" in year.facts
     money = currency_codes(text)
     if not money and scale == 7 and currency != "INR":
         return
@@ -420,6 +426,7 @@ def _statement(table, title, start, end, currency, anchored):
     section = heads[-1][2].rstrip(":") if heads else ""
     previous = ""
     sales = False
+    bank = kind == "income" and "net_interest_income" in year.facts
     body = chain([row], rows)
     groups = []
     if kind == "balance":
@@ -459,11 +466,15 @@ def _statement(table, title, start, end, currency, anchored):
             label_cell = (0, 1, section)
             section = ""
         left, right, label = label_cell
-        label = re.sub(
-            r"\s*\((?:notes? )?(?:\d[^)]*|[ivx]+)\)|/?\((?:loss|income|profit|used in)\)/?|,",
-            "",
-            label,
-        ).strip(" :")
+        label = (
+            re.sub(
+                r"\s*\((?:notes? )?(?:\d[^)]*|[ivx]+)\)|/?\((?:loss|income|profit|used in)\)/?|,",
+                "",
+                label,
+            )
+            .strip(" :")
+            .lstrip("-–— ")
+        )
         label = re.sub(r"\s+\d+(?:,\d+)*$", "", " ".join(label.rstrip("-+").split()))
         if label == "total" and re.fullmatch("total non[- ]?current assets", previous):
             label = "total assets"
@@ -494,6 +505,11 @@ def _statement(table, title, start, end, currency, anchored):
             label = section + " " + label
         if kind == "income" and "cost" in label:
             label = cost_label(label)
+        if bank:
+            if label == "total income" or re.fullmatch(BEFORE_CREDIT_LOSSES, label):
+                label = "revenue"
+            elif sales and label == "net operating income":
+                continue
         field = fields.fullmatch(label)
         if not field and priority == 2:
             field = _CASH.fullmatch(label)
@@ -607,6 +623,8 @@ def _statement(table, title, start, end, currency, anchored):
                 if not number:
                     yield dates, name, Decimal(0), 2
                     continue
+                if name == "period_end_cash":
+                    dates = None, dates[1]
                 value = Decimal(
                     re.sub("[, ]", "", number[1].replace("–", "-").replace("−", "-"))
                 )
@@ -674,7 +692,7 @@ def read_interim(document, year, start, end, cover=None):
         if node.tag == "table":
             title = " ".join(recent)[-420:]
             for dates, name, value, priority in _statement(
-                node, title, start, end, year.currency, "revenue" in year.facts
+                node, title, start, end, year
             ):
                 ctx = _Context(year.cik, *dates)
                 key = ctx, "income_da" if name == "cash_flow_da" else name
