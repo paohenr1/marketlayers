@@ -130,6 +130,13 @@ amount is missing, assume zero. This can misstate the parent's share.
 
 Use consolidated revenue or net sales. A component such as product sales
 represents the total only if it covers the entire business.
+If there is no explicit revenue total, use a reported subtotal that
+combines sales and other operating income before costs. Exclude a subtotal
+that contains only other income. Keep operating profit after costs separate.
+
+When investing is the entire business, use reported total investment
+income before expenses as revenue. Exclude incidental investment returns,
+gains on disposals and net investment income after expenses.
 
 For banks, use reported net revenue on the requested accounting basis, even
 when the components appear in a different table. If the only total is on a

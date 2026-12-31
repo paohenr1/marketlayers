@@ -84,7 +84,7 @@ _CASH = _fields(
     **CAPEX_LABELS,
     period_end_cash=r"cash and cash equivalents (?:[-–—] )?(?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)",
     dividends_paid="(?:cash )?dividends paid",
-    operating_cash_flow=r"(?:net )?cash(?: flows?| (?:in|out)flow(?:/\(outflow\))?)? (?:provided (?:\(used\) )?(?:by|from|in)|from|generated (?:by|from|in)|used (?:in|by)) operating activities|(?:net )?cash provided by operations",
+    operating_cash_flow=r"(?:net )?cash(?: flows?| (?:in|out)flow(?:/\(outflow\))?)? (?:provided (?:\(used\) )?(?:by|from|in)|from(?:/\(used\) in)?|generated (?:by|from|in)|used (?:in|by)) operating activities|(?:net )?cash provided by operations",
     free_cash_flow=r"free cash flow(?: \(non-(?:u\.s\. )?gaap(?: measure)?\))?",
     asset_purchase=ASSET_PURCHASE,
 )
@@ -468,13 +468,13 @@ def _statement(table, title, start, end, year):
     gross_interest = False
     if kind == "income" and re.fullmatch(r"revenues?,? net of .+", section):
         section = "revenue"
-    if (
+    sales_before_costs = (
         kind == "income"
         and priority < 2
         and SALES_LINE.fullmatch(row[0][2])
         and not EXPENSE_LINE.search(row[0][2])
-        and (following := next(rows, None))
-    ):
+    )
+    if sales_before_costs and (following := next(rows, None)):
         if EXPENSE_LINE.search(following[0][2]):
             row[0] = (*row[0][:2], "revenue")
         rows = chain([following], rows)
@@ -574,6 +574,8 @@ def _statement(table, title, start, end, year):
         ):
             label = "gross profit"
         if bank:
+            if re.fullmatch(r"interest income/ ?\(charges\)", label):
+                label = "net interest income"
             if label.startswith(
                 ("interest earned", "interest income", "total interest income")
             ):
@@ -588,7 +590,14 @@ def _statement(table, title, start, end, year):
                 continue
         if kind == "shares" and "share" not in label:
             continue
-        field = fields.fullmatch(label) if kind != "shares" else None
+        if sales_before_costs and EXPENSE_LINE.search(label):
+            sales_before_costs = False
+        combined = sales_before_costs and label == "total operating income"
+        field = (
+            fields.fullmatch("revenue" if combined else label)
+            if kind != "shares"
+            else None
+        )
         if not field and priority == 2 and kind == "income":
             field = _CASH.fullmatch(label)
         part = False
@@ -600,6 +609,7 @@ def _statement(table, title, start, end, year):
                 sales = True
                 rank = (
                     priority,
+                    bool(combined),
                     not (
                         label.endswith("and other income")
                         or label.startswith("net ")

@@ -453,7 +453,10 @@ def _resolve(candidates):
     total = result.pop("liabilities_and_equity", None)
     if segment is not None and total == segment:
         result.setdefault("total_assets", segment)
+    bank_income = result.pop("bank_income", None)
     if "noninterest_income" in result or "net_interest_income" in result:
+        if bank_income is not None:
+            result.setdefault("revenue", bank_income)
         if "interest_income_expense_net" in result:
             result.setdefault(
                 "net_interest_income", result.pop("interest_income_expense_net")
@@ -604,7 +607,12 @@ FLOW_FIELDS = FLOW_TAGS.keys() | {
 _EXTENSIONS = (
     _STATEMENT_ROWS.keys()
     | _INCOME_ROWS.keys()
-    | {_TAX_EQUIVALENT, "InterestRevenueExpense"}
+    | {
+        _TAX_EQUIVALENT,
+        "InterestRevenueExpense",
+        "GrossInvestmentIncomeOperating",
+        "NetInvestmentIncome",
+    }
 )
 _TAGS = dict.fromkeys(
     _BALANCE
@@ -1592,6 +1600,15 @@ class _Reader:
                 name, rank, unit = loan, 0, "money"
             if actual != unit or (not namespace and not node.nsmap.get(prefix)):
                 continue
+            if (
+                name == "revenue"
+                and member.startswith("segment:ProductOrServiceAxis:")
+                and re.fullmatch(
+                    "total (?:net )?(?:revenues?|sales)", self.caption(node)
+                )
+            ):
+                ctx = ctx._replace(member="")
+                rank = _SALES_COMPONENT
             if ctx.member:
                 if member in _SHARE_COLUMNS:
                     if unit != "shares" or ctx.start or ctx.end != cover.end:
@@ -1620,7 +1637,9 @@ class _Reader:
             primary = bool(tags & _OPERATING_TOTALS and tags & _INVESTING_TOTALS)
             earnings = bool(tags & _EARNINGS)
             tax = "IncomeTaxExpenseBenefit" in tags
-            bank = (tax or earnings) and {
+            bank = (
+                tax or earnings or "RevenueFromInterest" in tags and not _in_note(table)
+            ) and {
                 "InterestRevenueExpense",
                 "InterestExpense",
             } <= tags
@@ -1691,12 +1710,30 @@ class _Reader:
                 yield ctx, "consolidated_net_income", (1, value)
                 if name == "noncontrolling_income":
                     continue
+            if income and tag == "GrossProfit" and caption(node) == "total income":
+                yield ctx, "bank_income", (0, value)
             if (
-                bank
-                and tag == "InterestRevenueExpense"
-                and caption(node) == "net interest income"
+                tag == "InterestRevenueExpense"
+                and (bank or income and "OperatingIncomeLoss" in tags)
+                and caption(node) in {"net interest income", "interest income charges"}
             ):
-                name, rank = "net_interest_income", 0
+                name = "net_interest_income" if bank else "interest_income_expense_net"
+                rank = 0
+            elif (
+                earnings
+                and tag == "GrossInvestmentIncomeOperating"
+                and "NetInvestmentIncome" in tags
+                and caption(node) == "total investment income"
+                and not _in_note(node)
+            ) or (
+                income
+                and tag == "RevenueAndOperatingIncome"
+                and "OperatingIncomeLoss" in tags
+                and caption(node) == "total operating income"
+                and rows[0][2] == "revenue"
+                and SALES_LINE.fullmatch(caption(rows[0][1]))
+            ):
+                name, rank = "revenue", _SALES_COMPONENT + 1
             elif (
                 bank and name == "operating_income" and caption(node) == "total income"
             ):
