@@ -102,7 +102,7 @@ BALANCE_TAGS = {
     "other_intangibles": "IntangibleAssetsNetExcludingGoodwill",
     "finite_intangibles": "FiniteLivedIntangibleAssetsNet",
     "indefinite_intangibles": "IndefiniteLivedIntangibleAssetsExcludingGoodwill",
-    "total_assets": "Assets",
+    "total_assets": "Assets LiabilitiesAndStockholdersEquity",
     "current_assets": "AssetsCurrent",
     "cash_and_equivalents": "CashAndCashEquivalentsAtCarryingValue",
     "cash_including_restricted": "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
@@ -253,7 +253,7 @@ _PARTS = {
         "SegmentDiscontinuedOperationsMember": "discontinued_operating_cash_flow",
     },
     "LegalEntityAxis": {},
-    "ConsolidationItemsAxis": {"OperatingSegmentsMember": "segment_assets"},
+    "ConsolidationItemsAxis": {"OperatingSegmentsMember": "operating_segments"},
     "StatementBusinessSegmentsAxis": {},
     "PropertyPlantAndEquipmentByTypeAxis": {},
     "ConsolidatedEntitiesAxis": {},
@@ -346,16 +346,16 @@ def _context(node):
     if segment is not None:
         if len(segment) == 1:
             member = _member(segment[0])
+            if member is None or member == "operating_segments":
+                return
         elif len(segment) == 2:
             a, b = map(_member, segment)
-            member = (
-                b if a == "segment_assets" else a if b == "segment_assets" else None
-            )
+            if "operating_segments" not in (a, b):
+                return
+            member = b if a == "operating_segments" else a
             if not member or not member.startswith(("segment:", "excluding")):
                 return
         else:
-            return
-        if member is None:
             return
     cik = entity.findtext(_X + "identifier", "").strip()
     if not re.fullmatch(r"[0-9]{1,10}", cik):
@@ -459,10 +459,6 @@ def _resolve(candidates):
     column = result.pop("common_stock_column", None)
     if column is not None and "treasury_shares" not in result:
         result.setdefault("common_shares", column)
-    segment = result.pop("segment_assets", None)
-    total = result.pop("liabilities_and_equity", None)
-    if segment is not None and total == segment:
-        result.setdefault("total_assets", segment)
     bank_income = result.pop("bank_income", None)
     if "noninterest_income" in result or "net_interest_income" in result:
         if bank_income is not None:
@@ -480,7 +476,7 @@ def _resolve(candidates):
     return result
 
 
-_BALANCE = {"Assets", "LiabilitiesAndStockholdersEquity"}
+_BALANCE = set(BALANCE_TAGS["total_assets"].split())
 _INCOME = {
     FLOW_TAGS[k] for k in ("gross_profit", "operating_income", "parent_net_income")
 }
@@ -628,8 +624,7 @@ _EXTENSIONS = (
     }
 )
 _TAGS = dict.fromkeys(
-    _BALANCE
-    | _CONTINUING_SECTIONS
+    _CONTINUING_SECTIONS
     | _EXTENSIONS
     | {_PRINCIPAL_SCHEDULE, *_ISSUANCE_COSTS, "LiabilitiesNoncurrent"},
     (None, 0, "money"),
@@ -1385,7 +1380,6 @@ def _only_sales(node, label):
 
 _MEMBER_FIELD = {
     "noncontrolling_equity": "consolidated_equity",
-    "segment_assets": "total_assets",
     "subsequent": "stock_split_ratio",
     **dict.fromkeys(_LEASES.values(), "finance_leases"),
     **dict.fromkeys(
@@ -2159,14 +2153,9 @@ class _Reader:
                     continue
                 if member == "noncontrolling_equity":
                     yield ctx, member, (1, value)
-                elif member == "segment_assets":
-                    if self.caption(node) == "total assets":
-                        yield ctx, member, (0, value)
                 elif table is not None:
                     self.components[ctx, table][name].append((member, value))
                 continue
-            if tag == "LiabilitiesAndStockholdersEquity" and not ctx.start:
-                yield ctx, "liabilities_and_equity", (0, value)
             if not ctx.start and table is not None:
                 if tag == "Assets" and (col := _column_end(node)):
                     self.balance_dates.setdefault(table, {})[col] = ctx

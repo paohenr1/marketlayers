@@ -302,6 +302,9 @@ assume zero spending when no amount qualifies. Net or partial spending can
 overstate free cash flow. Bundled investments can understate it. Negative free
 cash flow is valid.
 
+If the total assets row is unavailable, use the reported consolidated
+total of liabilities and equity for that date. Do not sum individual items.
+
 For cash balances, prefer unrestricted cash and equivalents.
 From a combined cash balance, deduct restricted cash once if known.
 Otherwise use the combined balance, which can overstate available cash.
