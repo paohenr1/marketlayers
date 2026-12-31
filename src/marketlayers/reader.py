@@ -329,6 +329,10 @@ class _Context(NamedTuple):
     end: date
     member: str = ""
 
+    @property
+    def annual(self):
+        return self.start is not None and 364 <= (self.end - self.start).days + 1 <= 371
+
 
 def _context(node):
     entity = node.find(_X + "entity")
@@ -1386,6 +1390,32 @@ def _components(ctx, groups, amounts):
         yield ctx, field, (float("inf"), sum(values.values()))
 
 
+def _column_end(node):
+    cell = next(node.iterancestors("{*}td", "{*}th"), None)
+    if cell is None:
+        return
+    end = 0
+    for col in chain([cell], cell.itersiblings(preceding=True)):
+        width = col.get("colspan", "1")
+        if not width.isdecimal():
+            return
+        end += int(width)
+    return end
+
+
+def _annual_heading(table):
+    labels = []
+    for row in table.iter("{*}tr"):
+        if next(row.iter(_IX + "nonFraction"), None) is not None:
+            labels.extend(_labels(row))
+            break
+        labels.extend(row.itertext())
+    header = " ".join(" ".join(labels).lower().split())
+    return re.search(r"\b(?:fiscal years?|years? ended)\b", header) and not re.search(
+        r"quarter|months?|weeks?|\b(?:q[1-4]|[1-4]q)\b", header
+    )
+
+
 class _Reader:
     def __init__(self, lease_locations):
         self.foreign_revenue = False
@@ -1412,6 +1442,7 @@ class _Reader:
 
     def facts(self, doc, contexts, cover, units, period):
         investing = set()
+        annual = cover.annual
         for node in doc.iter(_IX + "nonFraction"):
             ctx = contexts.get(node.get("contextRef"))
             if ctx is None or ctx.cik != cover.cik or ctx.member in _PRODUCT_COSTS:
@@ -1424,7 +1455,11 @@ class _Reader:
                 if (
                     period
                     and tag not in _ISSUED
-                    and (ctx.end != period.end or ctx.start not in (None, period.start))
+                    and (
+                        ctx.end != period.end
+                        or not annual
+                        and ctx.start not in (None, period.start)
+                    )
                 ):
                     continue
             namespace = None
@@ -1980,6 +2015,25 @@ class _Reader:
                         self.lease_locations[ctx, name].add("debt")
             statements[ctx, table].append((tag, node, name, rank, value))
 
+        if cover.annual:
+            for ctx, table in list(statements):
+                if not (
+                    ctx.start
+                    and quarter_span(ctx.start, ctx.end)
+                    and table is not None
+                    and _annual_heading(table)
+                ):
+                    continue
+                rows = statements.pop((ctx, table))
+                matches = [
+                    group
+                    for (year, source), group in statements.items()
+                    if source is table and year.end == ctx.end and year.annual
+                ]
+                if len(matches) == 1:
+                    yearly = matches[0]
+                    columns = {_column_end(r[1]) for r in yearly} - {None}
+                    yearly.extend(r for r in rows if _column_end(r[1]) in columns)
         self.net_periods = {
             ctx
             for (ctx, table), rows in statements.items()

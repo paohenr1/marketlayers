@@ -55,7 +55,15 @@ Ratios and growth rates are decimal fractions.
 For Inline XBRL, use the cover's reporting date and its consolidated duration context.
 When the reporting date tag is absent, use the unique consolidated duration
 attached to the fiscal period focus. A conflicting date or ambiguous period
-still prevents selection. Equivalent US GAAP and IFRS tags feed the same
+still prevents selection.
+
+In an annual filing, a table headed only by fiscal years can contain a
+quarterly tag on an annual amount. Use the annual period when the other
+rows in the same column establish a single fiscal year with the same end
+date. Otherwise omit the conflicting amount. This correction does not apply
+to tables that present both annual and interim results.
+
+Equivalent US GAAP and IFRS tags feed the same
 calculations. A combined goodwill and intangible asset balance takes
 priority over its components when calculating tangible book value.
 
