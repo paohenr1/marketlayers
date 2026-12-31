@@ -92,7 +92,7 @@ FLOW_TAGS = {
     "stock_split_ratio": "StockholdersEquityNoteStockSplitConversionRatio1",
 }
 BALANCE_TAGS = {
-    "common_shares": "CommonStockSharesOutstanding EntityCommonStockSharesOutstanding",
+    "common_shares": "CommonStockSharesOutstanding EntityCommonStockSharesOutstanding NumberOfSharesOutstanding",
     "issued_shares": "CommonStockSharesIssued",
     "treasury_shares": "TreasuryStockCommonShares TreasuryStockShares",
     "preferred_equity": "PreferredStockValue",
@@ -241,6 +241,8 @@ def _number(node):
 
 _SRT = ("http://fasb.org/srt/", "https://fasb.org/srt/")
 _AXIS_NS = {
+    "ClassesOfShareCapitalAxis": _IFRS,
+    "ComponentsOfEquityAxis": _IFRS,
     "ContinuingAndDiscontinuedOperationsAxis": _IFRS,
     "ConsolidationItemsAxis": _SRT,
     "ProductOrServiceAxis": _SRT,
@@ -249,7 +251,14 @@ _AXIS_NS = {
 }
 _EXPLICIT_MEMBER = "{http://xbrl.org/2006/xbrldi}explicitMember"
 _PARTS = {
-    "ContinuingAndDiscontinuedOperationsAxis": {},
+    "ClassesOfShareCapitalAxis": {"OrdinarySharesMember": "common_shares"},
+    "ComponentsOfEquityAxis": {
+        "IssuedCapitalMember": "common_shares",
+        "SharePremiumMember": "common_shares",
+    },
+    "ContinuingAndDiscontinuedOperationsAxis": {
+        "AggregateContinuingAndDiscontinuedOperationsMember": "",
+    },
     "StatementOperatingActivitiesSegmentAxis": {
         "SegmentContinuingOperationsMember": "continuing_operating_cash_flow",
         "SegmentDiscontinuedOperationsMember": "discontinued_operating_cash_flow",
@@ -295,15 +304,11 @@ def _member(part):
         return
     ns = part.nsmap
     uri = ns.get(source)
-    if not uri or not ns.get(prefix, "").startswith(_AXIS_NS.get(axis, _GAAP)):
+    expected = _AXIS_NS.get(axis, _GAAP)
+    if not uri or not ns.get(prefix, "").startswith(expected):
         return
-    if axis == "ContinuingAndDiscontinuedOperationsAxis":
-        if (
-            uri.startswith(_IFRS)
-            and tag == "AggregateContinuingAndDiscontinuedOperationsMember"
-        ):
-            return ""
-        return
+    if expected == _IFRS:
+        return _PARTS[axis].get(tag) if uri.startswith(_IFRS) else None
     if axis == "LegalEntityAxis":
         if re.fullmatch(
             r"[Cc]onsolidated(?:[A-Z][a-z]+)?(?:Entity|Group|Company)Member", tag
@@ -698,6 +703,8 @@ _IFRS_EQUIVALENTS = {
     "IncomeTaxExpenseContinuingOperations": "IncomeTaxExpenseBenefit",
     "BasicEarningsLossPerShare": "EarningsPerShareBasic",
     "DilutedEarningsLossPerShare": "EarningsPerShareDiluted",
+    "WeightedAverageShares": FLOW_TAGS["basic_shares"],
+    "NumberOfSharesIssued": BALANCE_TAGS["issued_shares"],
     "DividendsPaidClassifiedAsFinancingActivities": "PaymentsOfDividends",
     "DividendsPaidClassifiedAsOperatingActivities": "PaymentsOfDividends",
     "AdjustmentsForDepreciationAndAmortisationExpense": "DepreciationAndAmortization",
@@ -1628,6 +1635,14 @@ class _Reader:
             if tag in _IFRS_EQUIVALENTS:
                 namespace = node.nsmap.get(prefix, "")
                 if namespace.startswith(_IFRS):
+                    if tag == "WeightedAverageShares" and member == "common_shares":
+                        ctx = ctx._replace(member="")
+                    if (
+                        tag == "NumberOfSharesIssued"
+                        and _in_note(node)
+                        and "share capital" not in self.prose(node, "{*}td", "{*}p")
+                    ):
+                        continue
                     if tag == "Borrowings":
                         scope = " ".join(
                             p.get("name", "")
@@ -1763,6 +1778,8 @@ class _Reader:
                     )
                 ):
                     continue
+            elif not member and tag == "NumberOfTreasurySharesOutstanding":
+                name, rank, unit = "treasury_shares", 1, "shares"
             elif not member and not unit and _BORROWING_TAG.search(tag):
                 if (
                     tag in _ISSUED_DEBT
@@ -1778,6 +1795,22 @@ class _Reader:
                     name, rank, unit = loan, 0, "money"
             if actual != unit or (not namespace and not node.nsmap.get(prefix)):
                 continue
+            if tag == "NumberOfSharesOutstanding":
+                if _in_note(node) and (
+                    not re.search(
+                        r"outstanding|balance|end of|^as of |^total shares$",
+                        self.caption(node),
+                    )
+                    or not member
+                    and (
+                        ctx.end != cover.end
+                        or "preferred" in self.prose(node, "{*}table")
+                    )
+                ):
+                    continue
+                if member == "common_shares":
+                    ctx = ctx._replace(member="")
+                    rank = 1
             if (
                 name == "revenue"
                 and member.startswith("segment:ProductOrServiceAxis:")
