@@ -673,7 +673,12 @@ _EXTENSIONS = (
 _TAGS = dict.fromkeys(
     _CONTINUING_SECTIONS
     | _EXTENSIONS
-    | {_PRINCIPAL_SCHEDULE, *_ISSUANCE_COSTS, "LiabilitiesNoncurrent"},
+    | {
+        _PRINCIPAL_SCHEDULE,
+        *_ISSUANCE_COSTS,
+        "LiabilitiesNoncurrent",
+        "NonoperatingIncomeExpense",
+    },
     (None, 0, "money"),
 ) | {
     tag: (name, rank, _unit(name))
@@ -1943,14 +1948,21 @@ class _Reader:
             ):
                 name, rank = "revenue", 0
             elif (
-                tag == "OperatingExpense"
+                tag in {"OperatingExpense", "OperatingExpenses"}
                 and earnings
-                and "GrossProfit" in tags
                 and not before_gross
                 and "OperatingIncomeLoss" not in tags
-                and re.fullmatch(OPERATING_EXPENSES, caption(node))
+                and (
+                    re.fullmatch(OPERATING_EXPENSES, caption(node))
+                    or caption(node) == "total expenses"
+                    and "NonoperatingIncomeExpense" in tags
+                )
             ):
-                name = "operating_expenses"
+                name = (
+                    "operating_expenses"
+                    if tags & _COST_TOTALS
+                    else "costs_and_expenses"
+                )
             elif tag in _FINANCE_TAGS:
                 if not earnings or bank or _in_note(node):
                     continue
@@ -2023,6 +2035,14 @@ class _Reader:
                 name = _loan_part(name, tag, tags, current)
             if name == "other_cost_of_revenue" and (
                 not income or caption(node) == "other operating expenses"
+            ):
+                continue
+            if (
+                name in {"continuing_income", "operating_expenses"}
+                and not main_income
+                and table is not None
+                and _in_note(node)
+                and "continuing" not in caption(node)
             ):
                 continue
             if (
@@ -2138,8 +2158,15 @@ class _Reader:
                 label = caption(node)
                 if label == "interest income":
                     name, rank = "interest_income", 3
-                elif ("interest margin" in label and not income) or (
-                    "other" in label and "debt" not in label
+                elif (
+                    (
+                        "net interest revenue" in label
+                        and tags.isdisjoint(
+                            {"InterestExpenseOperating", "NoninterestIncome"}
+                        )
+                    )
+                    or ("interest margin" in label and not income)
+                    or ("other" in label and "debt" not in label)
                 ):
                     continue
                 elif main_income and not _in_note(node):
