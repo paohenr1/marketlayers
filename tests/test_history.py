@@ -105,7 +105,8 @@ def test_trailing_recast_requires_compatible_annual_per_metric():
     assert calculate_metrics(history.annual[0])["gross_profit"] == 26348
     stale = Report(current, comparatives=(prior,))
     interim = History((Report(prior), Report(annual), stale, updated)).trailing[-2]
-    assert interim.facts == {"operating_cash_flow": 270}
+    assert interim.facts == {"operating_cash_flow": 270, "revenue": 56002}
+    assert "revenue" in interim.calculated
     with pytest.raises(ValueError):
         trailing_year(prior, annual, current._replace(start="2024-01-02"))
 

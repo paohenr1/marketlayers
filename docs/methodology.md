@@ -615,6 +615,12 @@ No further proof of compatibility is required. Keep closing balances,
 calculate missing ratios from trailing amounts and exclude EPS and
 weighted-average shares from sums.
 
+If a revision blocks both routes for an additive measure, keep its last
+complete calculation for the same dates on a comparable basis. Use only
+the reports already available. Never combine a revised annual figure with
+incompatible interim figures. Keep other measures on their latest available
+basis. The recovered amount can differ from later restatements.
+
 When neither flow calculation is available, keep the closing balances
 at a confirmed regular quarter-end. Use the preceding twelve months or
 52 weeks on the same calendar as the standalone quarter. Skip ambiguous

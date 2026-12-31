@@ -514,10 +514,11 @@ class History:
         self.periods = periods = {}
         self.revised = defaultdict(dict)
         self.confirmed = defaultdict(dict)
+        self._recasts = defaultdict(set)
         applied = set()
         currency_basis = None
         year = None
-        for report in reports:
+        for index, report in enumerate(reports):
             filing = report.filing
             same_currency(
                 reports[0].filing,
@@ -625,6 +626,7 @@ class History:
                             changes[k] = currency_basis
                 if changes:
                     self.revised[dates].update(changes)
+                    self._recasts[index].add(p.end)
             if is_annual(filing):
                 year = filing
         self.annual = tuple(
@@ -798,24 +800,25 @@ class History:
                 result.append(quarter)
         return tuple(result)
 
-    @cached_property
-    def trailing(self) -> tuple[Period, ...]:
+    def _trailing(self, ends=None):
         by_start, reported, years, periods = self._calendar
         quarters = self.quarterly if len(periods) >= 4 else ()
         stops = {q.end: i for i, q in enumerate(quarters, 1) if i >= 4}
         amounts = {}
-        result = []
         for current in periods:
+            if ends is not None and current.end not in ends:
+                continue
             quarter = reported.get(current.end)
             if is_annual(current):
-                result.append(_with_quarter_shares(current, quarter))
+                yield _with_quarter_shares(current, quarter), False
                 continue
             baseline = None
             comparison = None
+            conflict = False
             if year := years.get(current.start):
                 for prior in by_start[year.start]:
                     if 364 <= _days(prior.end, current.end) - 1 <= 371:
-                        compatible, _ = self._compatible(prior, year, current)
+                        compatible, conflict = self._compatible(prior, year, current)
                         baseline = trailing_year(compatible, year, current)
                         comparison = compatible, year, current
                         break
@@ -825,6 +828,7 @@ class History:
                     not baseline or baseline.start == four[0].start
                 ):
                     first, blocked = self._compatible(*four)
+                    conflict = conflict or blocked
                     summed = _trailing_amounts(
                         (first, *four[1:]), first.start, baseline
                     )
@@ -847,5 +851,45 @@ class History:
             if not baseline:
                 baseline = _closing_period(current, self.annual, 4)
             if baseline and baseline.facts:
-                result.append(_with_quarter_shares(baseline, quarter))
+                yield _with_quarter_shares(baseline, quarter), conflict
+
+    @cached_property
+    def trailing(self) -> tuple[Period, ...]:
+        result = []
+        missing = {}
+        for period, conflict in self._trailing():
+            if conflict:
+                amounts = _income_amounts(period.facts)
+                if gaps := {k for k, v in amounts.items() if v is None}:
+                    missing[period.end] = len(result), gaps, amounts
+            result.append(period)
+        for index, changed in reversed(self._recasts.items()):
+            if not missing or self.reports[index].filing.end <= min(missing):
+                break
+            relevant = {
+                end
+                for end, (i, _, _) in missing.items()
+                if any(day <= end and _next(day) >= result[i].start for day in changed)
+            }
+            if not relevant:
+                continue
+            previous = History(self.reports[:index])
+            for period, _ in previous._trailing(relevant):
+                i, gaps, amounts = missing[period.end]
+                latest = result[i]
+                if period.start != latest.start:
+                    continue
+                values = _income_amounts(period.facts)
+                added = {k: values[k] for k in gaps if values[k] is not None}
+                if not added:
+                    continue
+                gaps.difference_update(added)
+                current = _income_amounts(latest.facts | added)
+                for key, value in amounts.items():
+                    if value is not None and value != current[key]:
+                        added[key] = value
+                latest.facts.update(added)
+                result[i] = latest._replace(calculated=latest.calculated.union(added))
+                if not gaps:
+                    del missing[period.end]
         return tuple(result)
