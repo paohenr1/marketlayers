@@ -422,7 +422,10 @@ def _valuation(facts, equity, net_debt, price):
     if count is None:
         count = _first(facts, "basic_shares", "quarterly_basic_shares")
     if per_share is None and book is not None and count is not None and count > 0:
-        per_share = book / count
+        common_book = book - facts.get("general_partner_equity", 0)
+        if "preferred_equity" not in facts:
+            common_book -= facts.get("preferred_partner_equity", 0)
+        per_share = common_book / count
     yield "tangible_book_value_per_share", per_share
 
     market = facts.get("market_cap") if price is None else None

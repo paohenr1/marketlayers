@@ -52,7 +52,6 @@ _BALANCES = BALANCE_TAGS.keys() | {
     "additional_borrowings",
     "total_borrowings",
     "converted_common_shares",
-    "pooled_common_shares",
     "closing_price",
 }
 _CASH_FLOWS = {"operating_cash_flow", "investing_cash_flow", "financing_cash_flow"}
@@ -60,6 +59,7 @@ _OWNERSHIP = {"parent_net_income", "consolidated_net_income", "noncontrolling_in
 _DA_TOTALS = {"cash_flow_da", "income_da", "note_da", "depreciation_and_amortization"}
 _EPS = {"basic_eps", "diluted_eps"}
 _SHARES = {
+    "pooled_common_shares",
     "basic_shares",
     "diluted_shares",
     "common_shares",

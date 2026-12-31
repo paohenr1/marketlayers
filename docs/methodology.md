@@ -95,6 +95,7 @@ identify every company-defined measure or extract untagged amounts reliably.
 | Per share | `basic_eps`, `diluted_eps`, `basic_shares`, `diluted_shares` |
 | Dividends | `common_income`, `common_dividends_paid`, `common_dividends_with_equivalents`, `dividends_paid`, `ordinary_dividends_paid`, `preferred_dividends_paid`, `preferred_income_claim`, `preferred_dividends`, `common_dividends_declared`, `common_cash_dividends_declared`, `dividend_per_share`, `declared_dividend_per_share` |
 | Equity | `common_shares`, `issued_shares`, `treasury_shares`, `preferred_equity`, `noncontrolling_equity`, `goodwill_and_intangibles`, `goodwill`, `other_intangibles`, `finite_intangibles`, `indefinite_intangibles`, `crypto_assets`, `licenses`, `trademarks`, `residual_intangibles` |
+| Partnership claims | `general_partner_equity`, `preferred_partner_equity` |
 | Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash`, `cash_equivalents`, `cash_including_restricted`, `restricted_cash`, `period_end_cash`, `total_liabilities`, `current_liabilities`, `working_capital`, `parent_equity`, `consolidated_equity` |
 | Earnings | `pretax_income`, `pretax_before_affiliates`, `equity_method_income`, `statutory_tax_rate`, `national_tax_rate`, `continuing_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `operating_interest_expense`, `interest_income`, `investment_income` |
 | Additional reported amounts | `ebit`, `ebitda`, `free_cash_flow`, `combined_interest_expense`, `net_finance_costs`, `finance_costs` |
@@ -461,6 +462,15 @@ quarter ending on the same date (`quarterly_basic_shares`). This can differ
 from the closing count. Never use diluted shares for this fallback or weighted-average
 shares for market capitalization.
 
+For partnerships, use outstanding common limited partner units as
+`pooled_common_shares` for book value per unit. Start with total tangible
+book value and subtract the signed general partner balance and any preferred
+unit capital included in that total. A general partner deficit increases the
+common partners' share. Skip preferred units already deducted as
+`preferred_equity` or reported outside partners' capital. This allocation
+leaves total tangible book value unchanged. Exclude subsidiary units when
+the parent reports shareholders' equity.
+
 Use share units stated on the count's row or heading, even when the
 XBRL scale disagrees. Apply that scale once. A money scale alone does not
 override a tagged share count.
@@ -475,7 +485,7 @@ units only.
 | Metric | Calculation |
 | --- | --- |
 | `tangible_book_value` | Parent equity less preferred equity, goodwill and other net intangibles |
-| `tangible_book_value_per_share` | Tangible book value divided by the selected common share count |
+| `tangible_book_value_per_share` | Tangible book value attributable to common holders divided by the corresponding share or unit count |
 | `market_cap` | Closing price times corresponding closing common shares |
 | `enterprise_value` | Market capitalization plus net debt, preferred equity and noncontrolling equity |
 

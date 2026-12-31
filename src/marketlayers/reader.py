@@ -96,6 +96,9 @@ BALANCE_TAGS = {
     "issued_shares": "CommonStockSharesIssued",
     "treasury_shares": "TreasuryStockCommonShares TreasuryStockShares",
     "preferred_equity": "PreferredStockValue",
+    "general_partner_equity": "GeneralPartnersCapitalAccount",
+    "preferred_partner_equity": "PreferredUnitsPreferredPartnersCapitalAccounts",
+    "pooled_common_shares": "LimitedPartnersCapitalAccountUnitsOutstanding",
     "noncontrolling_equity": "MinorityInterest PartnersCapitalAttributableToNoncontrollingInterest",
     "goodwill": "Goodwill",
     "goodwill_and_intangibles": "IntangibleAssetsAndGoodwill",
@@ -111,7 +114,8 @@ BALANCE_TAGS = {
     "restricted_cash": "RestrictedCashAndCashEquivalents",
     "total_liabilities": "Liabilities",
     "current_liabilities": "LiabilitiesCurrent",
-    "parent_equity": "StockholdersEquity PartnersCapital",
+    "parent_equity": "StockholdersEquity",
+    "partners_capital": "PartnersCapital",
     "consolidated_equity": "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest PartnersCapitalIncludingPortionAttributableToNoncontrollingInterest",
     "secured_debt": "SecuredDebt",
     "unsecured_notes": "UnsecuredDebt",
@@ -251,6 +255,8 @@ _AXIS_NS = {
 }
 _EXPLICIT_MEMBER = "{http://xbrl.org/2006/xbrldi}explicitMember"
 _PARTS = {
+    "LimitedPartnersCapitalAccountByClassAxis": {},
+    "PartnerTypeOfPartnersCapitalAccountAxis": {},
     "ClassesOfShareCapitalAxis": {"OrdinarySharesMember": "common_shares"},
     "ComponentsOfEquityAxis": {
         "IssuedCapitalMember": "common_shares",
@@ -309,6 +315,15 @@ def _member(part):
         return
     if expected == _IFRS:
         return _PARTS[axis].get(tag) if uri.startswith(_IFRS) else None
+    if axis in {
+        "LimitedPartnersCapitalAccountByClassAxis",
+        "PartnerTypeOfPartnersCapitalAccountAxis",
+    }:
+        if tag == "CommonUnitsMember":
+            return "common_units"
+        if tag.endswith("PreferredUnitsMember"):
+            return "preferred:" + tag
+        return
     if axis == "LegalEntityAxis":
         if re.fullmatch(
             r"[Cc]onsolidated(?:[A-Z][a-z]+)?(?:Entity|Group|Company)Member", tag
@@ -448,6 +463,13 @@ def _cover(metadata, contexts):
 
 def _resolve(candidates):
     result = {name: value for name, (_, value) in candidates.items()}
+    partners = result.pop("partners_capital", None)
+    if partners is not None and "parent_equity" not in result:
+        result["parent_equity"] = partners
+    else:
+        result.pop("pooled_common_shares", None)
+        result.pop("general_partner_equity", None)
+        result.pop("preferred_partner_equity", None)
     if (balance := result.pop("reported_cash_balance", None)) is not None:
         if "restricted_cash" in result:
             result["cash_including_restricted"] = balance
@@ -683,6 +705,7 @@ _TAGS = dict.fromkeys(
         *_ISSUANCE_COSTS,
         "LiabilitiesNoncurrent",
         "NonoperatingIncomeExpense",
+        "LimitedPartnersCapitalAccount",
     },
     (None, 0, "money"),
 ) | {
@@ -1495,6 +1518,10 @@ def _components(ctx, groups, amounts):
         values = dict(rows)
         if len(values) != len(rows):
             continue
+        if field == "preferred_partner_equity":
+            if "PartnersCapital" in amounts:
+                yield ctx, field, (1, sum(values.values()))
+            continue
         if tags := _PART_TOTALS.get(field):
             if len(values) == 2 and reconciles(
                 *(amounts.get(t) for t in tags), *values.values()
@@ -1839,7 +1866,18 @@ class _Reader:
                 ctx = ctx._replace(member="")
                 rank = _SALES_COMPONENT
             if ctx.member:
-                if member in _SHARE_COLUMNS:
+                if member == "common_units":
+                    if name != "pooled_common_shares":
+                        continue
+                    ctx = ctx._replace(member="")
+                elif member.startswith("preferred:"):
+                    if (
+                        tag != "LimitedPartnersCapitalAccount"
+                        or not namespace.startswith(_GAAP)
+                    ):
+                        continue
+                    name = "preferred_partner_equity"
+                elif member in _SHARE_COLUMNS:
                     if unit != "shares" or ctx.start or ctx.end != cover.end:
                         continue
                 elif member.startswith("entity:"):
