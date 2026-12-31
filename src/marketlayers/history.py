@@ -7,6 +7,7 @@ from itertools import pairwise
 from statistics import median
 
 from .metrics import (
+    _COST_PARTS,
     _decimal_facts,
     _gross,
     _income_amounts,
@@ -69,6 +70,7 @@ _SPLIT_FIELDS = {
     "closing_price",
 }
 _FLOWS = (FLOW_FIELDS - _SPLIT_FIELDS - {"statutory_tax_rate", "stock_split_ratio"}) | {
+    *_COST_PARTS,
     "common_dividends_with_equivalents",
     "ordinary_dividends_paid",
     "income_da",
@@ -122,11 +124,9 @@ def _one_series(periods):
 
 
 def _fields(names, allowed=_FLOWS):
-    return (
-        allowed.intersection(names)
-        | cost_fields(names)
-        | {k for k in names if k.startswith("capex:")}
-    )
+    return {
+        k for k in names if k in allowed or k.startswith(("capex:", "direct_cost:"))
+    }
 
 
 def _flows(*periods):
@@ -158,7 +158,7 @@ def _flows(*periods):
 
 
 def _missing_quarter_fields(names, facts, allowed=_FLOWS):
-    missing = _fields(names, allowed) - facts.keys()
+    missing = _fields(names - facts.keys(), allowed)
     gross = {"interest_income", "interest_expense"}
     if "interest_income_expense_net" in facts or gross <= facts.keys():
         missing -= gross | {"interest_income_expense_net"}
@@ -219,17 +219,15 @@ def trailing_year(*periods):
             and 364 <= _days(start, current.end) <= 371
         ):
             raise ValueError("Expected comparable fiscal periods")
-        signs = (-1, 1, 1)
     elif len(periods) == 4 and all(_quarter_span(p.start, p.end) for p in periods):
         if not _consecutive(periods):
             raise ValueError("Expected consecutive quarters")
         start = periods[0].start
-        signs = (1, 1, 1, 1)
     else:
         raise ValueError(
             "Expected a fiscal year, two comparable YTDs and a year, or four quarters"
         )
-    result = _trailing_amounts(periods, signs, start)
+    result = _trailing_amounts(periods, start)
     current = periods[-1]
     return (
         _with_quarter_shares(result, current)
@@ -262,16 +260,25 @@ def _closing(period):
     )
 
 
-def _trailing_amounts(periods, signs, start):
+def _trailing_amounts(periods, start, baseline=None):
     current = periods[-1]
     flows = list(_flows(*periods))
-    derived = {
-        k: sum(sign * f[k] for sign, f in zip(signs, flows))
-        for k in _fields(flows[0]).intersection(*flows[1:])
-    }
     amounts = _closing(current)
-    amounts.update(derived)
-    return Period(current.cik, start, current.end, amounts, frozenset(derived))
+    keys = set(flows[0]).intersection(*flows[1:])
+    if baseline:
+        amounts.update(baseline.facts)
+        keys.difference_update(amounts)
+        if (costs := cost_fields(keys)) and cost_fields(baseline.facts):
+            keys.difference_update(costs)
+    keys = _fields(keys)
+    if len(flows) == 3:
+        prior, year, now = flows
+        for key in keys:
+            amounts[key] = sum((-prior[key], year[key], now[key]))
+    else:
+        for key in keys:
+            amounts[key] = sum(f[key] for f in flows)
+    return Period(current.cik, start, current.end, amounts, frozenset(keys))
 
 
 def growth(current, previous):
@@ -737,14 +744,9 @@ class History:
                 ):
                     first, blocked = self._compatible(*four)
                     summed = _trailing_amounts(
-                        (first, *four[1:]), (1, 1, 1, 1), first.start
+                        (first, *four[1:]), first.start, baseline
                     )
                     facts = summed.facts
-                    if baseline:
-                        if cost_fields(baseline.facts):
-                            for key in cost_fields(facts):
-                                facts.pop(key)
-                        facts.update(baseline.facts)
                     compatible = _income_amounts(first.facts) if blocked else None
                     for key, amount in _income_amounts(facts).items():
                         if amount is not None or key in facts or key in blocked:
