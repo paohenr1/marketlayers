@@ -461,7 +461,11 @@ quarter ending on the same date (`quarterly_basic_shares`). This can differ
 from the closing count. Never use diluted shares for this fallback or weighted-average
 shares for market capitalization.
 
-For interim basic shares, use explicit share units before the money scale.
+Use share units stated on the count's row or heading, even when the
+XBRL scale disagrees. Apply that scale once. A money scale alone does not
+override a tagged share count.
+
+For untagged interim basic shares, use explicit share units first.
 When only money units are clear, compare possible scales for the reported
 count with the same fiscal year's closing or basic share count. Use the
 scale only if exactly one puts the result within a factor of ten of that

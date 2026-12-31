@@ -214,7 +214,7 @@ _NUMERALS = "zero one two three four five six seven eight nine ten"
 _WORDS = {word: str(i) for i, word in enumerate(_NUMERALS.split())}
 
 
-def _number(node):
+def _number(node, scale=None):
     sign = node.get("sign", "")
     if sign not in {"", "-"} or node.get(_NIL, "false") not in {"false", "0"}:
         return None
@@ -233,7 +233,7 @@ def _number(node):
         return None
     if not re.fullmatch(r"(?:\d{1,3}(?:[,\s]\d{3})+|\d+)(?:\.\d*)?|\.\d+", text):
         return None
-    scale = node.get("scale", "0")
+    scale = node.get("scale", "0") if scale is None else str(scale)
     if not re.fullmatch(r"[+-]?\d{1,2}", scale):
         return None
     return Decimal(sign + re.sub(r"[,\s]", "", text) + "E" + scale)
@@ -1558,14 +1558,21 @@ def _debt_dashes(node, columns):
             yield target
 
 
-def _annual_heading(table):
-    labels = []
-    for row in table.iter("{*}tr"):
-        if next(row.iter(_IX + "nonFraction"), None) is not None:
-            labels.extend(_labels(row))
-            break
-        labels.extend(row.itertext())
-    header = " ".join(" ".join(labels).lower().split())
+def share_scale(label, heading):
+    if units := re.search(
+        r"(?:\bin |\(\s*)(?:thousands?|millions?|['’‘]?000['’]?s?)\b(?! of (?!shares))",
+        label,
+    ):
+        return 6 if "million" in units[0] else 3
+    if units := re.search(
+        r"(?<!per )\bshares?(?: count| data)? (?:in |\(\s*(?:in )?)(?:thousands?|millions?|['’‘]?000)\b(?! of )|"
+        r"\b(?:(?:thousand|million)s?|000['’]?s) (?:of (?:[\w. ]{1,25} and )?)?shares\b",
+        heading,
+    ):
+        return 6 if "million" in units[0] else 3
+
+
+def _annual_heading(header):
     return re.search(r"\b(?:fiscal years?|years? ended)\b", header) and not re.search(
         r"quarter|months?|weeks?|\b(?:q[1-4]|[1-4]q)\b", header
     )
@@ -1581,6 +1588,18 @@ class _Reader:
         self.balance_dates = {}
         self.pending = defaultdict(set)
         self.texts = {}
+        self.headings = {}
+
+    def heading(self, table):
+        if table not in self.headings:
+            labels = []
+            for row in table.iter("{*}tr"):
+                if next(row.iter(_IX + "nonFraction"), None) is not None:
+                    labels.extend(_labels(row))
+                    break
+                labels.extend(row.itertext())
+            self.headings[table] = " ".join(" ".join(labels).lower().split())
+        return self.headings[table]
 
     def caption(self, node):
         row = next(node.iterancestors("{*}tr"), ())
@@ -1834,7 +1853,15 @@ class _Reader:
                         continue
                 elif name != _MEMBER_FIELD[member]:
                     continue
-            if (value := _number(node)) is not None:
+            scale = None
+            if (
+                unit == "shares"
+                and (table := next(node.iterancestors("{*}table"), None)) is not None
+            ):
+                row = next(node.iterancestors("{*}tr"), ())
+                label = "".join(row[0].itertext()).lower() if len(row) else ""
+                scale = share_scale(label, self.heading(table))
+            if (value := _number(node, scale)) is not None:
                 if dash:
                     if name in _DEBT_ROWS:
                         yield dash, node, tag, name, 2, Decimal(0)
@@ -2388,7 +2415,7 @@ class _Reader:
                     ctx.start
                     and quarter_span(ctx.start, ctx.end)
                     and table is not None
-                    and _annual_heading(table)
+                    and _annual_heading(self.heading(table))
                 ):
                     continue
                 rows = statements.pop((ctx, table))

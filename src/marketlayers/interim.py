@@ -35,6 +35,7 @@ from .reader import (
     combined_debt,
     cost_label,
     read_report,
+    share_scale,
 )
 
 _INCOME = _fields(
@@ -169,22 +170,6 @@ def currency_codes(text):
     return {_CURRENCIES.get(x, x.upper()) for x in _MONEY.findall(text)}
 
 
-def _share_scale(label, heading):
-    if units := re.search(r"thousand|million|000", label):
-        return 6 if units[0] == "million" else 3
-    if re.search(
-        r"except (?:for )?(?:.{0,22} and )?(?:number of |ordinary |common |ads/ordinary )?shares?\b",
-        heading,
-    ):
-        return 0
-    if units := re.search(
-        r"shares?(?: count| data)? in (thousand|million)|"
-        r"((?:thousand|million)s?|000['’]?s) (?:of (?:[\w. ]{1,25} and )?)?shares\b",
-        heading,
-    ):
-        return 6 if "million" in units[0] else 3
-
-
 _ROWS = etree.XPath("./tr|./tbody/tr|./thead/tr")
 
 
@@ -211,7 +196,11 @@ def _rows(table):
             raw = " ".join(cell.itertext()) if len(cell) else cell.text
             if raw:
                 text = " ".join(
-                    raw.lower().replace("\u200b", "").replace("\x80", "€").split()
+                    raw.lower()
+                    .replace("\u200b", "")
+                    .replace("\x80", "€")
+                    .replace("\x91", "‘")
+                    .split()
                 )
                 if text:
                     cells.append((col, stop, text))
@@ -844,7 +833,12 @@ def _statement(table, title, start, end, year, balance_priority=3, assets_title=
             ):
                 continue
             name = "basic_shares"
-            exponent = _share_scale(label, text)
+            exponent = share_scale(label, text)
+            if exponent is None and re.search(
+                r"except (?:for )?(?:.{0,22} and )?(?:number of |ordinary |common |ads/ordinary )?shares?\b",
+                text,
+            ):
+                exponent = 0
         elif kind == "balance":
             label = re.sub(
                 r" net of (?:unamortized |debt )?(?:discount|issuance|debt issuance|financing) costs?.*",
