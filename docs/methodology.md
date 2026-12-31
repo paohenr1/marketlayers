@@ -307,6 +307,10 @@ Accept notes and other borrowings classified by maturity. Keep current
 maturities in the bucket the company reports. Do not add them again or
 invent a split for an undivided total.
 
+Prefer explicit amounts. Treat a dash in a dated debt cell as zero when
+the same row shows a numeric comparison for another date. Leave empty
+cells missing.
+
 Include finance leases only where they are outside the reported borrowing
 amounts. If the same nonzero lease category is shown both inside debt and
 in other liabilities for the same date, withhold debt calculations that

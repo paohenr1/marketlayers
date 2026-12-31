@@ -45,6 +45,12 @@ _INCOME = _fields(
 )
 
 _LIABILITY_GROUP = re.compile(r"(?:total )?((?:non[- ]?)?current liabilities)")
+_DEBT = {
+    "short_term_borrowings": r"short.term (?:bank )?(?:borrowings|loans?|debts?)|bank indebtedness",
+    "total_debt": r"total (?:borrowings|debt)",
+    "combined_current": CURRENT_LOANS,
+    "debt_noncurrent": r"long.term (?:loans?|borrowings|debt) net of current (?:portion|maturities)",
+}
 _BALANCE = _fields(
     total_assets="total assets",
     current_assets="(?:total )?current assets",
@@ -56,10 +62,7 @@ _BALANCE = _fields(
     parent_equity=r"(?:total )?(?:stock|share)holders['’]? equity|(?:total )?equity attributable to (?!non).+",
     consolidated_equity="total equity",
     noncontrolling_equity="non.?controlling interests?",
-    short_term_borrowings=r"short.term (?:bank )?(?:borrowings|loans?|debts?)|bank indebtedness",
-    total_debt=r"total (?:borrowings|debt)",
-    combined_current=CURRENT_LOANS,
-    debt_noncurrent=r"long.term (?:loans?|borrowings|debt) net of current (?:portion|maturities)",
+    **_DEBT,
     due_liabilities=r"current portion of long.term liabilities|long.term liabilities - current portion",
 )
 
@@ -82,10 +85,7 @@ _MAGNITUDES = {
     "dividends_paid",
     "total_liabilities",
     "current_liabilities",
-    "debt_noncurrent",
-    "combined_current",
-    "total_debt",
-    "short_term_borrowings",
+    *_DEBT,
     "due_liabilities",
 }
 
@@ -575,7 +575,17 @@ def _statement(table, title, start, end, currency, anchored):
                 loans.update(refs)
         for pos, stop, raw in cells:
             number = _NUMBER.fullmatch(raw)
-            if not number:
+            if not number and not (
+                kind == "balance"
+                and raw in {"-", "–", "—", "−"}
+                and (not field or name in _DEBT)
+                and any(
+                    x < b and y > a and re.search(r"\b20\d\d\b", h)
+                    for x, y, other in cells
+                    if _NUMBER.fullmatch(other)
+                    for a, b, h in heads
+                )
+            ):
                 continue
             if pos not in columns:
                 header = " ".join(x for a, b, x in heads if pos < b and stop > a)
@@ -594,6 +604,9 @@ def _statement(table, title, start, end, currency, anchored):
                     shared_day,
                 )
             if dates := columns[pos]:
+                if not number:
+                    yield dates, name, Decimal(0), 2
+                    continue
                 value = Decimal(
                     re.sub("[, ]", "", number[1].replace("–", "-").replace("−", "-"))
                 )
