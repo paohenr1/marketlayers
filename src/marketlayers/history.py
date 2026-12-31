@@ -47,7 +47,6 @@ _BALANCES = BALANCE_TAGS.keys() | {
     "other_current_leases",
     "other_noncurrent_leases",
     "conflicting_lease_locations",
-    "unclassified_borrowings",
     "other_secured_financings",
     "additional_borrowings",
     "total_borrowings",

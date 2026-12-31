@@ -126,6 +126,7 @@ BALANCE_TAGS = {
     "debt_and_leases": "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities",
     "combined_current": "ShortTermDebtAndLongTermDebtCurrentMaturities",
     "total_debt": "DebtAndCapitalLeaseObligations",
+    "unclassified_borrowings": "DebtLongtermAndShorttermCombinedAmount",
     "current_maturities_with_leases": "LongTermDebtAndCapitalLeaseObligationsCurrent LongTermDebtAndFinanceLeaseObligationsCurrent",
     "noncurrent_debt_with_leases": "LongTermDebtAndCapitalLeaseObligations LongTermDebtAndCapitalLeaseObligationsNoncurrent LongTermDebtAndFinanceLeaseObligationsNoncurrent",
     "finance_leases": "FinanceLeaseLiability",
@@ -308,7 +309,8 @@ def _member(part):
         return
     if axis in {"ConsolidatedEntitiesAxis", "PropertyPlantAndEquipmentByTypeAxis"}:
         if tag.endswith("Member"):
-            return "capex:" + tag.removesuffix("Member").lower()
+            kind = "entity:" if axis == "ConsolidatedEntitiesAxis" else "capex:"
+            return kind + tag.removesuffix("Member").lower()
         return
     member = _PARTS[axis].get(tag)
     if not member and axis in {"StatementBusinessSegmentsAxis", "ProductOrServiceAxis"}:
@@ -361,6 +363,13 @@ def _context(node):
     if period is None or node.find(_X + "scenario") is not None:
         return None
     start = period.findtext(_X + "startDate")
+    if member.startswith("entity:"):
+        group = member.removeprefix("entity:")
+        if start:
+            member = "capex:" + group
+        else:
+            _, excluding, part = group.partition("excluding")
+            member = "entity:" + (excluding + part or group.partition("including")[0])
     if not start and member in CASH_PARTS:
         return
     end = period.findtext(_X + "endDate" if start else _X + "instant")
@@ -515,7 +524,6 @@ _STATEMENT_ROWS = {
         None,
     ),
     "UnsecuredLongTermDebt": ("classified_loan", None),
-    "DebtLongtermAndShorttermCombinedAmount": ("unclassified_borrowings", None),
     "PlantAndEquipmentExpendituresUtility": ("utility_plant", None),
     "PlantAndEquipmentExpendituresNonUtility": ("nonutility_plant", None),
     "OtherSecuredFinancings": (
@@ -1131,7 +1139,7 @@ _DEBT_BALANCES = {
 _DEBT_FIELDS = (
     _NONCURRENT.keys()
     | _IN_DEBT.keys()
-    | {"current_maturities_with_leases", "total_debt"}
+    | {"current_maturities_with_leases", "total_debt", "unclassified_borrowings"}
 )
 _SHORT_DEBT = {"short term debt", "short term debt obligations"}
 _MATURITIES = {"debt_current", "current_maturities", "current_maturities_with_leases"}
@@ -1192,7 +1200,18 @@ def _debt_field(name, label, value, table, balance):
     due = table.get("LongTermDebtCurrent")
     portion = table.get("LongTermDebtAndCapitalLeaseObligationsCurrent", due)
     long = table.get("LongTermDebtAndCapitalLeaseObligations")
-    if name == "total_debt" and "net debt" in label:
+    if name in {"total_debt", "unclassified_borrowings"} and "net debt" in label:
+        return None
+    if name == "unclassified_borrowings" and not balance:
+        if _PRINCIPAL_SCHEDULE not in table and (
+            re.fullmatch(r"total (?:debt|borrowings) net(?: of .*costs)?", label)
+            or label == "total debt"
+            and (tags & _SHORT_LOANS or BALANCE_TAGS["combined_current"] in tags)
+            or label == "total"
+            and "LongTermDebt" in tags
+            and tags & _SHORT_LOANS
+        ):
+            return "total_borrowings"
         return None
     if label.startswith(_DUE) and name == ("total_debt" if balance else "debt_current"):
         return "current_maturities"
@@ -1625,6 +1644,10 @@ class _Reader:
                 if member in _SHARE_COLUMNS:
                     if unit != "shares" or ctx.start or ctx.end != cover.end:
                         continue
+                elif member.startswith("entity:"):
+                    if name not in {"long_term_borrowings", "unclassified_borrowings"}:
+                        continue
+                    name = "unclassified_borrowings"
                 elif member.startswith(_DEBT_MEMBERS):
                     if ctx.start:
                         if name != "interest_expense" or not member.startswith(
@@ -1774,7 +1797,8 @@ class _Reader:
                 if (
                     fair_value
                     or before_costs
-                    and name in {"total_debt", "debt_and_leases"}
+                    and name
+                    in {"total_debt", "debt_and_leases", "unclassified_borrowings"}
                 ):
                     continue
                 name = _debt_field(
