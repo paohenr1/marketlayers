@@ -45,7 +45,11 @@ _INCOME = _fields(
     interest_income_expense_net=r"(?:net interest expense|interest expense (?:net|\(net\)))",
     pretax_income=r"(?:(?:net|operating) )?(?:profit|earnings|income|loss) before (?:income )?tax(?:es|ation)?",
     continuing_income=r"(?:net )?(?:income|profit|loss) from continuing operations",
-    consolidated_net_income=r"(?:consolidated )?net (?:income|loss|earnings|profit)(?: for the (?:period|quarter|year))?|(?:profit|income|loss) for the (?:period|quarter|year)|(?:profit|loss) after (?:income )?tax",
+    consolidated_net_income=(
+        r"(?:consolidated )?net (?:income|loss|earnings|profit)(?: for the (?:period|quarter|year))?"
+        r"|(?:profit|income|loss) for the (?:period|quarter|year)|(?:profit|loss) after (?:income )?tax"
+        r"|(?:net )?(?:income and comprehensive income|loss and comprehensive loss|earnings and comprehensive earnings)(?: for the period)?"
+    ),
     parent_net_income=r"(?:net )?(?:profit|income|loss|earnings) attribut(?:able|ed) to (?!.*(?:non.?controlling|minority|ordinary|common|preferred|other equity|hybrid|perpetual)).+|(?:attributable to )?(?:owners|equity holders) of (?:the )?(?:parent(?: company)?|company)",
     noncontrolling_income=r"(?:(?:net )?(?:income|profit|loss|earnings) attribut(?:able|ed) to )?non.?controlling interests?(?: shareholders)?",
     basic_eps=r"basic (?:earnings|income|loss) per (?:ordinary |common )?share",
@@ -356,7 +360,9 @@ def _statement(table, title, start, end, year):
             title,
         )
     )
-    if matches and not summary:
+    if "reconciliation of basic" in title[-140:] and "per share" in title[-100:]:
+        kind, priority, lead = "shares", 2, title
+    elif matches and not summary:
         match = matches[-1]
         kind = match.lastgroup
         lead = text[: match.start()]
@@ -387,7 +393,7 @@ def _statement(table, title, start, end, year):
             return
         kind = "income"
         priority = 2
-    fields = {"balance": _BALANCE, "cash": _CASH, "income": _INCOME}[kind]
+    fields = {"balance": _BALANCE, "cash": _CASH}.get(kind, _INCOME)
     if re.search(
         r"\b(?:segment(?:s|ation|al)?|guarantors?|obligors?|vies?|variable interest entit(?:y|ies)|standalone|unconsolidated)\b",
         lead[-70:],
@@ -397,7 +403,9 @@ def _statement(table, title, start, end, year):
     if not units:
         text = lead[-110:] + text
         units = _SCALE.search(text)
-    if units:
+    if kind == "shares":
+        scale = 0
+    elif units:
         scale = {
             "thousand": 3,
             "'000": 3,
@@ -460,6 +468,7 @@ def _statement(table, title, start, end, year):
     section = heads[-1][2].rstrip(":") if heads else ""
     previous = ""
     sales = False
+    separate_income = False
     bank = kind == "income" and "net_interest_income" in year.facts
     gross_interest = False
     if kind == "income" and re.fullmatch(r"revenues?,? net of .+", section):
@@ -578,8 +587,10 @@ def _statement(table, title, start, end, year):
                 label = "revenue"
             elif sales and label == "net operating income":
                 continue
-        field = fields.fullmatch(label)
-        if not field and priority == 2:
+        if kind == "shares" and "share" not in label:
+            continue
+        field = fields.fullmatch(label) if kind != "shares" else None
+        if not field and priority == 2 and kind == "income":
             field = _CASH.fullmatch(label)
         part = False
         rank = priority
@@ -632,6 +643,10 @@ def _statement(table, title, start, end, year):
             ):
                 continue
             if name == "consolidated_net_income":
+                if "and comprehensive" in label and (
+                    separate_income or priority == 2 or "summary of " in lead[-100:]
+                ):
+                    continue
                 if re.match(
                     r"(?:basic |diluted )?(?:earnings|loss|profit) per (?:ordinary |common )?share",
                     section,
@@ -639,13 +654,15 @@ def _statement(table, title, start, end, year):
                     continue
                 if prior.endswith("minority interest"):
                     name = "parent_net_income"
+            if name in {"parent_net_income", "consolidated_net_income"}:
+                separate_income = True
         elif (
             kind == "cash"
             and "investing" in section
             and PROJECT_SPENDING.fullmatch(label)
         ):
             name = "capex:" + label.replace(" ", "")
-        elif kind == "income":
+        elif kind in ("income", "shares"):
             if label.startswith("basic") and "average" in section:
                 label = section + " " + label
             if (
@@ -686,6 +703,8 @@ def _statement(table, title, start, end, year):
         else:
             continue
         magnitude = not field or field.lastgroup in _MAGNITUDES
+        loss = re.match(r"(?:(?:net|operating|gross) )?loss(?: |$)", label)
+        reverse = loss and re.search(r"\((?:income|profit|earnings)\)", label_cell[2])
         if name in {"due_liabilities", "debt_noncurrent"}:
             notes = label_cell[2].partition("note")[2]
             if not notes and re.search(r"\d\(\d+\)", cells[1][2]):
@@ -732,11 +751,11 @@ def _statement(table, title, start, end, year):
                 value = Decimal(
                     re.sub("[, ]", "", number[1].replace("–", "-").replace("−", "-"))
                 )
-                if name == "interest_income_expense_net":
+                if name == "interest_income_expense_net" or (loss and not reverse):
                     value = -abs(value)
                 elif magnitude:
                     value = abs(value)
-                elif "(" in raw:
+                elif ("(" in raw) != bool(reverse):
                     value = -value
                 if exponent is None:
                     reference = year.facts.get("common_shares") or year.facts.get(
