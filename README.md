@@ -49,7 +49,9 @@ US companies and companies with unknown domicile.
 MarketLayers prefers conventional reported amounts, then company-reported
 adjusted equivalents, before calculating or estimating missing values.
 Results can combine adjusted and conventional inputs. EBIT and operating
-income can substitute for one another. Partial costs or capital spending can
+income can substitute for one another. When neither is available and
+financing costs cannot be isolated, both can use pretax income. This can
+include nonoperating gains or losses. Partial costs or capital spending can
 overstate gross profit or free cash flow. Total debt can include finance
 leases with no maturity split. Partial debt, D&A and estimated share counts
 can affect ratios. Review the methodology before comparing issuers.

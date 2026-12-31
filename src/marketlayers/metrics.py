@@ -67,7 +67,7 @@ def margin(facts):
     return _ratio(_gross(facts, sales), sales)
 
 
-def earnings(facts, sales, gross):
+def earnings(facts, sales, gross, *, allow_pretax):
     operating = facts.get("operating_income")
     if operating is None:
         operating = _less(sales, facts.get("costs_and_expenses"))
@@ -78,6 +78,8 @@ def earnings(facts, sales, gross):
     ):
         operating = _less(gross, facts.get("operating_expenses"))
     ebit = _ebit(facts, operating)
+    if operating is None and ebit is None and allow_pretax:
+        operating = ebit = pretax_income(facts)
     return (
         operating if operating is not None else ebit,
         ebit if ebit is not None else operating,
@@ -443,10 +445,10 @@ def _decimal_facts(facts):
     return {k: Decimal(v) for k, v in facts.items() if v is not None}
 
 
-def _income_amounts(facts, capex=None):
+def _income_amounts(facts, capex=None, *, allow_pretax=False):
     sales = revenue(facts)
     gross = _gross(facts, sales)
-    operating, ebit = earnings(facts, sales, gross)
+    operating, ebit = earnings(facts, sales, gross, allow_pretax=allow_pretax)
     da = _da(facts)
     ebitda = facts.get("ebitda")
     if ebitda is None:
@@ -478,7 +480,7 @@ def calculate_metrics(facts, *, capex=None, closing_price=None):
     amounts["net_debt"] = (
         facts["net_debt"] if "net_debt" in facts else _less(total, funds)
     )
-    amounts.update(_income_amounts(facts, capex))
+    amounts.update(_income_amounts(facts, capex, allow_pretax=True))
     sales = amounts["revenue"]
     ebitda = amounts["ebitda"]
     assets = facts.get("current_assets")

@@ -231,6 +231,11 @@ all costs of sales.
   costs if the net amount is missing. Use the income statement total once.
   Exclude operating interest and lines explicitly mixed with unrelated
   items. Finance costs can include fees or accretion and overstate EBIT.
+- If neither measure is available and no usable interest or finance cost
+  remains, use pretax income for both EBIT and operating income. Apply this
+  fallback to the completed period, after compatible trailing calculations.
+  It can leave financing costs deducted and include nonoperating
+  gains or losses. Do not record the missing financing cost as a reported zero.
 - **`ebitda`** adds the selected D&A to EBIT. When operating income stands
   in for EBIT, this excludes nonoperating earnings.
 

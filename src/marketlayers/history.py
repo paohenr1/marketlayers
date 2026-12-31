@@ -316,8 +316,10 @@ def growth(current, previous):
         or not 364 <= _days(previous.start, current.start) - 1 <= 371
     ):
         raise ValueError("Expected comparable periods one year apart")
-    now = {**current.facts, **_income_amounts(_decimal_facts(current.facts))}
-    old = {**previous.facts, **_income_amounts(_decimal_facts(previous.facts))}
+    now, old = (
+        p.facts | _income_amounts(_decimal_facts(p.facts), allow_pretax=True)
+        for p in (current, previous)
+    )
     return {
         f"{k}_growth": (now[k] - old[k]) / abs(old[k])
         for k in _GROWTH & now.keys() & old.keys()
@@ -389,7 +391,7 @@ def returns(current, opening=None, *, history=(), tax_domicile=None):
         if equity > 0:
             result["return_on_equity"] = Decimal(parent) / equity
     sales = revenue(facts)
-    operating, _ = earnings(facts, sales, _gross(facts, sales))
+    operating, _ = earnings(facts, sales, _gross(facts, sales), allow_pretax=True)
     if operating is None or (capital := _capital(facts)) is None:
         return result
     initial = _capital(before)
