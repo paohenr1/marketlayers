@@ -39,8 +39,11 @@ def test_quarter_preserves_reported_amounts_and_recomputes_ratios():
         continuing_operating_cash_flow=75,
         discontinued_operating_cash_flow=-5,
         total_assets=1000,
+        current_assets=600,
     )
-    q2 = filing("2024-04-01", "2024-06-30", revenue=120, pretax_income=16)
+    q2 = filing(
+        "2024-04-01", "2024-06-30", revenue=120, pretax_income=16, current_assets=550
+    )
     result = standalone_quarter(half, q1, q2)
     assert result.facts["revenue"] == 120
     values = calculate_metrics(result)
@@ -62,6 +65,7 @@ def test_quarter_preserves_reported_amounts_and_recomputes_ratios():
     history = History((Report(q1), Report(q2), Report(annual, comparatives=(half,))))
     enriched = history.quarterly[1]
     assert enriched.facts["revenue"] == 120
+    assert enriched.facts["current_assets"] == 600
     assert calculate_metrics(enriched)["operating_cash_flow"] == 50
     q3 = filing("2024-07-01", "2024-09-30", revenue=105)
     quarters = History((Report(annual, comparatives=(q1, q2, q3)),)).quarterly

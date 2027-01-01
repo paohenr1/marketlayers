@@ -561,7 +561,10 @@ undefined. A payout above 100% is possible.
 ## Company history
 
 Use the latest comparable figures available for each metric, including
-revisions. If a later note revises assets without accompanying liabilities
+revisions. A closing balance belongs to its date. If a later comparison
+updates it for one period, use the updated amount for that same balance
+in every period ending on that date. Apply share splits only once.
+If a later note revises assets without accompanying liabilities
 or equity, keep the earlier balance sheet's paired assets and liabilities.
 For an as-of result, use only reports available by that date.
 A change in presentation matters when it changes what the amount includes.

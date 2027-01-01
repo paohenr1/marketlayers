@@ -566,6 +566,7 @@ class History:
         self._recasts = defaultdict(set)
         applied = set()
         currency_basis = None
+        restated = defaultdict(dict)
         year = None
         for index, report in enumerate(reports):
             filing = report.filing
@@ -628,6 +629,8 @@ class History:
                     merged.pop("stock_split_ratio", None)
                 if p.end < filing.end:
                     self.confirmed[dates].update(dict.fromkeys(p.facts, filing.end))
+                    if changed_balances := p.facts.keys() & _BALANCES:
+                        restated[p.end].update(dict.fromkeys(changed_balances, dates))
                 periods[dates] = Period(*p[:3], merged, adjusted.difference(p.facts))
                 if (
                     year
@@ -680,6 +683,10 @@ class History:
                     self._recasts[index].add(p.end)
             if is_annual(filing):
                 year = filing
+        for dates, p in periods.items():
+            for k, source in restated.get(p.end, {}).items():
+                if source != dates and k in p.facts:
+                    p.facts[k] = periods[source].facts.get(k, p.facts[k])
         self.annual = tuple(
             periods[r.filing[1:3]] for r in reports if is_annual(r.filing)
         )
