@@ -263,6 +263,7 @@ _AXIS_NS = {
 }
 _EXPLICIT_MEMBER = "{http://xbrl.org/2006/xbrldi}explicitMember"
 _PARTS = {
+    "DebtInstrumentAxis": {},
     "LimitedPartnersCapitalAccountByClassAxis": {},
     "PartnerTypeOfPartnersCapitalAccountAxis": {},
     "StatementClassOfStockAxis": {"CommonStockMember": "share_class"},
@@ -365,6 +366,8 @@ def _member(part):
         if tag.endswith("PreferredUnitsMember"):
             return "preferred:" + tag
         return
+    if axis == "DebtInstrumentAxis" and tag.endswith("Member"):
+        return "instrument:" + tag
     if axis == "StatementClassOfStockAxis" and re.fullmatch(
         r"CommonClass[A-Z](?:AndClass[A-Z])+Member", tag
     ):
@@ -449,7 +452,7 @@ def _context(node):
         else:
             _, excluding, part = group.partition("excluding")
             member = "entity:" + (excluding + part or group.partition("including")[0])
-    if not start and member in CASH_PARTS:
+    if start and member.startswith("instrument:") or not start and member in CASH_PARTS:
         return
     end = period.findtext(_X + "endDate" if start else _X + "instant")
     if end:
@@ -1323,6 +1326,9 @@ def borrowing_field(label, tag=""):
             return "captioned_loan"
         if re.fullmatch(r"total (?:other )?short term borrowings", label):
             return "short_term_borrowings"
+        if " to " in label and _MATURITY_TAG.search(tag):
+            if field := _BORROWING_LABELS.get(label.partition(" to ")[0]):
+                return field
         if _CLASSIFIED_LOAN.fullmatch(tag):
             if "accounts payable" in label or (
                 tag.startswith("Other") and not _LOAN_WORD.search(label)
@@ -1381,7 +1387,9 @@ _NONCURRENT = {
     "debt_and_leases": "noncurrent_debt_with_leases",
 }
 _DEBT_MEMBERS = ("segment:", "excluding", "related_debt", "unrelated_debt")
-_SPLIT_DEBT = _IN_DEBT.keys() | {
+_SPLIT_DEBT = {
+    *_IN_DEBT,
+    *_LEASES,
     "total_debt",
     "long_term_borrowings",
     "notes_payable",
@@ -1402,7 +1410,6 @@ _DEBT_ROWS = (
     _DEBT_FIELDS
     | LOAN_PARTS
     | _SPLIT_DEBT
-    | _LEASES.keys()
     | {
         "classified_loan",
         "captioned_loan",
@@ -1718,6 +1725,8 @@ def _components(ctx, groups, amounts):
         ):
             continue
         axes = {m.rpartition(":")[0] for m in values}
+        if field == "cash_and_equivalents" and len(values) < 2:
+            continue
         if axes == {"entity"}:
             if field == "cash_and_equivalents":
                 entities = values
@@ -1731,37 +1740,29 @@ def _components(ctx, groups, amounts):
                     if m.startswith("entity:")
                 }
                 if field == "unclassified_borrowings":
+                    if len(entities) < 2:
+                        continue
                     field = (
                         "additional_borrowings"
                         if groups.keys() & _SPLIT_DEBT
                         else "total_borrowings"
                     )
-            if len(entities) < 2 or any(
+            if any(
                 re.search("elimination|subtotal|:total|:consolidated$", m)
                 for m in entities
             ):
                 continue
         elif len(axes) == 1 and next(iter(axes)).startswith("segment:"):
-            if len(values) == 1 and field not in {
-                "long_term_borrowings",
-                "short_term_borrowings",
-                "notes_payable",
-            }:
-                continue
             if any(
                 re.search("elimination|consolidated|subtotal|:total", m) for m in values
             ):
                 continue
-        elif len(values) == 2:
-            a, b = sorted(m.rsplit(":", 1)[-1] for m in values)
-            if (
-                (a, b) != ("related_debt", "unrelated_debt")
-                and a != "excluding" + b
-                and b != "excluding" + a
-            ):
+        elif not values.keys() <= {"related_debt", "unrelated_debt"}:
+            if len(values) != 2:
                 continue
-        else:
-            continue
+            a, b = sorted(m.rsplit(":", 1)[-1] for m in values)
+            if a != "excluding" + b and b != "excluding" + a:
+                continue
         yield (
             ctx,
             field,
@@ -2132,6 +2133,14 @@ class _Reader:
                         continue
                     name, rank, unit = "intangible_amortization", 0, "money"
                 ctx = ctx._replace(member="")
+            elif member.startswith("instrument:"):
+                if not _CLASSIFIED_LOAN.fullmatch(tag) and not (
+                    _BORROWING_TAG.search(tag)
+                    and LOAN_ROW.fullmatch(self.caption(node))
+                ):
+                    continue
+                tag, ctx = member, ctx._replace(member="")
+                name, rank, unit = "classified_loan", 1, "money"
             elif member == "other_borrowings":
                 if ctx.start or not tag.startswith("FinancialLiabilitiesAt"):
                     continue
@@ -2535,6 +2544,8 @@ class _Reader:
                 }
             )
             if part:
+                if tag.startswith("instrument:") and (not primary or current is None):
+                    continue
                 rank = 1
                 if not balance or not liabilities and tag not in _ISSUED_DEBT:
                     continue
@@ -2782,7 +2793,9 @@ class _Reader:
                     if locations.get(label) and not _other_liabilities(label):
                         self.lease_locations[ctx, lease].add("debt")
                 elif name in _DEBT_BALANCES and not label.startswith("total "):
-                    part = True
+                    part = _BORROWING_LABELS.get(
+                        label.removesuffix(" net")
+                    ) != name or not any(t.startswith("instrument:") for t in tags)
             if (
                 name == "commercial_paper"
                 and balance
