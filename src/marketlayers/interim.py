@@ -622,6 +622,19 @@ def _statement(table, start, end, year, balance_priority, order):
             )
         )
     )
+    if not matches and row[0][2].endswith(" units)"):
+        group = False
+        while row and row[0][2].endswith(" units)"):
+            group |= row[0][2].startswith("consolidated ")
+            row = next(rows, None)
+        if (
+            not group
+            or not row
+            or not (total := re.fullmatch(rf"({NET_SALES}) \(([^()]+)\)", row[0][2]))
+        ):
+            return
+        row[0] = (*row[0][:2], total[1])
+        heading, rows, summary = total[2], iter(()), True
     if row[0][2] in {"as reported", "as reported and comparable"} and re.match(
         r"(?:adjusted )?(?:net )?(?:revenues?|sales)\b(?! (?:per|from|by)\b)", heading
     ):
@@ -687,10 +700,12 @@ def _statement(table, start, end, year, balance_priority, order):
         text = heading
         if not (
             re.search(
-                r"\b(?:consolidated|group) (?:financial )?(?:summary|results)\b",
+                r"\b(?:(?:consolidated|group) (?:financial )?(?:summary|results)|summary financial information)\b",
                 title[-150:],
             )
             or summary
+            or "selected financial information" in title[-150:]
+            and row[0][2] in {"total revenue", "total revenues"}
             or re.match(r"(?:q[1-3] |quarter ended |financial summary )", heading)
             and re.search(r"\b(?:q[1-3] fy|reported f)\d\d\b", heading)
             or "figures in" in heading
@@ -1049,6 +1064,9 @@ def _statement(table, start, end, year, balance_priority, order):
                         )
                     ),
                     not label.startswith("total "),
+                    priority == 2
+                    and not bank
+                    and label.startswith("total net revenue"),
                 )
             elif name in {"cost_of_revenue", "parent_equity"}:
                 rank = priority, not label.startswith("total ")
