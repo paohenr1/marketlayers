@@ -429,7 +429,7 @@ def _balance_groups(body, heading):
 
     groups = []
     assets = None
-    subtotal = False
+    subtotal = None
     for i, cells in enumerate(body):
         if cells[0][2] == "total assets":
             assets = amounts(cells)
@@ -442,7 +442,10 @@ def _balance_groups(body, heading):
             "liabilities"
         )
         end_of_assets = (
-            not following and subtotal and "current assets" in heading and not groups
+            not following
+            and subtotal is not None
+            and "current assets" in heading
+            and not groups
         )
         if assets is None and (before_liabilities or end_of_assets):
             assets = amounts(cells)
@@ -459,7 +462,9 @@ def _balance_groups(body, heading):
         ):
             body[i] = [(0, 1, "total equity"), *cells]
         else:
-            subtotal = True
+            if subtotal == i - 2 and "held for sale" in body[i - 1][0][2]:
+                body[subtotal].insert(0, (0, 1, "subtotal"))
+            subtotal = i
     return groups
 
 
@@ -582,6 +587,8 @@ def _table(table, title, previous):
             or "liabilities and equity" in heading
             or _LIABILITY_GROUP.fullmatch(heading.rstrip(":"))
             or title.endswith("current liabilities")
+            or not heads
+            and row[0][2].startswith("liabilities ")
             or "total assets" in title
             and ("liabilities" in heading or title.endswith("liabilities and equity"))
             or "total liabilities" in title
@@ -1095,7 +1102,8 @@ def _statement(table, start, end, year, balance_priority, order):
             break
         if len(cells) == 1 and cells[0] == label_cell:
             if (
-                section == "liabilities" or _LIABILITY_GROUP.fullmatch(section)
+                section in {"liabilities", "current assets"}
+                or _LIABILITY_GROUP.fullmatch(section)
             ) and not re.fullmatch(
                 r"(?:non[- ]?)?current(?: liabilities)?|.*(?:assets|liabilities|equity)",
                 label,
@@ -1652,9 +1660,9 @@ def read_interim(document, year, start, end, cover=None):
             table = _statement_page(title)
         else:
             table = _table(node, title, balance_page)
-            balance_page = None
         if not table:
             continue
+        balance_page = None
         for dates, name, value, priority in _statement(
             table, start, end, year, balance_priority, order
         ):

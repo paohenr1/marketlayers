@@ -619,6 +619,10 @@ _STATEMENT_ROWS = {
         "reported_cash_balance",
         CASH_TOTAL,
     ),
+    "CurrentAssetsIncludingAssetsOrDisposalGroupsClassifiedAsHeldForSaleOrAsHeldForDistributionToOwners": (
+        "current_assets",
+        None,
+    ),
     "CurrentAssetsOtherThanAssetsOrDisposalGroupsClassifiedAsHeldForSaleOrAsHeldForDistributionToOwners": (
         "current_assets",
         "(?:total )?current assets",
@@ -665,6 +669,7 @@ _STATEMENT_ROWS = {
             "CashCashEquivalentsAndFederalFundsSold",
             "CashCashEquivalentsAndShortTermInvestments",
             "CashAndCashEquivalentsExcludingTimeDeposits",
+            "CashAndCashEquivalentsExcludingDisposalGroupHeldForSale",
         ),
         ("cash_and_equivalents", CASH_TOTAL),
     ),
