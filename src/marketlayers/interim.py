@@ -105,7 +105,7 @@ _BALANCE = _fields(
 _CASH = _fields(
     **DA_LABELS,
     **CAPEX_LABELS,
-    period_end_cash=r"cash(?: and (?:cash )?equivalents)? (?:[-–—] )?(?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)",
+    period_end_cash=r"cash(?: and (?:cash )?equivalents)? (?:[-–—] )?(?:(?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)|ending balance)",
     dividends_paid="(?:cash )?dividends paid",
     operating_cash_flow=(
         r"(?:[a-z][.)] )?(?:total )?(?:net )?cash(?: flows?| (?:in|out)flows?(?:/\(outflows?\))?)? "

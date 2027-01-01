@@ -590,6 +590,19 @@ _COMBINED = re.compile(CURRENT_LOANS)
 CASH_TOTAL = r"(?:total )?cash and (?:cash )?equivalents?"
 _STATEMENT_ROWS = {
     BALANCE_TAGS["cash_including_restricted"]: ("reported_cash_balance", CASH_TOTAL),
+    BALANCE_TAGS["cash_including_restricted"]
+    + "IncludingDisposalGroupAndDiscontinuedOperations": (
+        "reported_cash_balance",
+        CASH_TOTAL,
+    ),
+    "CurrentAssetsOtherThanAssetsOrDisposalGroupsClassifiedAsHeldForSaleOrAsHeldForDistributionToOwners": (
+        "current_assets",
+        "(?:total )?current assets",
+    ),
+    "CurrentLiabilitiesOtherThanLiabilitiesIncludedInDisposalGroupsClassifiedAsHeldForSale": (
+        "current_liabilities",
+        "(?:total )?current liabilities",
+    ),
     "ShortTermDebtAndLongTermDebtCurrentMaturities": ("debt_current", None),
     "NotesAndLoansPayable": ("short_term_borrowings", None),
     "LineOfCreditAndCommercialPaper": ("drawn_credit", None),
@@ -694,7 +707,7 @@ DA_LABELS = {
     "software_amortization": r"amorti[sz]ation of (?:technology|software)",
     "cash_flow_da": (
         r"(?:depletion )?depreciation (?:depletion )?(?:(?:and|&) )?(?:other )?amorti[sz]ation"
-        rf"(?: expenses?| cost| and (?:accretion|decommissioning|other charges)| of (?:{_PPE} and )?{_INTANGIBLES})?"
+        rf"(?: expenses?| cost| and (?:(?:asset retirement obligation (?:liability )?)?accretion|decommissioning|other charges)| of (?:{_PPE} and )?{_INTANGIBLES})?"
         r"|amorti[sz]ation (?:(?:and|&) )?depreciation"
     ),
 }
@@ -2055,7 +2068,7 @@ class _Reader:
             balance = primary or (
                 not _BALANCE.isdisjoint(tags)
                 and not _LIABILITIES.isdisjoint(tags)
-                or "Liabilities" in tags
+                or ("Liabilities" in tags or "Assets" in tags)
                 and table is not None
                 and not _in_note(table)
             )
@@ -2128,7 +2141,7 @@ class _Reader:
                 and "OperatingIncomeLoss" in tags
                 and not tags & _EARNINGS
                 and re.fullmatch(
-                    r"net (?:income|loss)(?: (?:income|loss))?", caption(node)
+                    r"net (?:income|earnings|loss)(?: (?:income|loss))?", caption(node)
                 )
                 and not _in_note(node)
             ):
