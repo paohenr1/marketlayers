@@ -586,33 +586,35 @@ class History:
                 dates = p[1:3]
                 previous = periods.get(dates)
                 old, adjusted = previous[3:] if previous else ({}, frozenset())
-                merged = old | p.facts
+                changes = {}
                 if old:
+                    merged = old | p.facts
                     _reclassify(periods, p, old, merged)
+                    for k in (old.keys() & p.facts.keys()) - adjusted:
+                        prior, value = Decimal(old[k]), Decimal(p.facts[k])
+                        if prior == value and prior.same_quantum(value):
+                            continue
+                        if (
+                            k == "total_assets"
+                            and p.end < filing.start
+                            and "total_liabilities" in old
+                            and _BALANCE_TOTALS.isdisjoint(p.facts)
+                        ):
+                            merged[k] = prior
+                            continue
+                        scale = value.as_tuple().exponent
+                        if scale > prior.as_tuple().exponent and abs(
+                            prior - value
+                        ) < Decimal(1).scaleb(scale):
+                            merged[k] = prior
+                        elif not reconciles(value, prior):
+                            changes[k] = basis
+                else:
+                    merged = p.facts.copy()
                 if report.splits:
                     merged.pop("stock_split_ratio", None)
                 if p.end < filing.end:
                     self.confirmed[dates].update(dict.fromkeys(p.facts, filing.end))
-                changes = {}
-                for k in (old.keys() & p.facts.keys()) - adjusted:
-                    prior, value = Decimal(old[k]), Decimal(p.facts[k])
-                    if prior == value and prior.same_quantum(value):
-                        continue
-                    if (
-                        k == "total_assets"
-                        and p.end < filing.start
-                        and "total_liabilities" in old
-                        and _BALANCE_TOTALS.isdisjoint(p.facts)
-                    ):
-                        merged[k] = prior
-                        continue
-                    scale = value.as_tuple().exponent
-                    if scale > prior.as_tuple().exponent and abs(
-                        prior - value
-                    ) < Decimal(1).scaleb(scale):
-                        merged[k] = prior
-                    elif not reconciles(value, prior):
-                        changes[k] = basis
                 periods[dates] = Period(*p[:3], merged, adjusted.difference(p.facts))
                 if (
                     year
