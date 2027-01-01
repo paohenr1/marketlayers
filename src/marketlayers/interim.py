@@ -601,12 +601,16 @@ _PAGE_HEADER = re.compile(
     r"(?: unless otherwise stated)?(?: notes?)?)(?: for the)?"
     r"((?: (?:three|six|nine)-month period ended [a-z]+ \d\d)*)"
     r"((?: (?:on )?(?:[a-z]{3,9} (?:\d\d?, )?)?20\d\d){2,})"
+    rf"|((?:{_SPAN.pattern}) \d\d? [a-z]{{3,9}}) (?:\(unaudited\) )?"
+    r"(20\d\d 20\d\d) (?P<unit>[£€$]m) (?P=unit)\b"
 )
 
 
 def _statement_page(text):
     if "consolidated basis. " in text[:110]:
         text = "consolidated " + text.partition("consolidated basis. ")[2]
+    if "condensed consolidated " in text[:110]:
+        text = "consolidated " + text.partition("condensed consolidated ")[2]
     top = text.startswith("consolidated ")
     title = (
         text.removeprefix("consolidated ")
@@ -616,12 +620,15 @@ def _statement_page(text):
     match = _TITLES.match(title) if top else _TITLES.fullmatch(title)
     if not match or "comprehensive" in match[0]:
         return
-    headers = (h for h in _PAGE_HEADER.finditer(text) if h[2] or h[4] or h[7])
+    headers = (h for h in _PAGE_HEADER.finditer(text) if h[2] or h[4] or h[7] or h[8])
     head = next(headers, None)
     if not head or any(h[0] != head[0] for h in headers):
         return
-    scale = head[3] or head[5]
-    if head[7]:
+    scale = head[3] or head[5] or head["unit"]
+    if head[8]:
+        dates = head[9].split()
+        days, spans = dates, [head[8]]
+    elif head[7]:
         dates = re.findall(r"(?:[a-z]{3,9} (?:\d\d?, )?)?20\d\d", head[7])
         days = [x for x in dates if len(x) > 4]
         spans = _SPAN.findall(scale) or re.findall(
