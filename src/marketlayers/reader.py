@@ -682,7 +682,7 @@ _BANK_TOTALS = {
 _INCOME_ROWS = {
     "RevenueAndOperatingIncome": (
         "revenue",
-        rf"{BEFORE_CREDIT_LOSSES}|total revenues? and (?:other )?income",
+        rf"{BEFORE_CREDIT_LOSSES}|total revenues? and (?:other )?income|sales and other operating revenues",
     ),
     "NetInterestIncomeAndNetNonInterestIncome": ("revenue", "total income"),
     "NoninterestIncomeExpense": ("noninterest_income", "non ?interest income"),
@@ -927,6 +927,7 @@ _INPUT_TAGS = _COST_TAGS | {
     "DirectCostsOfLeasedAndRentedPropertyOrEquipment",
     "PolicyholderBenefitsAndClaimsIncurredNet",
     "DirectOperatingCosts",
+    "FloorBrokerageExchangeAndClearanceFees",
     "SuppliesExpense",
 }
 COST_LABELS = {
@@ -935,7 +936,8 @@ COST_LABELS = {
         r"(?:total )?(?:direct (?:operating |payroll )?(?:costs?|expenses?)"
         r"|(?:direct )?production(?: and manufacturing)?(?: costs?| expenses?)?"
         r"|(?:property|network|vessel|plant) operating (?:costs?|expenses?|and maintenance)"
-        r"|purchases|rental expenses?|processing and servicing costs|costs? of services?(?: provided)?"
+        r"|purchases(?: net of inventory (?:variation|changes?))?|goods and services purchased"
+        r"|transportation and distribution|rental expenses?|processing and servicing costs|costs? of services?(?: provided)?"
         r"|costs? of (?:product|service) (?:sales|revenues?)|insurance service expenses)"
     ),
 }
@@ -948,14 +950,14 @@ _INPUT_LABEL = re.compile(
     r"|(?:.+ )?policy benefits and change in policy reserves(?: net of deferrals)?"
     r"|(?:claims|losses) and (?:claims?|loss) adjustment expenses?(?: incurred)?"
     r"|distribution and servicing costs|(?:(?:rental property )?operat(?:ing|ions?)|property) and maintenance"
-    r"|production and manufacturing [a-z]|brokerage and transaction"
+    r"|production and manufacturing [a-z]"
     r"|.+ and production|(?:.+ )?lease operating expenses?"
     r"|(?:gathering|processing|transportation)(?: (?:and )?(?:gathering|processing|transportation))*(?: costs?| expenses?)?"
 )
 _OVERHEAD = re.compile(
     r"\b(?:taxes|depreciation|amortization|revenue|overhead|exploration)\b"
 )
-_COST_SUFFIX = re.compile(r"(?:Costs?|Expenses?)\d*$")
+_COST_SUFFIX = re.compile(r"(?:Costs?|Expenses?|Fees?)\d*$")
 _PRODUCT_COSTS = frozenset(_PARTS["ProductOrServiceAxis"].values())
 _REVENUE_TAGS = set(FLOW_TAGS["revenue"].split())
 _SALES_COMPONENT = len(_REVENUE_TAGS)
@@ -1094,7 +1096,10 @@ def _activity_costs(table, contexts, units, caption, eligible):
             if label.startswith("cost of "):
                 if label[8:] not in activities and not tag.startswith("CostOfRevenue"):
                     continue
-            elif tag.endswith("Purchases") and label.startswith("purchases of "):
+            elif label.startswith("purchases of ") and (
+                tag.endswith("Purchases")
+                or re.fullmatch(r"CostOfPurchased\w+Sold", tag)
+            ):
                 if _NON_CAPEX.search(tag.lower()):
                     continue
             elif _INPUT_LABEL.fullmatch(label) or (
@@ -1601,7 +1606,8 @@ SALES_LINE = re.compile(
     r"(?:[\w. &-]+ )?(?:revenues?|sales)|revenues? from [\w &-]+|rental income"
 )
 EXPENSE_LINE = re.compile(r"\b(?:costs?|expenses?|depreciation|depletion)\b")
-NET_SALES = r"(?:total )?(?:net )?(?:sales|revenues?)(?: from continuing operations| to third parties)?"
+NET_SALES = r"(?:total )?(?:net )?(?:sales|revenues?)(?: from continuing operations| to third parties)?|revenues? from sales"
+WITH_OTHER_INCOME = ("and other income", "and other operating income")
 ACTIVITY_RESULT = re.compile(
     r"(?!(?:other|non|net|adjusted|total) )\w+ operating (?:earnings|income|profit|loss)"
     r"|(?:earnings|income|profit|loss) from (?!continuing |discontinued |unconsolidated )\w+ operations?"
@@ -2246,7 +2252,7 @@ class _Reader:
                 and table is not None
                 and not _in_note(table)
             )
-            main_income = income = earnings = bank = False
+            main_income = income = earnings = bank = sales = False
         statement_rows = (
             _STATEMENT_ROWS if primary or balance else _INCOME_ROWS if income else {}
         )
@@ -2563,14 +2569,15 @@ class _Reader:
                 }:
                     continue
                 if rank == _SALES_COMPONENT or tag == "OperatingLeaseLeaseIncome":
-                    if not earnings or note:
+                    if not (earnings or sales) or note:
                         continue
                     label = caption(node)
                     if not (re.fullmatch(NET_SALES, label) or _only_sales(node, label)):
                         continue
                     if "Revenues" not in tags:
                         rank = _TAGS["Revenues"][1]
-                rank = rank == _ADJUSTED, not main_income, note, rank
+                other = caption(node).endswith(WITH_OTHER_INCOME)
+                rank = rank == _ADJUSTED, not main_income, note, other, rank
                 if tag.startswith("RevenueFromContractWithCustomer"):
                     name = "contract_revenue"
             elif name in CAPEX_LABELS and name != "net_capex":

@@ -30,6 +30,7 @@ from .reader import (
     OPERATING_EXPENSES,
     PROJECT_SPENDING,
     SALES_LINE,
+    WITH_OTHER_INCOME,
     _Context,
     _da_quality,
     _fields,
@@ -46,7 +47,7 @@ from .reader import (
 _INCOME = _fields(
     **DA_LABELS,
     **FINANCE_LABELS,
-    revenue=rf"{NET_SALES}|(?:total )?operating (?:revenues?|sales)|gross revenues?|(?:total|operating) revenues? and (?:other )?income|revenues? from (?:(?:product )?sales|products and services|(?:\w+ )?operations)|sales and other operating revenues|sales revenues?|turnover",
+    revenue=rf"{NET_SALES}|(?:total )?operating (?:revenues?(?: \(arising from contracts with customers\))?|sales)|gross revenues?|(?:total|operating) revenues? and (?:other )?income|revenues? from (?:product sales|products and services|(?:\w+ )?operations)|sales and other operating revenues|sales revenues?|turnover",
     **COST_LABELS,
     gross_profit=r"(?:total )?gross (?:profit|loss)(?: from continuing operations)?",
     ebit=r"(?:(?:adjusted|normali[sz]ed) )?ebit|(?:profit|income|loss) from operations \(ebit\)",
@@ -1374,17 +1375,14 @@ def _statement(table, start, end, year, balance_priority, order, declared):
                 sales = True
                 rank = (
                     priority,
-                    bool(combined),
+                    bool(combined) or label.endswith(WITH_OTHER_INCOME),
                     order,
                     not (
-                        label.endswith("and other income")
+                        "excise" in prior
+                        or "sales tax" in prior
                         or label.startswith("net ")
-                        and (
-                            "excise" in prior
-                            or "sales tax" in prior
-                            or prior.startswith("other ")
-                            and SALES_LINE.fullmatch(prior)
-                        )
+                        and prior.startswith("other ")
+                        and SALES_LINE.fullmatch(prior)
                     ),
                     not label.startswith("total "),
                     priority == 2
