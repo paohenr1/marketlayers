@@ -1,6 +1,8 @@
+import time
 from decimal import Decimal
 from io import BytesIO
 from json import dumps
+from types import SimpleNamespace
 
 import pytest
 
@@ -50,6 +52,16 @@ def test_local_and_ticker_results_share_one_cached_filing(tmp_path, monkeypatch)
         requests.append(name)
         return BytesIO(documents[name])
 
+    clock = [10.0]
+
+    def advance(delay):
+        clock[0] += delay
+
+    monkeypatch.setattr("marketlayers.sec._last", 0.0)
+    monkeypatch.setattr(
+        "marketlayers.sec.time",
+        SimpleNamespace(monotonic=lambda: clock[0], sleep=advance, time=time.time),
+    )
     monkeypatch.setenv("SEC_CONTACT_EMAIL", "test@example.org")
     monkeypatch.setattr("urllib.request.urlopen", serve)
     local = Company([ANNUAL])
