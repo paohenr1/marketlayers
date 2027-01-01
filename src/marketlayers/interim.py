@@ -49,6 +49,8 @@ _INCOME = _fields(
     revenue=rf"{NET_SALES}|(?:total )?operating (?:revenues?|sales)|gross revenues?|(?:total|operating) revenues? and (?:other )?income|revenues? from (?:(?:product )?sales|products and services|(?:\w+ )?operations)|sales and other operating revenues|sales revenues?|turnover",
     **COST_LABELS,
     gross_profit=r"(?:total )?gross (?:profit|loss)(?: from continuing operations)?",
+    ebit=r"(?:(?:adjusted|normali[sz]ed) )?ebit|(?:profit|income|loss) from operations \(ebit\)",
+    ebitda=r"(?:(?:adjusted|normali[sz]ed) )?ebitda",
     operating_income=r"(?:net )?operating (?:profit|income|loss|earnings)(?: from continuing operations| \(ebit\))?|(?:income|profit|loss|earnings|results?) from operat(?:ions|ing activities)"
     r"|(?:income|profit|earnings|loss) before (?:net )?financ(?:e|ial|ing) (?:costs?|items?|income|expenses?)(?: \(expenses?\))?(?: results of equity-accounted investments)? and (?:income )?tax(?:es)?(?: \(ebit\))?",
     operating_expenses=OPERATING_EXPENSES,
@@ -179,7 +181,7 @@ _CURRENCIES = {
 _MONEY = re.compile(
     r"(?<![a-z])(?:"
     + "|".join(map(re.escape, _CURRENCIES))
-    + r"|usd|cad|eur|gbp|cny|twd|jpy|dkk|brl|sek|inr|hkd|mxn|pen|kzt)(?![a-z])"
+    + r"|usd|cad|eur|gbp|cny|twd|jpy|dkk|brl|sek|inr|hkd|mxn|pen|kzt)(?=(?:m|bn)?(?:[^a-z]|$))"
 )
 _SCALE = re.compile(
     r"(?P<thousand>thousand|['’]000|\b000['’]?s\b)|(?P<crore>crore)|"
@@ -727,10 +729,14 @@ def _statement(table, start, end, year, balance_priority, order):
     text = title + " " + heading
     matches = list(_TITLES.finditer(text))
     summary = "reported results" in heading or (
-        re.fullmatch(r"(?:(?:net|operating) )?(?:revenues?|sales)", row[0][2])
+        re.fullmatch(
+            r"(?:(?:net|operating|total) )?(?:revenues?|sales)[¹²]?", row[0][2]
+        )
         and (
             heading.startswith(("financial overview ", "financial highlights "))
-            or title.endswith("highlight summary")
+            or title.endswith(("highlight summary", "financial summary"))
+            or "financial summary amounts " in title[-100:]
+            or "operating income and operating expenses" in title[-100:]
             or re.search(
                 r"\b(?:financial(?: and (?:operating|operational))?|(?:operating|operational) and financial) (?:highlights|overview)$",
                 title,
@@ -762,16 +768,19 @@ def _statement(table, start, end, year, balance_priority, order):
     ):
         kind, priority, lead, text = "income", _SUPPLEMENT, title, heading
     elif (
-        not matches
-        or "reconciliation of basic" in title[-140:]
-        or "basic diluted" in heading
-    ) and (
-        "basic eps" in heading
-        or "weighted average number of" in title
+        (
+            not matches
+            or "reconciliation of basic" in title[-140:]
+            or "basic diluted" in heading
+        )
         and "ebitda" not in title[-150:]
-        or re.search(
-            r"\b(?:earnings|income|loss|profit)\)? per (?:(?:common|ordinary) )?share\b|\beps\b",
-            title[-140:],
+        and (
+            "basic eps" in heading
+            or "weighted average number of" in title
+            or re.search(
+                r"\b(?:earnings|income|loss|profit)\)? per (?:(?:common|ordinary) )?share\b|\beps\b",
+                title[-140:],
+            )
         )
     ):
         kind, priority, lead = "shares", 2, title
@@ -797,7 +806,7 @@ def _statement(table, start, end, year, balance_priority, order):
                 return
             priority = 2
     elif re.search(
-        r"\breconciliation of net (?:income|loss|earnings|profit) to (?:adjusted )?ebitda\b",
+        r"\breconciliation of (?:net |reported )?(?:income|loss|earnings|profit)(?: before tax)? to (?:adjusted )?ebitda\b",
         title[-150:],
     ) or (
         "ebitda" in title[-150:]
@@ -846,6 +855,14 @@ def _statement(table, start, end, year, balance_priority, order):
     if priority == 1 and len(lead) > len(title):
         context = title[: matches[0].start()]
         scope = context[-70:] + " " + scope
+    if (
+        kind == "balance"
+        and priority == 2
+        and re.search(
+            r"\b(?:on a continuing basis|continuing operations only)\b", title
+        )
+    ):
+        return
     if re.search(
         r"\b(?:segment(?:s|ation|al)?|guarantors?|obligors?|vies?|variable interest entit(?:y|ies)|stand[- ]?alone|unconsolidated|parent company)\b",
         scope,
@@ -984,6 +1001,9 @@ def _statement(table, start, end, year, balance_priority, order):
         if kind == "income"
         else ""
     )
+    total_column = (
+        kind == "income" and any(x == "total" for _, _, x in heads) and not panel
+    )
     operating = (
         kind == "cash"
         and section.endswith("operating activities")
@@ -1020,6 +1040,7 @@ def _statement(table, start, end, year, balance_priority, order):
                 section = "net cash from operating activities"
             if (
                 not cells[0][0]
+                and not (kind == "balance" and _NUMBER.fullmatch(row[0][2]))
                 or section in groups
                 or section
                 not in {
@@ -1058,6 +1079,8 @@ def _statement(table, start, end, year, balance_priority, order):
                 label = re.sub(r" (?:for|of) the (?:periods?|quarter|year)$", "", label)
                 if label in {"income", "profit", "loss"}:
                     label = "net " + label
+        if label == "shareholders" and previous == "attributable to":
+            label = "net profit attributable to shareholders"
         if label == "profit" and previous == "total taxes":
             label = "net profit"
         prior, previous = previous, label
@@ -1190,6 +1213,11 @@ def _statement(table, start, end, year, balance_priority, order):
                 continue
             if name == "income_tax" and separate_income and priority != _SUPPLEMENT:
                 continue
+            if name in {"ebit", "ebitda"}:
+                rank = (
+                    label.startswith(("adjusted ", "normalized ", "normalised ")),
+                    priority,
+                )
             if name == "operating_cash_flow":
                 if (
                     label in {"operating activities", "operating cash flow"}
@@ -1415,6 +1443,9 @@ def _statement(table, start, end, year, balance_priority, order):
                 continue
             if pos not in columns:
                 header = " ".join(x for a, b, x in heads if a <= pos < b)
+                if total_column and "total" not in header:
+                    columns[pos] = None
+                    continue
                 if panel and header.startswith("total "):
                     header += " " + panel
                 if kind == "shares" and header == "common" and "preferred" in heading:

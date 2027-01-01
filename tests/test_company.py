@@ -136,7 +136,7 @@ def test_interim_results_use_the_reported_quarter_and_selected_currency(
         <table>
         <tr><th></th><th colspan="2">Three months ended June 30</th><th colspan="2">Six months ended June 30</th></tr>
         <tr><th></th><th colspan="2">2025</th><th colspan="2">2025</th></tr>
-        <tr><th></th><th>RMB</th><th>US$</th><th>RMB</th><th>US$</th></tr>
+        <tr><th></th><th>RMBm</th><th>USDm</th><th>RMB</th><th>US$</th></tr>
         <tr><td>Revenue</td><td>91</td><td>13</td><td>175</td><td>25</td></tr>
         <tr><td>Gross profit</td><td>35</td><td>5</td><td>63</td><td>9</td></tr>
         <tr><td>Operating (loss)/profit</td><td>(7)</td><td>(1)</td><td>14</td><td>2</td></tr>
