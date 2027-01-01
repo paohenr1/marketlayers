@@ -150,7 +150,7 @@ _MAGNITUDES = {
 }
 
 _TITLES = re.compile(
-    r"(?P<balance>balance shee ?ts?|statements? of financial position)"
+    r"(?P<balance>balance sheets?|statements? of financial position)"
     r"|(?P<cash>to free cash flow|cash ?flows? statements?|statements? of cash ?flows?)"
     r"|(?P<income>(?:income|earnings) statements?|statements? of (?:(?:comprehensive|net) )?(?:\(loss\) )?(?:operations?|income|earnings|profit|loss))"
 )
@@ -604,7 +604,6 @@ def _table(table, title, previous):
         if not re.search(r"\d", heading):
             heads = prior + heads
             heading = " ".join(x for _, _, x in heads)
-    title = re.sub(r"\bstat ?ement ?s of ", "statements of ", title)
     return title, heads, heading, row, rows, continuation
 
 
@@ -1029,7 +1028,7 @@ def _statement(table, start, end, year, balance_priority, order):
             (
                 cell
                 for cell in cells
-                if len(cell[2]) > 3 and re.search("[a-z]", cell[2])
+                if len(cell[2]) > 3 and re.search("[a-z]{2}", cell[2])
             ),
             None,
         )
@@ -1606,27 +1605,33 @@ def _tables(document):
     if root is None:
         return
     for node in root.iter():
-        if node.tag == "table":
+        tag = node.tag
+        if tag == "table":
             yield node, " ".join(recent)[-420:]
             continue
-        for part in (node.text if isinstance(node.tag, str) else None, node.tail):
-            if not part or not part.strip():
+        content = node.text if isinstance(tag, str) else None
+        for part in (content, node.tail):
+            if not part or part.isspace():
                 continue
             words = " ".join(part.lower().split())
             if (
                 recent
-                and len(recent[-1]) == 1
-                and recent[-1].isalpha()
-                and part[0].isupper()
+                and tag in {"font", "span"}
+                and part is content
+                and part[0].isalpha()
             ):
-                recent[-1] += words
-            else:
-                recent.append(words)
+                left = node.getprevious()
+                prefix = (
+                    node.getparent().text if left is None else left.tail or left.text
+                )
+                if prefix and prefix[-1].isalpha():
+                    words = recent.pop() + words
+            recent.append(words)
             if "(" not in words:
                 if (
-                    node.tag == "div"
+                    tag == "div"
                     and _TITLES.fullmatch(words)
-                    and part == node.text
+                    and part is content
                     and "comprehensive" not in words
                     and "position:absolute" in node.get("style", "")
                 ):
