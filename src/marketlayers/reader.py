@@ -734,7 +734,7 @@ DA_LABELS = {
         rf"depreciation(?: expenses?| (?:of|on|-) {_PPE} and {_LEASE_ASSETS})?"
         r"|amorti[sz]ation of property plant and (?:\w+ )?development"
     ),
-    "intangible_amortization": rf"amorti[sz]ation(?: expenses?| of {_INTANGIBLES}(?: and land use rights)?)?",
+    "intangible_amortization": rf"amorti[sz]ation(?: expenses?| of {_INTANGIBLES}(?: and (?:land use rights|other))?)?",
     "software_amortization": r"amorti[sz]ation of (?:technology|software)",
     "cash_flow_da": (
         r"(?:depletion )?depreciation (?:depletion )?(?:(?:and|&) )?(?:other )?amorti[sz]ation"

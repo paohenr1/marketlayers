@@ -792,7 +792,16 @@ def _statement(table, start, end, year, balance_priority, order, declared):
     ):
         row[0] = (*row[0][:2], "revenue")
         summary = True
-    if (
+    if has_total and "total segment" in heading and SALES_LINE.fullmatch(row[0][2]):
+        for row in rows:
+            if re.fullmatch(r"total revenues? from external customers", row[0][2]):
+                break
+        else:
+            return
+        row[0] = (*row[0][:2], "total revenue")
+        kind, priority, lead = "income", 0, title.removesuffix(" by segment")
+        text, rows = heading, ()
+    elif (
         not matches
         and heading.endswith(row[0][2] + " reconciliation")
         and _INCOME.fullmatch(row[0][2])
@@ -1220,6 +1229,8 @@ def _statement(table, start, end, year, balance_priority, order, declared):
                     label = label.partition(" resulting from ")[0]
             elif label == "non-gaap ebitda":
                 label = "adjusted ebitda"
+        if label.endswith(" expense") and "direct_cost:" + label + "s" in year.facts:
+            label += "s"
         if label == "other amortization" and "intangible_amortization" in year.facts:
             label = "amortization"
         if label == "depreciation" and re.search(
@@ -1281,9 +1292,13 @@ def _statement(table, start, end, year, balance_priority, order, declared):
                 or label.endswith(" revenue")
                 and row[0][2] == label.removesuffix(" revenue") + " sales"
             )
-            and EXPENSE_LINE.search(following[0][2])
+            and (
+                EXPENSE_LINE.search(following[0][2])
+                or following[0][2] == "other income"
+            )
         ):
             field = fields.fullmatch("revenue")
+            combined = True
         elif not field and priority == 2 and kind == "income":
             field = _CASH.fullmatch(
                 "operating cash flow" if label == "cash flow from operations" else label
@@ -1393,7 +1408,7 @@ def _statement(table, start, end, year, balance_priority, order, declared):
                     continue
                 name = "capex:" + label.replace(" ", "")
             elif name == "direct_cost":
-                if not sales:
+                if not sales and not (priority < 2 and SALES_LINE.fullmatch(prior)):
                     continue
                 name = "direct_cost:" + label.removeprefix("total ")
             if name in DA_LABELS:
