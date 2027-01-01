@@ -121,9 +121,9 @@ _CASH = _fields(
     operating_cash_flow=(
         r"(?:[a-z][.)] )?(?:total )?(?:net )?cash(?: flows?(?: of (?:continuing|discontinued) operations)?| (?:in|out)flows?(?:/\(outflows?\))?)? "
         r"(?:(?:provided (?:\(used\) )?|generated |used )(?:by|from|in)|from(?:/\(used\) in)?) "
-        r"(?:(?:continuing|discontinued) )?operating activities"
+        r"(?:(?:continuing|discontinued) )?operati(?:ng|on) activities"
         r"(?: (?:of|from|[-–—]) (?:continuing|discontinued) operations)?"
-        r"|(?:net )?cash provided by operations|(?:net )?operating cash flows?(?: attributable to discontinued operations)?|(?:total )?operating activities"
+        r"|(?:in|out)flows? from operating activities|(?:net )?cash provided by operations|(?:net )?operating cash flows?(?: attributable to discontinued operations)?|(?:total )?operating activities"
     ),
     free_cash_flow=r"free cash flow(?: \(non-(?:u\.s\. )?gaap(?: measure)?\))?",
     asset_purchase=ASSET_PURCHASE,
@@ -149,7 +149,7 @@ _MAGNITUDES = {
 
 _TITLES = re.compile(
     r"(?P<balance>balance shee ?ts?|statements? of financial position)"
-    r"|(?P<cash>to free cash flow|cash flows? statements?|statements? of cash flows?)"
+    r"|(?P<cash>to free cash flow|cash ?flows? statements?|statements? of cash ?flows?)"
     r"|(?P<income>(?:income|earnings) statements?|statements? of (?:(?:comprehensive|net) )?(?:\(loss\) )?(?:operations?|income|earnings|profit|loss))"
 )
 _CURRENCIES = {
@@ -576,13 +576,20 @@ def _table(table, title, previous):
         previous
         and not _TITLES.search(title)
         and (
-            "total assets" in title
+            "equity and liabilities" in heading
+            or "liabilities and equity" in heading
+            or title.endswith("current liabilities")
+            or "total assets" in title
             and ("liabilities" in heading or title.endswith("liabilities and equity"))
             or "total liabilities" in title
             and re.search(r"\b(?:equity|net assets):?$", heading)
         )
     )
     if continuation:
+        if not heads and (
+            section := re.search(r"\b(?:non[- ]?)?current liabilities$", title)
+        ):
+            heads.append((0, 1, section[0]))
         title, prior = previous
         if not re.search(r"\d", heading):
             heads = prior + heads
@@ -835,10 +842,13 @@ def _statement(table, start, end, year, balance_priority, order):
     fields = {"balance": _BALANCE, "cash": _CASH, "reconciliation": _CASH}.get(
         kind, _INCOME
     )
+    scope = lead[-70:]
+    if priority == 1 and len(lead) > len(title):
+        context = title[: matches[0].start()]
+        scope = context[-70:] + " " + scope
     if re.search(
         r"\b(?:segment(?:s|ation|al)?|guarantors?|obligors?|vies?|variable interest entit(?:y|ies)|stand[- ]?alone|unconsolidated|parent company)\b",
-        (title[-70:] + " " if priority == 1 and len(lead) > len(title) else "")
-        + lead[-70:],
+        scope,
     ) or re.search(r"summary of (?!consolidated\b|group\b)\w+ $", lead):
         return
     units = _SCALE.search(text)
