@@ -492,6 +492,10 @@ def _cover_date(node):
     raise ValueError("Unrecognized filing end date")
 
 
+class _MissingFilingPeriod(ValueError):
+    pass
+
+
 def _cover(metadata, contexts):
     interim_cover = False
     covers, fiscal_periods, issuers = set(), set(), set()
@@ -514,7 +518,7 @@ def _cover(metadata, contexts):
                 fiscal_periods.add(ctx)
     covers = covers or fiscal_periods
     if len(covers) != 1:
-        raise ValueError("Missing or ambiguous filing period")
+        raise _MissingFilingPeriod("Missing or ambiguous filing period")
     cover = covers.pop()
     if issuers - {cover.cik}:
         raise ValueError("Inconsistent filing issuer")
