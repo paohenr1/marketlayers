@@ -1727,8 +1727,10 @@ def _column_end(node):
     return end
 
 
+_CLOSING_CASH = {"cash_and_equivalents", "cash_including_restricted"}
 _CASH_ROWS = {
     *CASH_PARTS,
+    *_CLOSING_CASH,
     *CAPEX_LABELS,
     *_CAPEX_PARTS,
     *DA_LABELS,
@@ -1742,7 +1744,7 @@ _CASH_ROWS = {
     "preferred_dividends_paid",
 }
 _DASH_ROWS = _DEBT_ROWS | _CASH_ROWS
-_DASH_TAGS = {k for k, (name, _, _) in _TAGS.items() if name in _DASH_ROWS}
+_DASH_TAGS = {k: name for k, (name, _, _) in _TAGS.items() if name in _DASH_ROWS}
 _CASH_DATES = _EARNINGS | _OPERATING_TOTALS | _INVESTING_TOTALS
 _DASH_PREFIXES = (
     "Payments",
@@ -1753,13 +1755,18 @@ _DASH_PREFIXES = (
 )
 
 
-def _row_dashes(node, columns):
-    for cell in next(node.iterancestors("{*}tr"), ()):
+def _row_dashes(node, columns, name):
+    row = next(node.iterancestors("{*}tr"), ())
+    for cell in row:
         if (
             "".join(cell.itertext()).strip() in DASHES
             and next(cell.iter(_IX + "nonFraction"), None) is None
             and (target := columns.get(_column_end(cell)))
         ):
+            if name in _CLOSING_CASH:
+                if not target.start or "end of" not in next(_labels(row), ""):
+                    continue
+                target = target._replace(start=None)
             yield target
 
 
@@ -1856,7 +1863,9 @@ class _Reader:
                         next(node.iterancestors("{*}table"), None)
                     )
                     if not columns or not (
-                        dash := next(_row_dashes(node, columns), None)
+                        dash := next(
+                            _row_dashes(node, columns, _DASH_TAGS.get(tag)), None
+                        )
                     ):
                         continue
             namespace = None
@@ -2708,7 +2717,7 @@ class _Reader:
                     and table in self.columns
                     and (name in _DASH_ROWS or rank == -1)
                 ):
-                    for target in _row_dashes(node, self.columns[table]):
+                    for target in _row_dashes(node, self.columns[table], name):
                         if target != ctx:
                             statements[target, table].append(
                                 (tag, node, name, None if ctx.start else 2, Decimal(0))
