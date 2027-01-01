@@ -265,6 +265,7 @@ _EXPLICIT_MEMBER = "{http://xbrl.org/2006/xbrldi}explicitMember"
 _PARTS = {
     "LimitedPartnersCapitalAccountByClassAxis": {},
     "PartnerTypeOfPartnersCapitalAccountAxis": {},
+    "StatementClassOfStockAxis": {"CommonStockMember": "share_class"},
     "ClassesOfShareCapitalAxis": {"OrdinarySharesMember": "common_shares"},
     "CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis": {
         "AccumulatedDepreciationAmortisationAndImpairmentMember": "intangible_amortization",
@@ -359,6 +360,10 @@ def _member(part):
         if tag.endswith("PreferredUnitsMember"):
             return "preferred:" + tag
         return
+    if axis == "StatementClassOfStockAxis" and re.fullmatch(
+        r"CommonClass[A-Z](?:AndClass[A-Z])+Member", tag
+    ):
+        return "basic_shares"
     if axis == "LegalEntityAxis":
         if re.fullmatch(
             r"[Cc]onsolidated(?:[A-Z][a-z]+)?(?:Entity|Group|Company)Member", tag
@@ -2033,7 +2038,14 @@ class _Reader:
                 ):
                     ctx = ctx._replace(member="")
                     rank = 2
+                elif member == "share_class":
+                    if tag != "EntityCommonStockSharesOutstanding" or not re.search(
+                        r"\bsum of\b.*\bclass\b.*\bclass\b", self.prose(node)
+                    ):
+                        continue
+                    ctx = ctx._replace(member="")
                 elif member in {
+                    "basic_shares",
                     "pooled_common_shares",
                     "intangible_amortization",
                     "other_borrowings",
