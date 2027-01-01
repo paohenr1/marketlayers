@@ -674,8 +674,7 @@ class History:
                     and _discontinued(merged)
                 ):
                     changes.update(dict.fromkeys(_continuing(merged), basis))
-                    if _quarter_span(*dates):
-                        self._earlier[dates] = old
+                    self._earlier[p.end] = index
                     for k in _continuing(old) - p.facts.keys():
                         merged.pop(k, None)
                 if report.splits:
@@ -694,6 +693,8 @@ class History:
                         and _discontinued(filing.facts)
                     ):
                         recast = _continuing(changes)
+                        if not _discontinued(old):
+                            self._confirm_interims(p, filing, changes)
                         prior_report = reports[index - 1].filing if index else None
                         if (
                             prior_report
@@ -756,6 +757,18 @@ class History:
         self.annual = tuple(
             periods[r.filing[1:3]] for r in reports if is_annual(r.filing)
         )
+
+    def _confirm_interims(self, year, filing, changes):
+        for dates, seen in self.confirmed.items():
+            if dates[0] != year.start or dates[1] >= year.end:
+                continue
+            if seen.get("continuing_income", "") < filing.start or not _discontinued(
+                self.periods[dates].facts
+            ):
+                continue
+            for k in changes.keys() & seen.keys():
+                if seen[k] >= filing.start:
+                    seen[k] = filing.end
 
     def _compatible(self, first, *others):
         dates = [p[1:3] for p in (first, *others)]
@@ -957,22 +970,32 @@ class History:
         if not self._earlier:
             return self._quarters
         result = list(self._quarters)
+        earlier = {}
         for i, quarter in enumerate(result):
-            old = self._earlier.get(quarter[1:3])
-            if not old:
+            if (index := self._earlier.get(quarter.end)) is None:
                 continue
             now = _income_amounts(quarter.facts, allow_pretax=True)
-            then = _income_amounts(old, allow_pretax=True)
-            added = {
-                k: then[k]
+            missing = {
+                k
                 for k in ("gross_profit", "operating_income", "ebit", "ebitda")
-                if now[k] is None and then[k] is not None
+                if now[k] is None
             }
+            if not missing:
+                continue
+            if index not in earlier:
+                previous = History(self.reports[:index])
+                earlier[index] = {q[1:3]: q for q in previous._quarters}
+            old = earlier[index].get(quarter[1:3])
+            if not old:
+                continue
+            then = _income_amounts(old.facts, allow_pretax=True)
+            added = {k: then[k] for k in missing if then[k] is not None}
             if added:
                 _pair_margins(quarter, then, added)
+                reported = old.facts.keys() - old.calculated
                 result[i] = quarter._replace(
                     facts=quarter.facts | added,
-                    calculated=quarter.calculated | (added.keys() - old.keys()),
+                    calculated=quarter.calculated | (added.keys() - reported),
                 )
         return tuple(result)
 
