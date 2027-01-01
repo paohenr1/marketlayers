@@ -60,7 +60,9 @@ Use `Company("AAPL", years=3)` for up to three fiscal years of history.
 `annual()` loads 10-K, 20-F and 40-F annual reports. `quarterly()` and
 `trailing()` also load 10-Q filings, including newer quarters. For gaps,
 MarketLayers searches the issuer's 6-K filings for interim statements
-and results tables. It checks up to two candidates per missing date.
+and results tables. It can also read complete rows from text embedded
+in statement images when the filing identifies the columns and units.
+It checks up to two candidates per missing date.
 Some tagged exhibits also need the filing cover for dates and units.
 If a summary lacks a balance sheet, a second exhibit in the same filing
 can supply fuller statements. Standalone quarters in the summary still

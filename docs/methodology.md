@@ -215,6 +215,10 @@ all costs of sales.
 - **`ebit`** adds net financing interest expense to pretax income. If pretax
   income is missing, add income tax expense to continuing income, using
   consolidated net income when no separate continuing amount is available.
+  Treat an untagged income tax charge as an expense regardless of how
+  deductions are printed. A tax benefit increases after-tax income and
+  enters the calculation as a negative expense. Exclude tax on other
+  comprehensive income and a current charge split from deferred tax.
   If neither route is available, a subtotal before tax and equity-method
   earnings needs the signed affiliate income or loss on the same basis.
   Exclude interest incurred in running a financing business when separable.
@@ -606,6 +610,16 @@ Skip irregular calendars and conflicting dates. Exclude divisional figures,
 parent-only statements, percentages and change columns from consolidated
 amounts. Distinguish profit attributable to owners from comprehensive
 income and per-share amounts even when row labels repeat.
+In one exhibit, a later consolidated statement with materially different
+revenue for the same period can cover a subsidiary or a translated set
+of accounts. Keep the first qualifying statement and avoid filling its
+gaps from the conflicting one.
+
+When an exhibit presents a statement as a page image, use the text
+embedded in the filing if it identifies the consolidated statement,
+units and dated columns in a consistent order. Require one cell per
+column on each accepted row. Skip incomplete rows and conflicting
+headings. Do not infer figures from the image.
 
 Read the scale from the table or its heading. When currency is omitted,
 require annual revenue in the requested currency. When the table presents

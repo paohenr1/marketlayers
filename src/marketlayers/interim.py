@@ -3,11 +3,11 @@ from calendar import month_abbr, monthrange
 from collections import defaultdict, deque
 from datetime import date, timedelta
 from decimal import Decimal
-from itertools import chain
+from itertools import chain, groupby
 
 from lxml import etree
 
-from .models import EndDatedQuarter, quarter_span
+from .models import EndDatedQuarter, quarter_span, reconciles
 from .reader import (
     ACTIVITY_RESULT,
     ASSET_PURCHASE,
@@ -55,8 +55,9 @@ _INCOME = _fields(
     interest_income=r"interest income",
     interest_expense=r"interest expense",
     interest_income_expense_net=r"(?:net interest expense|interest expense (?:net|\(net\)))",
-    pretax_income=r"(?:(?:net|operating) )?(?:profit|earnings|income|loss)(?: from operations)? before (?:income (?:and \w+ )?)?tax(?:es|ation)?(?: from continuing operations| expense| recovery(?: \(expense\))?)?",
-    continuing_income=r"(?:net )?(?:income|profit|loss) from continuing operations",
+    pretax_income=r"(?:(?:net|operating) )?(?:profit|earnings|income|loss)(?: from (?:continuing )?operations)? before (?:income (?:and \w+ )?)?tax(?:es|ation)?(?: from continuing operations| and non.?controlling interests?| expense| recovery(?: \(expense\))?)?",
+    income_tax=r"income tax(?:es| expense)?",
+    continuing_income=r"(?:net )?(?:income|profit|loss|earnings)(?: after tax| for the period)? from continu(?:ing|ed) operations|continu(?:ed|ing) operations net (?:income|loss)",
     consolidated_net_income=(
         r"(?:(?:consolidated|total) )?net (?:income|loss|earnings|profit)|earnings"
         r"|total (?:profit|loss) for the period \(continuing and discontinued\)"
@@ -64,10 +65,10 @@ _INCOME = _fields(
         r"|(?:net )?(?:income and comprehensive income|loss and comprehensive loss|earnings and comprehensive earnings)"
     ),
     common_income=r"common shareholders['’] net (?:income|loss|earnings)|(?:net )?(?:income|loss|profit|earnings) attributable to (?:common|ordinary) share(?:s|holders)",
-    parent_net_income=r"shareholders['’] net income|(?:net )?(?:profit|income|loss|earnings) attribut(?:able|ed) to (?!.*(?:non.?controlling|minority|ordinary|common|preferred|other equity|hybrid|perpetual)).+|(?:attributable to )?(?:(?:equity )?owners|equity (?:share)?holders) of (?:the )?(?:parent(?: company)?|company)",
-    noncontrolling_income=r"(?:(?:net )?(?:income|profit|loss|earnings) attribut(?:able|ed) to )?non.?controlling interests?(?: shareholders)?",
-    basic_eps=r"basic (?:earnings|income|loss) per (?:ordinary |common )?share",
-    diluted_eps=r"diluted (?:earnings|income|loss) per (?:ordinary |common )?share|eps (?:[-–—\x96\x97] )?diluted",
+    parent_net_income=r"net majority income|shareholders['’] net income|(?:net )?(?:profit|income|loss|earnings) attribut(?:able|ed) to (?!.*(?:non.?controlling|minority|ordinary|common|preferred|other equity|hybrid|perpetual)).+|(?:attributable to )?(?:(?:equity )?owners|equity (?:share)?holders) of (?:the )?(?:parent(?: company)?|company)",
+    noncontrolling_income=r"net minority income|(?:(?:net )?(?:income|profit|loss|earnings) attribut(?:able|ed) to )?non.?controlling interests?(?: shareholders)?",
+    basic_eps=r"basic (?:net )?(?:earnings|income|loss) per (?:ordinary |common )?share",
+    diluted_eps=r"diluted (?:net )?(?:earnings|income|loss) per (?:ordinary |common )?share|eps (?:[-–—\x96\x97] )?diluted",
     declared_dividend_per_share=r"dividends? per (?:common|ordinary) share declared",
 )
 
@@ -130,6 +131,7 @@ _MAGNITUDES = {
     *DA_LABELS,
     *COST_LABELS,
     "asset_purchase",
+    "income_tax",
     "interest_expense",
     "operating_expenses",
     "dividends_paid",
@@ -505,6 +507,91 @@ def _table(table, title, previous):
     return title, heads, heading, row, rows, continuation
 
 
+_SPAN = re.compile(
+    r"(?:three|six|nine|[369]) months(?: ended)?|[123] ?(?:st|nd|rd) quarter"
+)
+_PAGE_HEADER = re.compile(
+    rf"((?:(?:{_SPAN.pattern}) )*)"
+    r"((?:[a-z]{3,9} \d{1,2}, (?:20\d\d )?)*)"
+    r"(\((?:unaudited, )?(?:in )?(?:million|thousand|m\$)[^)]*\)(?:\([a-z]\))?)"
+    r"((?: (?:1 ?st half )?20\d\d)*)"
+)
+
+
+def _statement_page(text):
+    top = text.startswith("consolidated ")
+    title = (
+        text.removeprefix("consolidated ")
+        if top
+        else text.rpartition("consolidated ")[2]
+    )
+    match = _TITLES.match(title) if top else _TITLES.fullmatch(title)
+    if not match or "comprehensive" in match[0]:
+        return
+    headers = (h for h in _PAGE_HEADER.finditer(text) if h[2] or h[4])
+    head = next(headers, None)
+    if not head or any(h[0] != head[0] for h in headers):
+        return
+    days = re.findall(r"[a-z]+ \d{1,2},(?: 20\d\d)?", head[2])
+    years = re.findall(r"20\d\d", head[4]) or [""] * len(days)
+    dates = [f"{d} {y}".strip() for d, y in zip(days or [""] * len(years), years)]
+    spans = _SPAN.findall(head[1])
+    if match.lastgroup == "balance":
+        if not days:
+            return
+        spans = [""]
+    elif "half" in head[4]:
+        if head[4].count("half") != len(years) or spans:
+            return
+        spans = ["half year"]
+    n = len(years)
+    if n < 2 or days and len(days) != n or not spans or n % len(spans):
+        return
+    size = n // len(spans)
+    if len(spans) > 1 and size > 1 and dates != dates[:size] * len(spans):
+        return
+    heads = [(i + 1, i + 2, f"{spans[i // size]} {day}") for i, day in enumerate(dates)]
+    if len({h for _, _, h in heads}) != n:
+        return
+    body = (text[head.end() :] if top else text).replace(head[0], " ")
+    if match.lastgroup == "balance":
+        body = re.sub(
+            r"^(?:\(unaudited\) )*assets (?:(?:non[- ]?)?current assets )?",
+            "",
+            body.lstrip(),
+        )
+    rows = []
+    label = ""
+    for numeric, tokens in groupby(
+        body.split(), lambda s: s in DASHES or bool(_NUMBER.fullmatch(s))
+    ):
+        if not numeric:
+            label = " ".join(tokens)
+            continue
+        amounts = list(tokens)
+        if len(amounts) != n or not label:
+            continue
+        if ": " in label:
+            heading, label = label.rsplit(": ", 1)
+            rows.append([(0, 1, heading)])
+        if section := re.match(
+            r"cash flows? (?:used in|from) (?:operating|investing|financing) activities ",
+            label,
+        ):
+            rows.append([(0, 1, section[0].strip())])
+            label = label[section.end() :]
+        rows.append([(0, 1, label), *((i, i + 1, x) for i, x in enumerate(amounts, 1))])
+    if len(rows) >= 2:
+        return (
+            "consolidated " + match[0],
+            heads,
+            head[3],
+            rows[0],
+            iter(rows[1:]),
+            False,
+        )
+
+
 _SUPPLEMENT = 3
 
 
@@ -612,7 +699,7 @@ def _statement(table, start, end, year, balance_priority, order):
     else:
         return
     if re.search(
-        r"\b(?:by segment|per segment|pro forma|parent company only|by (?:product and )?currency|vs)\b",
+        r"\b(?:by segment|per segment|segment reporting|pro forma|parent company only|by (?:product and )?currency|vs)\b",
         text,
     ):
         return
@@ -673,6 +760,7 @@ def _statement(table, start, end, year, balance_priority, order):
     previous = ""
     sales = False
     separate_income = False
+    taxes = {}
     bank = kind == "income" and "net_interest_income" in year.facts
     gross_interest = False
     if kind == "income" and re.fullmatch(r"revenues?,? net of .+", section):
@@ -774,6 +862,8 @@ def _statement(table, start, end, year, balance_priority, order):
         if label == "profit" and previous == "total taxes":
             label = "net profit"
         prior, previous = previous, label
+        if taxes and label.startswith("deferred income tax"):
+            taxes.clear()
         if kind == "shares" and "months ended" in label:
             break
         if len(cells) == 1 and cells[0] == label_cell:
@@ -873,6 +963,8 @@ def _statement(table, start, end, year, balance_priority, order):
         if field:
             name = field.lastgroup
             if kind == "reconciliation" and name != "free_cash_flow":
+                continue
+            if name == "income_tax" and separate_income and priority != _SUPPLEMENT:
                 continue
             if name == "operating_cash_flow":
                 if (
@@ -982,7 +1074,11 @@ def _statement(table, start, end, year, balance_priority, order):
                     continue
                 if prior.endswith("minority interest"):
                     name = "parent_net_income"
-            if name in {"parent_net_income", "consolidated_net_income"}:
+            if name in {
+                "parent_net_income",
+                "consolidated_net_income",
+                "continuing_income",
+            }:
                 separate_income = True
         elif kind == "cash" and (
             "investing" in section
@@ -1152,10 +1248,14 @@ def _statement(table, start, end, year, balance_priority, order):
                     value = value.scaleb(exponent)
                 if name == "due_liabilities":
                     maturities[dates] = (refs, value)
+                elif name == "income_tax":
+                    taxes.setdefault(dates, value)
                 elif part:
                     parts[dates, name].setdefault((section, label), value)
                 else:
                     yield dates, name, value, rank
+    for dates, value in taxes.items():
+        yield dates, "income_tax", value, priority
     for dates, (refs, amount) in maturities.items():
         if refs and loans.issuperset(refs):
             yield dates, "current_maturities", amount, priority
@@ -1230,20 +1330,8 @@ def read_interim(document, year, start, end, cover=None):
             title = " ".join(recent)[-420:]
             table = _table(node, title, balance_page)
             balance_page = None
-            if not table:
-                continue
-            for dates, name, value, priority in _statement(
-                table, start, end, year, balance_priority, order
-            ):
-                if name in {"total_assets", "total_liabilities"} and dates[1] == end:
-                    balance_page = table[:2]
-                    if name == "total_assets":
-                        balance_priority = min(priority, balance_priority)
-                ctx = _Context(year.cik, *dates)
-                key = ctx, "income_da" if name == "cash_flow_da" else name
-                if preferred(priority, best.get(key)):
-                    best[key] = priority, name, value
         else:
+            table = None
             for part in (node.text if isinstance(node.tag, str) else None, node.tail):
                 if part and part.strip():
                     words = " ".join(part.lower().split())
@@ -1256,11 +1344,43 @@ def read_interim(document, year, start, end, cover=None):
                         recent[-1] += words
                     else:
                         recent.append(words)
+                    if "consolidated " in words and "(" in words:
+                        table = _statement_page(words) or table
+        if not table:
+            continue
+        for dates, name, value, priority in _statement(
+            table, start, end, year, balance_priority, order
+        ):
+            if name in {"total_assets", "total_liabilities"} and dates[1] == end:
+                balance_page = table[:2]
+                if name == "total_assets":
+                    balance_priority = min(priority, balance_priority)
+            ctx = _Context(year.cik, *dates)
+            key = ctx, "income_da" if name == "cash_flow_da" else name
+            previous = best.get(key)
+            if (
+                name == "revenue"
+                and previous
+                and priority[:2] == previous[0][:2] == (0, False)
+                and previous[0][2] != order
+                and not reconciles(previous[2], value)
+            ):
+                break
+            if preferred(priority, previous):
+                best[key] = priority, name, value
     for (ctx, _), (_, name, value) in best.items():
         periods[ctx][name] = value
     for ctx, facts in periods.items():
         if ctx.start:
             select_operating_cash_flow(facts)
+            if "income_tax" in facts and "pretax_income" in facts:
+                net = facts.get(
+                    "continuing_income", facts.get("consolidated_net_income")
+                )
+                if net is not None and reconciles(
+                    facts["income_tax"], net, -facts["pretax_income"]
+                ):
+                    facts["income_tax"] = -facts["income_tax"]
     choices = [
         c
         for c, p in periods.items()

@@ -144,7 +144,13 @@ def test_interim_results_use_the_reported_quarter_and_selected_currency(
         <tr><td>Profit for the period</td><td>0.70</td><td>0.10</td><td>1.40</td><td>0.20</td></tr>
         <tr><td>Total comprehensive income</td><td>21</td><td>3</td><td>28</td><td>4</td></tr>
         <tr><td>Owners of the company</td><td>14</td><td>2</td><td>21</td><td>3</td></tr>
-        </table>""".replace(b"June 30", day),
+        </table>
+        <p>Consolidated statements of operations Three months ended
+        June 30, June 30, (in millions US$) 2025 2024
+        Revenue 13 11 Income tax expense 3 2 Net income 4</p>
+        <p>Consolidated statements of operations Three months ended
+        June 30, June 30, (in millions US$) 2025 2024
+        Revenue 6 5 Net income 2 1</p>""".replace(b"June 30", day),
     }
 
     def download(url):
@@ -167,5 +173,6 @@ def test_interim_results_use_the_reported_quarter_and_selected_currency(
         "revenue": 13000000,
         "gross_profit": 5000000,
         "operating_income": -1000000,
+        "income_tax": 3000000,
     }
     assert not quarter.calculated
