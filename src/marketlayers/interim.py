@@ -20,6 +20,7 @@ from .reader import (
     CURRENT_LOANS,
     DA_LABELS,
     DASHES,
+    DEPRECIATION_PARTS,
     EXCLUDED_SPENDING,
     EXPENSE_LINE,
     FINANCE_LABELS,
@@ -822,6 +823,8 @@ def _statement(table, start, end, year, balance_priority, order):
             None,
         )
         if not label_cell:
+            if sales_before_costs and not sales and SALES_LINE.fullmatch(previous):
+                section = "revenue"
             if kind == "cash" and previous.endswith(
                 "discontinued operating activities"
             ):
@@ -1254,8 +1257,10 @@ def _statement(table, start, end, year, balance_priority, order):
                     maturities[dates] = (refs, value)
                 elif name == "income_tax":
                     taxes.setdefault(dates, value)
+                elif name in DEPRECIATION_PARTS:
+                    parts[dates, "depreciation", rank].setdefault(name, value)
                 elif part:
-                    parts[dates, name].setdefault((section, label), value)
+                    parts[dates, name, rank].setdefault((section, label), value)
                 else:
                     yield dates, name, value, rank
     for dates, value in taxes.items():
@@ -1263,8 +1268,9 @@ def _statement(table, start, end, year, balance_priority, order):
     for dates, (refs, amount) in maturities.items():
         if refs and loans.issuperset(refs):
             yield dates, "current_maturities", amount, priority
-    for (dates, name), amounts in parts.items():
-        yield dates, name, sum(amounts.values()), priority
+    for (dates, name, rank), amounts in parts.items():
+        if name != "depreciation" or "equipment_depreciation" in amounts:
+            yield dates, name, sum(amounts.values()), rank
 
 
 _FLOWS = {

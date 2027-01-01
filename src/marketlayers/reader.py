@@ -73,6 +73,8 @@ FLOW_TAGS = {
     "noninterest_income": "NoninterestIncome",
     "cash_flow_da": "DepreciationAndAmortization DepreciationDepletionAndAmortization DepreciationAmortizationAndAccretionNet OtherDepreciationAndAmortization DepreciationAmortizationAndOther",
     "depreciation": "Depreciation",
+    "equipment_depreciation": "DepreciationPropertyPlantAndEquipment",
+    "lease_depreciation": "DepreciationRightofuseAssets AdjustmentsForDepreciationOfRightOfUseAssets",
     "finance_lease_depreciation": "FinanceLeaseRightOfUseAssetAmortization",
     "intangible_amortization": "AmortizationOfIntangibleAssets",
     "operating_cash_flow": "NetCashProvidedByUsedInOperatingActivities",
@@ -251,6 +253,7 @@ _PROPERTY_AXES = {
 _AXIS_NS = {
     "ClassesOfShareCapitalAxis": _IFRS,
     "ClassesOfIntangibleAssetsAndGoodwillAxis": _IFRS,
+    "CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis": _IFRS,
     "ComponentsOfEquityAxis": _IFRS,
     "ContinuingAndDiscontinuedOperationsAxis": _IFRS,
     "ConsolidationItemsAxis": _SRT,
@@ -263,6 +266,9 @@ _PARTS = {
     "LimitedPartnersCapitalAccountByClassAxis": {},
     "PartnerTypeOfPartnersCapitalAccountAxis": {},
     "ClassesOfShareCapitalAxis": {"OrdinarySharesMember": "common_shares"},
+    "CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis": {
+        "AccumulatedDepreciationAmortisationAndImpairmentMember": "intangible_amortization",
+    },
     "ClassesOfIntangibleAssetsAndGoodwillAxis": {
         "IntangibleAssetsOtherThanGoodwillMember": "intangible_amortization",
     },
@@ -702,18 +708,22 @@ _PPE = r"(?:(?:property (?:plant |furniture )?|plant |premises )(?:and |& )?(?:o
 _INTANGIBLES = (
     r"(?:(?:acquired|purchased|acquisition related) )?intangible(?: assets|s)"
 )
+_LEASE_ASSETS = r"(?:(?:lease )?right.of.use|lease) assets"
+DEPRECIATION_PARTS = {"equipment_depreciation", "lease_depreciation"}
 DA_LABELS = {
     "depreciation_and_depletion": r"(?:depreciation (?:and |& )?depletion|depletion (?:and |& )?depreciation)(?: and accretion)?",
     "depletion_and_amortization": r"depletion (?:and |& )?amorti[sz]ation|amorti[sz]ation (?:and |& )?depletion",
+    "equipment_depreciation": rf"depreciation (?:of |on |- )?(?:{_PPE}(?: and software)?|fixed assets|owned (?:or sale (?:and )?leaseback )?\w+)",
+    "lease_depreciation": rf"depreciation (?:of |on |- )?{_LEASE_ASSETS}",
     "depreciation": (
-        rf"depreciation(?: expenses?| (?:of|on|-) (?:{_PPE}(?: and software)?|fixed assets|owned (?:or sale leaseback )?\w+))?"
+        rf"depreciation(?: expenses?| (?:of|on|-) {_PPE} and {_LEASE_ASSETS})?"
         r"|amorti[sz]ation of property plant and (?:\w+ )?development"
     ),
     "intangible_amortization": rf"amorti[sz]ation(?: expenses?| of {_INTANGIBLES}(?: and land use rights)?)?",
     "software_amortization": r"amorti[sz]ation of (?:technology|software)",
     "cash_flow_da": (
         r"(?:depletion )?depreciation (?:depletion )?(?:(?:and|&) )?(?:other )?amorti[sz]ation"
-        rf"(?: expenses?| cost| and (?:(?:asset retirement obligation (?:liability )?)?accretion|decommissioning|other charges)| of (?:{_PPE} and )?{_INTANGIBLES})?"
+        rf"(?: expenses?| cost| and (?:(?:asset retirement obligation (?:liability )?)?accretion|decommissioning|other charges)| of (?:{_PPE} (?:and )?)?{_INTANGIBLES}(?: and {_LEASE_ASSETS})?)?"
         r"|amorti[sz]ation (?:(?:and|&) )?depreciation"
     ),
 }
@@ -808,7 +818,6 @@ _IFRS_EQUIVALENTS = {
     "AdjustmentsForDepreciationExpense": "Depreciation",
     "AdjustmentsForAmortisationExpense": "AmortizationOfIntangibleAssets",
     "DepreciationExpense": "Depreciation",
-    "DepreciationPropertyPlantAndEquipment": "Depreciation",
     "AmortisationIntangibleAssetsOtherThanGoodwill": "AmortizationOfIntangibleAssets",
     "CashFlowsFromUsedInOperatingActivities": FLOW_TAGS["operating_cash_flow"],
     "CashFlowsFromUsedInOperatingActivitiesContinuingOperations": FLOW_TAGS[
@@ -1943,6 +1952,7 @@ class _Reader:
                     if (
                         match
                         and match.lastgroup != name
+                        and name != "lease_depreciation"
                         and (name or not _in_note(node))
                     ):
                         name, rank, unit = match.lastgroup, 0, "money"
@@ -2335,6 +2345,8 @@ class _Reader:
                 self.pending[table].discard(ctx)
             if not primary and (
                 name == "finance_lease_depreciation"
+                or name == "lease_depreciation"
+                and table is None
                 or name == "intangible_amortization"
                 and "Acqui" in tag
             ):
@@ -2554,12 +2566,16 @@ class _Reader:
                     else "additional_borrowings"
                 )
                 part = True
-            if part:
+            if name in DEPRECIATION_PARTS:
+                classified["depreciation"].setdefault(name, (rank, value))
+            elif part:
                 classified[name][tag] = rank, value
             else:
                 yield ctx, name, (rank, value)
 
         for field, components in classified.items():
+            if field == "depreciation" and "equipment_depreciation" not in components:
+                continue
             if (
                 field == "current_maturities"
                 and len(components) > 1
