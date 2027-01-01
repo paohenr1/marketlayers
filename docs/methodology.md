@@ -629,8 +629,10 @@ units and dated columns in a consistent order. Require one cell per
 column on each accepted row. Skip incomplete rows and conflicting
 headings. Do not infer figures from the image.
 
-Read the scale from the table or its heading. When currency is omitted,
-require annual revenue in the requested currency. When the table presents
+Read the scale from the table or its heading. Use the currency on the
+column or table first. A single statement of currency for all amounts
+in the exhibit also qualifies. If the currency is still unclear, require
+annual revenue in the requested currency. When the table presents
 multiple currencies, also require an explicit match in the column.
 Use a current portion of long-term liabilities as debt only when its note
 references identify borrowings. Never split a half-year amount evenly

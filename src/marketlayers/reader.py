@@ -2821,6 +2821,17 @@ class _Reader:
         }
         for (ctx, table), rows in statements.items():
             if (
+                table is not None
+                and ctx.start
+                and ctx.end < cover.start
+                and not cover.annual
+                and ctx.end.month != cover.end.month
+                and len(years := set(re.findall(r"\b20\d\d\b", self.heading(table))))
+                > 1
+                and str(ctx.end.year) not in years
+            ):
+                continue
+            if (
                 table is None
                 and not ctx.start
                 and _BALANCE
@@ -3111,12 +3122,14 @@ def _report(cover, periods, currency, splits=()):
     opening = _Context(cover.cik, None, cover.start - timedelta(days=1))
     quarter = _quarter(cover, periods)
     prior = sorted(_prior(cover, periods), reverse=True)
-    if quarter != cover:
-        prior.extend(
-            ctx
-            for ctx in periods
-            if ctx.start and ctx.end < cover.end and quarter_span(ctx.start, ctx.end)
-        )
+    prior.extend(
+        ctx
+        for ctx in periods
+        if ctx.start
+        and ctx.end < cover.end
+        and quarter_span(ctx.start, ctx.end)
+        and ctx not in prior
+    )
     return Report(
         _filing(cover, periods, currency),
         _filing(quarter, periods, currency) if quarter and quarter != cover else None,

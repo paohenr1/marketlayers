@@ -251,13 +251,17 @@ _OTHER_COLUMN = re.compile(
 )
 
 
+def _quarter_start(end):
+    return date(end.year - (end.month < 3), (end.month - 3) % 12 + 1, 1)
+
+
 def _column(header, start, end, instant, shared_day):
     header = re.sub(
         r"\b(?:three|3)(?:[ -]months?)? (?:and|&) (?:six|nine|6|9)[ -]months?\b",
         "",
         header,
     )
-    header = re.sub(r"\b(q[1-3]|[1-3]q|[369]m|h1|1h)['’]?(\d\d)\b", r"\1 20\2", header)
+    header = re.sub(r"\b(q[1-4]|[1-4]q|[369]m|h1|1h)['’]?(\d\d)\b", r"\1 20\2", header)
     header = re.sub(
         r"(?<!\d{4}[./-]\d\d)(?<=\d)[./-](\d\d)\b(?![./-]\d)", r" 20\1", header
     )
@@ -278,6 +282,14 @@ def _column(header, start, end, instant, shared_day):
         return
     if _OTHER_COLUMN.search(header):
         return
+    if start.month == 1 and not (weekly or instant):
+        label = re.fullmatch(
+            r"(?:quarterly results )?(?:q([1-4])|([1-4])q) 20\d\d", header.strip()
+        )
+        if label:
+            month = 3 * int(label[1] or label[2])
+            day = date(year, month, monthrange(year, month)[1])
+            return (date(year, month - 2, 1), day) if day <= end else None
     dates = {(_MONTHS[a or d], int(b or c)) for a, b, c, d in _DAY.findall(header)}
     for a, b in re.findall(r"\b(\d{1,2})[./-](\d{1,2})\b", header):
         dates.update(((int(a), int(b)), (int(b), int(a))))
@@ -308,13 +320,23 @@ def _column(header, start, end, instant, shared_day):
             day = matches[0]
             break
     else:
+        if weekly or instant or len(reported) != 1:
+            return
+        day = reported[0]
+        if (
+            day < end
+            and (end.month - day.month) % 3 == 0
+            and day.day == monthrange(day.year, day.month)[1]
+            and re.search(r"\b(?:three|3)[ -]months?\b", header)
+        ):
+            return _quarter_start(day), day
         return
     q = round(((end - start).days + 1) / 91)
     if weekly:
         quarter = expected - timedelta(days=90)
         fiscal = start - timedelta(weeks=52 * lag)
     else:
-        quarter = date(expected.year - (end.month < 3), (end.month - 3) % 12 + 1, 1)
+        quarter = _quarter_start(expected)
         fiscal = start.replace(year=start.year - lag)
     month = expected.strftime("%b").lower()
     if instant:
@@ -731,7 +753,7 @@ def _statement_page(text):
 _SUPPLEMENT = 3
 
 
-def _statement(table, start, end, year, balance_priority, order):
+def _statement(table, start, end, year, balance_priority, order, declared):
     title, heads, heading, row, rows, continuation = table
     text = title + " " + heading
     matches = list(_TITLES.finditer(text))
@@ -848,11 +870,16 @@ def _statement(table, start, end, year, balance_priority, order):
         text = heading
         if not (
             re.search(
-                r"\b(?:(?:consolidated|group) (?:financial )?(?:summary|results)|summary financial information)\b",
+                r"\b(?:(?:consolidated|group) (?:financial )?(?:summary|results)|(?:summary|quarterly) financial information)\b",
                 title[-150:],
             )
             or summary
-            or "selected financial information" in title[-150:]
+            or "quarterly results" in heading
+            and title.endswith(" revenue")
+            or (
+                "quarterly results" in heading
+                or "selected financial information" in title[-150:]
+            )
             and row[0][2] in {"total revenue", "total revenues"}
             or has_total
             and "elimination" in heading
@@ -908,7 +935,7 @@ def _statement(table, start, end, year, balance_priority, order):
         return
     currency = year.currency
     anchored = "revenue" in year.facts
-    money = currency_codes(text)
+    money = currency_codes(text) or (declared if len(declared) == 1 else ())
     if not money and scale == 7 and currency != "INR":
         return
     if (
@@ -920,6 +947,14 @@ def _statement(table, start, end, year, balance_priority, order):
     _align(heads, row)
     shared_day = None
     duration = ""
+    if (
+        heads
+        and heads[0][0] == 0
+        and heads[0][2].endswith("three months ended")
+        and len(_DAY.findall(heading)) >= 3
+        and not re.search(r"(?:six|nine|twelve|6|9|12) months", heading)
+    ):
+        duration = "three months ended"
     if kind == "shares" and (
         length := re.search(r"first (?:three|six|nine) months", title)
     ):
@@ -1260,10 +1295,12 @@ def _statement(table, start, end, year, balance_priority, order):
             name = field.lastgroup
             if kind == "reconciliation" and name != "free_cash_flow":
                 continue
-            if total_column == "total" and (
+            if (
                 name == "noncontrolling_income"
                 and label.startswith("non")
-                or name in CAPEX_LABELS
+                and (total_column == "total" or "ebitda" in prior)
+                or total_column == "total"
+                and name in CAPEX_LABELS
                 and "cash" not in label
             ):
                 continue
@@ -1639,13 +1676,14 @@ def complete_interim(summary, statement):
 
 def _tables(document):
     recent = deque(maxlen=8)
+    declared = frozenset()
     root = etree.HTML(document)
     if root is None:
         return
     for node in root.iter():
         tag = node.tag
         if tag == "table":
-            yield node, " ".join(recent)[-420:]
+            yield node, " ".join(recent)[-420:], declared
             continue
         content = node.text if isinstance(tag, str) else None
         for part in (content, node.tail):
@@ -1665,6 +1703,13 @@ def _tables(document):
                 if prefix and prefix[-1].isalpha():
                     words = recent.pop() + words
             recent.append(words)
+            if "all amounts" in words and (
+                statement := re.search(
+                    r"\ball amounts (?:are )?(?:(?:reported|expressed|stated|presented) )?in [^,;:()]{1,40}",
+                    words,
+                )
+            ):
+                declared = declared.union(currency_codes(statement[0]))
             if "(" not in words:
                 if (
                     tag == "div"
@@ -1675,16 +1720,16 @@ def _tables(document):
                 ):
                     scope = " ".join(recent)
                     if "consolidated financial " in scope and "notes to" not in scope:
-                        yield node, "consolidated " + words
+                        yield node, "consolidated " + words, declared
                 continue
             if "consolidated " in words:
                 for page in words.split(" | "):
                     if "consolidated " in page:
-                        yield None, page
+                        yield None, page, declared
             elif words.startswith("statement") and any(
                 "consolidated basis. " in p[:110] for p in recent
             ):
-                yield None, "consolidated " + words
+                yield None, "consolidated " + words, declared
 
 
 def read_interim(document, year, start, end, cover=None):
@@ -1708,7 +1753,7 @@ def read_interim(document, year, start, end, cover=None):
     best = {}
     balance_priority = 3
     balance_page = None
-    for order, (node, title) in enumerate(_tables(document)):
+    for order, (node, title, declared) in enumerate(_tables(document)):
         if node is None:
             table = _statement_page(title)
         else:
@@ -1717,7 +1762,7 @@ def read_interim(document, year, start, end, cover=None):
             continue
         balance_page = None
         for dates, name, value, priority in _statement(
-            table, start, end, year, balance_priority, order
+            table, start, end, year, balance_priority, order, declared
         ):
             if name in {"total_assets", "total_liabilities"} and dates[1] == end:
                 balance_page = table[:2]
