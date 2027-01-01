@@ -501,6 +501,9 @@ Keep the reported dates and skip ambiguous matches.
 
 A difference between cumulative amounts and reported quarters does not
 override an individual reported value.
+When a quarter reports product and service costs, use that direct breakdown
+before deriving a cost of revenue from cumulative periods. A reported total
+still takes precedence.
 Keep tagged amounts when a supplemental table disagrees and use the
 table for missing values. Otherwise subtract compatible cumulative
 amounts from the same fiscal year, using the company's actual fiscal dates,

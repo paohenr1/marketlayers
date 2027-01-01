@@ -19,6 +19,7 @@ from .reader import (
     _Context,
     _da_quality,
     _fields,
+    _MissingFilingPeriod,
     _report,
     borrowing_field,
     cost_label,
@@ -115,14 +116,35 @@ _CURRENCIES = {
     "₹": "INR",
     "brazilian reais": "BRL",
     "r$": "BRL",
+    "swiss francs": "CHF",
+    "norwegian kroner": "NOK",
+    "australian dollars": "AUD",
+    "korean won": "KRW",
 }
+_CODES = (
+    "aed|afn|amd|ang|aoa|ars|aud|awg|azn|bbd|bdt|bgn|bhd|bif|bmd|bnd|brl|bsd|btn|bwp|byn|bzd|"
+    "cad|cdf|chf|clp|cny|crc|cuc|czk|djf|dkk|dop|dzd|egp|ern|etb|eur|fjd|fkp|gbp|ghs|gip|gnf|gtq|gyd|"
+    "hkd|hnl|hrk|htg|huf|idr|ils|inr|iqd|irr|isk|jmd|jod|jpy|kes|kgs|khr|kmf|kpw|krw|kwd|kyd|kzt|"
+    "lak|lbp|lkr|lrd|lsl|lyd|mdl|mga|mkd|mmk|mnt|mru|mur|mvr|mwk|mxn|myr|mzn|nad|ngn|nio|nok|npr|nzd|"
+    "omr|pab|pgk|php|pkr|pln|pyg|qar|ron|rsd|rwf|sar|sbd|scr|sdg|sek|sgd|shp|sle|sll|srd|ssp|"
+    "stn|svc|syp|szl|thb|tjs|tmt|tnd|ttd|twd|tzs|uah|ugx|usd|uyu|uzs|ved|ves|vnd|vuv|wst|"
+    "xaf|xcd|xcg|xof|xpf|xdr|yer|zar|zmw|zwg|zwl"
+)
 _MONEY = re.compile(
     r"(?<![a-z])(?:"
     + "|".join(map(re.escape, _CURRENCIES))
-    + r"|usd|cad|eur|gbp|cny|twd|jpy|dkk|brl|sek|inr|hkd|mxn|pen|kzt)(?![a-z])"
+    + "|"
+    + _CODES
+    + r")(?![a-z])"
 )
+_AMBIGUOUS_MONEY = "all|bam|bob|cop|cup|gel|mad|mop|pen|rub|sos|top|try|won"
 _SCALE = re.compile(
     r"\bm\$|thousand|['’]000|\b000s\b|million|billion|crore|(?:[$€£]|usd|eur|gbp)\s*m\b"
+)
+_EXPLICIT_MONEY = re.compile(
+    rf"\b({_AMBIGUOUS_MONEY})\b[\s(]*"
+    rf"(?:in\s+)?(?:{_SCALE.pattern})"
+    rf"|(?:{_SCALE.pattern})s?\s+(?:of\s+)?({_AMBIGUOUS_MONEY})\b"
 )
 _NUMBER = re.compile(
     r"(?:[($€£¥\s]*)([-–−]?\s*(?:\d{1,3}(?:[ ,]\d{3})+|\d+)(?:\.\d+)?)\)?"
@@ -130,7 +152,12 @@ _NUMBER = re.compile(
 
 
 def currency_codes(text):
-    return {_CURRENCIES.get(x, x.upper()) for x in _MONEY.findall(text)}
+    codes = _MONEY.findall(text)
+    codes.extend(a or b for a, b in _EXPLICIT_MONEY.findall(text))
+    label = text.strip(" ()[]")
+    if re.fullmatch(_AMBIGUOUS_MONEY, label):
+        codes.append(label)
+    return {_CURRENCIES.get(x, "KRW" if x == "won" else x.upper()) for x in codes}
 
 
 def _rows(table):
@@ -355,6 +382,11 @@ def _statement(table, title, start, end, currency, anchored):
         lead[-70:],
     ) or re.search(r"summary of (?!consolidated\b|group\b)\w+ $", lead):
         return
+    if re.search(
+        r"\b(?:parent[- ](?:company[- ])?only|separate(?:[- ]parent[- ]company)?)(?:[\s(),:-]+(?:condensed|interim|unaudited|financial))*[\s(),:-]*$",
+        lead,
+    ):
+        return
     units = _SCALE.search(text)
     if not units:
         text = lead[-110:] + text
@@ -375,10 +407,12 @@ def _statement(table, title, start, end, currency, anchored):
     else:
         return
     if re.search(
-        r"\b(?:by segment|per segment|pro forma|parent company only|vs)\b", text
+        r"\b(?:by segment|per segment|pro forma|parent[- ](?:company[- ])?only|vs)\b",
+        text,
     ):
         return
-    money = currency_codes(text)
+    head_codes = {cell: currency_codes(cell) for _, _, cell in heads}
+    money = currency_codes(text).union(*head_codes.values())
     if not money and scale == 7 and currency != "INR":
         return
     if (
@@ -579,7 +613,16 @@ def _statement(table, title, start, end, currency, anchored):
                 continue
             if pos not in columns:
                 header = " ".join(x for a, b, x in heads if pos < b and stop > a)
-                codes = currency_codes(header) or money
+                codes = (
+                    currency_codes(header).union(
+                        *(
+                            head_codes.get(x, ())
+                            for a, b, x in heads
+                            if pos < b and stop > a
+                        )
+                    )
+                    or money
+                )
                 if codes != {currency} and (codes or not anchored):
                     columns[pos] = None
                     continue
@@ -636,9 +679,12 @@ def needs_cover(document):
 
 def read_interim(document, year, start, end, cover=None):
     if cover is not None or b"inlineXBRL" in document and b":context " in document:
-        report = read_report(
-            cover or document, document if cover else None, currency=year.currency
-        )
+        try:
+            report = read_report(
+                cover or document, document if cover else None, currency=year.currency
+            )
+        except _MissingFilingPeriod:
+            return
         actual = date.fromisoformat(report.filing.end)
         if (
             report.filing.cik == year.cik
