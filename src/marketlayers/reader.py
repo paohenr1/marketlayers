@@ -881,6 +881,7 @@ _RANKED = _PROFIT_TAGS.keys() | {"cost_of_revenue"}
 _REPORTED = {
     **_PROFIT_TAGS,
     "revenue": "Revenue Revenues NetSales",
+    "costs_and_expenses": "OperatingExpensesAndCostOfGoodsSold",
     "combined_interest_expense": FLOW_TAGS["combined_interest_expense"],
     "combined_capex": "CapitalExpendituresAndInvestments PaymentToAcquireProductiveAssetsAndInvestments",
     "net_capex": FLOW_TAGS["net_capex"],
@@ -2217,6 +2218,12 @@ class _Reader:
         classified = defaultdict(dict)
         liabilities = "Assets" not in tags
         before_gross = earnings and "GrossProfit" in tags
+        investing_business = (
+            earnings
+            and "GrossInvestmentIncomeOperating" in tags
+            and "NetInvestmentIncome" in tags
+            and not _in_note(table)
+        )
         current = None
         if balance and "LiabilitiesCurrent" in tags:
             current = (
@@ -2287,11 +2294,15 @@ class _Reader:
                 name = "net_interest_income" if bank else "interest_income_expense_net"
                 rank = 0
             elif (
-                earnings
+                investing_business
+                and tag == "NetInvestmentIncome"
+                and caption(node) == "net investment income before income taxes"
+            ):
+                name, rank = "operating_income", 0
+            elif (
+                investing_business
                 and tag == "GrossInvestmentIncomeOperating"
-                and "NetInvestmentIncome" in tags
                 and caption(node) == "total investment income"
-                and not _in_note(node)
             ) or (
                 income
                 and tag == "RevenueAndOperatingIncome"
@@ -2553,7 +2564,7 @@ class _Reader:
                     continue
                 elif main_income and not _in_note(node):
                     rank = -1
-            elif name == "interest_expense" and before_gross:
+            elif name == "interest_expense" and (before_gross or investing_business):
                 name = "operating_interest_expense"
             elif name == "interest_expense":
                 label = caption(node)
