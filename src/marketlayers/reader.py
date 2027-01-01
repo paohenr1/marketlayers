@@ -944,7 +944,9 @@ _INPUT_LABEL = re.compile(
     r"(?:purchased .+|.+ purchased for resale|(?:.+ )?fuel(?: purchased .+| and .+)?|materials|supplies)"
     r"|(?:network and |data )?processing(?: and (?:servicing|telecommunications))?"
     r"|(?:transaction (?:expenses?|and credit losses)|customer support and operations)"
-    r"|(?:.+ and (?:other )?)?policy benefits|(?:claims|losses) and (?:claims?|loss) adjustment expenses?(?: incurred)?"
+    r"|(?:.+ and (?:other )?)?policy benefits|insurance claims and policyholders benefits"
+    r"|(?:.+ )?policy benefits and change in policy reserves(?: net of deferrals)?"
+    r"|(?:claims|losses) and (?:claims?|loss) adjustment expenses?(?: incurred)?"
     r"|distribution and servicing costs|(?:(?:rental property )?operat(?:ing|ions?)|property) and maintenance"
     r"|production and manufacturing [a-z]|brokerage and transaction"
     r"|.+ and production|(?:.+ )?lease operating expenses?"
@@ -1076,8 +1078,13 @@ def _activity_costs(table, contexts, units, caption, eligible):
         raw = cost_label(raw) if "cost" in raw else raw
         label = raw.removeprefix("total ")
         if "Revenue" in tag and not tag.startswith(("Cost", "OtherCost")):
-            activities.add(label)
+            activities.add(label.removesuffix(" note"))
             continue
+        if (
+            tag == "InsuranceServiceExpensesFromInsuranceContractsIssued"
+            and "insurance revenue" in activities
+        ):
+            label = "insurance service expenses"
         cost = _COST_ROW.fullmatch(label)
         if overhead and tag in {"CostsAndExpenses", "OperatingExpenses"}:
             continue
@@ -1088,7 +1095,10 @@ def _activity_costs(table, contexts, units, caption, eligible):
             elif tag.endswith("Purchases") and label.startswith("purchases of "):
                 if _NON_CAPEX.search(tag.lower()):
                     continue
-            elif _INPUT_LABEL.fullmatch(label):
+            elif _INPUT_LABEL.fullmatch(label) or (
+                tag.startswith("Cost")
+                and label.removesuffix(" expense") + " revenue" in activities
+            ):
                 if _OVERHEAD.search(label):
                     continue
             elif not (
@@ -1172,10 +1182,10 @@ def _labels(row):
         if next(cell.iter(_IX + "nonFraction"), None) is None:
             text = "".join(cell.itertext()).lower()
         elif cell is row[0]:
-            text, included, _ = (
-                next(cell.itertext(), "").lower().partition(", including")
+            text, *detail = re.split(
+                r", including| \(", next(cell.itertext(), "").lower(), maxsplit=1
             )
-            if not included:
+            if not detail:
                 continue
         else:
             continue
@@ -1223,11 +1233,11 @@ BORROWING_TOTAL = re.compile(
     r"(?:(?:finance )?debt|borrowings|interest.bearing liabilities|loans and borrowings?|debt and financing(?: obligations)?)(?: net)?"
 )
 _BORROWING = re.compile(
-    r"(?:(?:corporate and )?subordinated (?:debt|debentures?|liabilities|indebtedness)"
+    r"(?:(?:corporate and )?subordinated (?:debt(?: securities)?|debentures?|liabilities|indebtedness)"
     r"|(?:core )?(?:structural|operational) borrowings(?: of .+)?"
     r"|(?:convertible |exchangeable |secured |unsecured |senior )+(?:borrowings|debts?|debentures?|loans?|(?:loan )?notes?)"
     r"|debentures?|term loan|(?:loans?|mortgages?|notes?) payable|bonds and (?:notes issued|subordinated debt)"
-    r"|debt (?:securities (?:in issue|issued)|issued (?:measured|designated))|(?:securiti[sz]ed debt|debt (?:issued by|of) (?:consolidated )?(?:securiti[sz]ation vehicles|variable interest entities))"
+    r"|(?:notes|bonds) issued by .+|debt (?:securities (?:in issue|issued)|issued (?:measured|designated))|(?:securiti[sz]ed debt|debt (?:issued by|of) (?:consolidated )?(?:securiti[sz]ation vehicles|variable interest entities))"
     r"|(?:obligations related to )?(?:securities|assets) sold under (?:agreements to repurchase|repurchase agreements)"
     r"|repurchase agreements(?: and other similar secured borrowings?|(?: [-–])? non[ -]trading)?)"
     r"(?: net| payable| at amorti[sz]ed cost| at fair value)?"
@@ -1303,7 +1313,7 @@ def borrowing_field(label, tag=""):
 
 
 _BORROWING_TAG = re.compile(
-    "Debt|Indebtedness|Debenture|Borrow|Note|Loan|Bond|Liabilities|Payable|Repurchase|Lines?OfCredit|CreditFacilit|CreditLine|AdvancesFrom"
+    "Debt|Indebtedness|Debenture|Borrow|Note|Loan|Bond|Liabilities|Payable|Repurchase|Lines?OfCredit|CreditFacilit|CreditLine|AdvancesFrom|DueToRelated"
 )
 _ISSUED_DEBT = {"DebtSecurities", "SubordinatedLiabilities"}
 _SECURED_FUNDING = re.compile(
@@ -1404,6 +1414,8 @@ def _other_liabilities(label):
 
 
 def _loan_part(name, tag, tags, current, label):
+    if current is not None and "RelatedPart" in tag and tags & _SHORT_LOANS:
+        return "additional_current_debt" if current else "additional_noncurrent_debt"
     if current:
         if "ShortTermBorrowings" in tags:
             if not label:
@@ -1826,9 +1838,9 @@ class _Reader:
 
     def caption(self, node):
         row = next(node.iterancestors("{*}tr"), ())
+        if len(row) and next(node.iterancestors("{*}td", "{*}th"), None) is row[0]:
+            return ""
         if row not in self.texts:
-            if len(row) and next(node.iterancestors("{*}td", "{*}th"), None) is row[0]:
-                return ""
             self.texts[row] = next(_labels(row), "")
         return self.texts[row]
 
@@ -2052,7 +2064,11 @@ class _Reader:
                 name, rank, unit = member, 0, "money"
             elif not member and tag == "NumberOfTreasurySharesOutstanding":
                 name, rank, unit = "treasury_shares", 1, "shares"
-            elif not member and not unit and _BORROWING_TAG.search(tag):
+            elif (
+                not unit
+                and member in ("", "related_debt")
+                and _BORROWING_TAG.search(tag)
+            ):
                 if tag.lower().endswith("repaymentsofprincipalinnexttwelvemonths"):
                     tag, unit, loan = _PRINCIPAL_SCHEDULE, "money", None
                 elif (
@@ -2066,6 +2082,8 @@ class _Reader:
                 else:
                     loan = borrowing_field(self.caption(node), tag)
                 if loan:
+                    if member and loan == "other_borrowings":
+                        ctx = ctx._replace(member="")
                     name, rank, unit = loan, 0, "money"
             if actual != unit or (not namespace and not node.nsmap.get(prefix)):
                 continue
