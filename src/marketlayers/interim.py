@@ -156,7 +156,7 @@ _MAGNITUDES = {
 _TITLES = re.compile(
     r"(?P<balance>balance sheets?|statements? of financial position)"
     r"|(?P<equity>statements? of changes in (?:equity|partners['’\x92]? capital))"
-    r"|(?P<cash>to free cash flow|cash ?flows? statements?|statements? of cash ?flows?)"
+    r"|(?P<cash>to free cash flow|cash ?flows?(?: statements?|(?= data\b))|statements? of cash ?flows?)"
     r"|(?P<income>(?:income|earnings) statements?|statements? of (?:(?:comprehensive|net) )?(?:\(loss\) )?(?:operations?|income|earnings|profit|loss))"
 )
 _CURRENCIES = {
@@ -903,7 +903,7 @@ def _statement(table, start, end, year, balance_priority, order, declared):
             len(match[0]) :
         ].startswith((".", ",", ";", " to ", " captions", " components")):
             return
-        if "highlights" in lead[-55:] or text[len(match[0]) :].startswith(" data "):
+        if "highlights" in lead[-55:] or text[len(match[0]) :].startswith(" data"):
             priority = 2
         else:
             priority = 0 if re.search(r"\bconsolidated\b", lead[-55:]) else 1
