@@ -1257,7 +1257,7 @@ _INTEREST_EXPENSE = re.compile(
 _LOAN = (
     r"(?:(?:interest.bearing|finance|financial|bank|senior|secured|unsecured|convertible|exchangeable"
     r"|(?:junior )?subordinated|term|government|promissory|revolving) )*"
-    r"(?:loans?|mortgages?|borrowings?|debentures?|(?:[\w-]+ )?(?:convertible debentures?|bonds?(?: mortgages)?)"
+    r"(?:loans?|mortgages?|borrowings?|borrowed money|debentures?|(?:[\w-]+ )?(?:convertible debentures?|bonds?(?: mortgages)?)"
     r"|(?:loan )?notes?|debts?|indebtedness(?: to related parties)?|interest.bearing liabilities|credit lines?|(?:operating |pre-?payment |credit |debt )?facilit(?:y|ies))"
     r"(?: payables?| net| liabilit(?:y|ies)| (?:loan )?facilit(?:y|ies)| - liability component)?"
 )
@@ -1276,7 +1276,7 @@ _BORROWING = re.compile(
     r"|(?:convertible |exchangeable |secured |unsecured |senior )+(?:borrowings|debts?|debentures?|loans?|(?:loan )?notes?)"
     r"|debentures?|term loan|(?:loans?|mortgages?|notes?) payable|bonds and (?:notes issued|subordinated debt)"
     r"|(?:notes|bonds) issued by .+|debt (?:securities (?:in issue|issued)|issued (?:measured|designated))|(?:securiti[sz]ed debt|debt (?:issued by|of) (?:consolidated )?(?:securiti[sz]ation vehicles|variable interest entities))"
-    r"|(?:obligations related to )?(?:securities|assets) sold under (?:agreements to repurchase|repurchase agreements)"
+    r"|(?:obligations related to )?(?:(?:securities|assets) sold|payables?) under (?:agreements to repurchase|repurchase agreements)"
     r"|repurchase agreements(?: and other similar secured borrowings?|(?: [-–])? non[ -]trading)?)"
     r"(?: net| payable| at amorti[sz]ed cost| at fair value)?"
 )
@@ -1326,9 +1326,12 @@ def borrowing_field(label, tag=""):
             return "captioned_loan"
         if re.fullmatch(r"total (?:other )?short term borrowings", label):
             return "short_term_borrowings"
-        if " to " in label and _MATURITY_TAG.search(tag):
-            if field := _BORROWING_LABELS.get(label.partition(" to ")[0]):
-                return field
+        if (
+            " to " in label
+            and _MATURITY_TAG.search(tag)
+            and (field := _BORROWING_LABELS.get(label.partition(" to ")[0]))
+        ):
+            return field
         if _CLASSIFIED_LOAN.fullmatch(tag):
             if "accounts payable" in label or (
                 tag.startswith("Other") and not _LOAN_WORD.search(label)

@@ -595,8 +595,7 @@ def _positioned_rows(title):
         yield [(0, 1, label), *values]
 
 
-def _table(table, title, previous):
-    rows = _rows(table) if table.tag == "table" else _positioned_rows(table)
+def _headers(rows):
     heads = []
     for row in rows:
         if any(re.search("[a-z]", x) for _, _, x in row) and any(
@@ -610,6 +609,15 @@ def _table(table, title, previous):
     else:
         return
     heading = " ".join(x for _, _, x in heads)
+    return heads, heading, row
+
+
+def _table(table, title, previous):
+    rows = _rows(table) if table.tag == "table" else _positioned_rows(table)
+    section = _headers(rows)
+    if not section:
+        return
+    heads, heading, row = section
     continuation = (
         previous
         and not _TITLES.search(title)
@@ -955,8 +963,24 @@ def _statement(table, start, end, year, balance_priority, order, declared):
             or "figures in" in heading
             and re.fullmatch(r"total (?:net )?(?:sales|revenues?)", row[0][2])
         ):
-            return
-        kind = "income"
+            if "ended" not in heading or "cash flow" not in row[0][2]:
+                return
+            for head in rows:
+                if re.match(r"as (?:of|at)\b", head[0][2]):
+                    break
+                if len(head) == 1:
+                    lead = head[0][2]
+            else:
+                return
+            section = _headers(chain([head], rows))
+            if not section:
+                return
+            heads, heading, row = section
+            if row[0][2] != "total assets":
+                return
+            kind, text = "balance", heading
+        else:
+            kind = "income"
         priority = 2
     fields = {
         "balance": _BALANCE,
@@ -1603,8 +1627,8 @@ def _statement(table, start, end, year, balance_priority, order, declared):
             ):
                 part = part or maturity.startswith("long") and "liabilities" in section
                 name = "debt_noncurrent"
-            elif maturity == "liabilities" and not part:
-                name = "total_borrowings"
+            elif maturity == "liabilities":
+                name = "additional_borrowings" if part else "total_borrowings"
             elif maturity.startswith("financial liabilities"):
                 name = "other_borrowings"
                 part = True
