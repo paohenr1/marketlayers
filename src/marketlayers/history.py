@@ -172,11 +172,13 @@ def _flows(*periods):
         yield {**facts, **extra} if extra else facts
 
 
-def _missing_quarter_fields(names, facts, allowed=_FLOWS):
+def _missing_quarter_fields(names, facts, allowed=_FLOWS, *, calculated=()):
     missing = _fields(names - facts.keys(), allowed)
     gross = {"interest_income", "interest_expense"}
     if "interest_income_expense_net" in facts or gross <= facts.keys():
         missing -= gross | {"interest_income_expense_net"}
+    if {"product_cost", "service_cost"} <= facts.keys() - calculated:
+        missing -= cost_fields(missing) | {"cost_of_revenue"}
     return missing
 
 
@@ -204,7 +206,7 @@ def standalone_quarter(current, previous, reported=None):
             raise ValueError("Expected matching cumulative periods")
         now, before = _flows(current, previous)
         for key in _missing_quarter_fields(
-            now.keys() & before.keys(), amounts, _QUARTER_FLOWS
+            now.keys() & before.keys(), amounts, _QUARTER_FLOWS, calculated=calculated
         ):
             prior = before[key]
             if key in _EPS and "stock_split_ratio" in current.facts:
@@ -832,7 +834,9 @@ class History:
         return by_start, quarters, years, [current[k] for k in sorted(current)]
 
     def _earlier_quarter(self, current, previous, quarter, blocked):
-        missing = _missing_quarter_fields(blocked, quarter.facts)
+        missing = _missing_quarter_fields(
+            blocked, quarter.facts, calculated=quarter.calculated
+        )
         if "revenue" in quarter.facts and _discontinued(quarter.facts):
             missing -= cost_fields(missing) | {"cost_of_revenue"}
             if "income_tax" in quarter.facts:
@@ -901,7 +905,12 @@ class History:
             return quarter
         prior = quarters[-count:]
         facts = quarter.facts if quarter else {}
-        missing = _missing_quarter_fields(current.facts, facts) - blocked.keys()
+        missing = (
+            _missing_quarter_fields(
+                current.facts, facts, calculated=quarter.calculated if quarter else ()
+            )
+            - blocked.keys()
+        )
         for p in prior:
             missing.intersection_update(p.facts)
         if not missing:

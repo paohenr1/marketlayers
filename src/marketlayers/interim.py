@@ -37,6 +37,7 @@ from .reader import (
     _Context,
     _da_quality,
     _fields,
+    _MissingFilingPeriod,
     _report,
     borrowing_field,
     combined_debt,
@@ -185,15 +186,36 @@ _CURRENCIES = {
     "₹": "INR",
     "brazilian reais": "BRL",
     "r$": "BRL",
+    "swiss francs": "CHF",
+    "norwegian kroner": "NOK",
+    "australian dollars": "AUD",
+    "korean won": "KRW",
 }
+_CODES = (
+    "aed|afn|amd|ang|aoa|ars|aud|awg|azn|bbd|bdt|bgn|bhd|bif|bmd|bnd|brl|bsd|btn|bwp|byn|bzd|"
+    "cad|cdf|chf|clp|cny|crc|cuc|czk|djf|dkk|dop|dzd|egp|ern|etb|eur|fjd|fkp|gbp|ghs|gip|gnf|gtq|gyd|"
+    "hkd|hnl|hrk|htg|huf|idr|ils|inr|iqd|irr|isk|jmd|jod|jpy|kes|kgs|khr|kmf|kpw|krw|kwd|kyd|kzt|"
+    "lak|lbp|lkr|lrd|lsl|lyd|mdl|mga|mkd|mmk|mnt|mru|mur|mvr|mwk|mxn|myr|mzn|nad|ngn|nio|nok|npr|nzd|"
+    "omr|pab|pgk|php|pkr|pln|pyg|qar|ron|rsd|rwf|sar|sbd|scr|sdg|sek|sgd|shp|sle|sll|srd|ssp|"
+    "stn|svc|syp|szl|thb|tjs|tmt|tnd|ttd|twd|tzs|uah|ugx|usd|uyu|uzs|ved|ves|vnd|vuv|wst|"
+    "xaf|xcd|xcg|xof|xpf|xdr|yer|zar|zmw|zwg|zwl"
+)
 _MONEY = re.compile(
     r"(?<![a-z])(?:"
     + "|".join(map(re.escape, _CURRENCIES))
-    + r"|usd|cad|eur|gbp|cny|twd|jpy|dkk|brl|sek|inr|hkd|mxn|pen|kzt)(?=(?:m|bn)?(?:[^a-z]|$))"
+    + "|"
+    + _CODES
+    + r")(?=(?:m|bn)?(?:[^a-z]|$))"
 )
+_AMBIGUOUS_MONEY = "all|bam|bob|cop|cup|gel|mad|mop|pen|rub|sos|top|try|won"
 _SCALE = re.compile(
     r"(?P<thousand>thousand|['’]000|\b000['’]?s\b)|(?P<crore>crore)|"
     r"(?P<billion>billion|(?:[$€£]|usd|eur|gbp)\s*bn\b)|\bm\$|million|(?:[$€£]|usd|eur|gbp)\s*m\b"
+)
+_EXPLICIT_SCALE = r"thousands?|['’]000|\b000['’]?s\b|millions?|billions?|crores?"
+_EXPLICIT_MONEY = re.compile(
+    rf"\b({_AMBIGUOUS_MONEY})\b[\s(]*(?:in\s+)?(?:{_EXPLICIT_SCALE})"
+    rf"|(?:{_EXPLICIT_SCALE})\s+(?:of\s+)?({_AMBIGUOUS_MONEY})\b"
 )
 _NUMBER = re.compile(
     r"(?:[($€£¥\s]*)([-–−]?\s*(?:\d{1,3}(?:[ ,]\d ?\d ?\d)+|\d+)(?:\.\d+)?)(?: ?\))?"
@@ -208,7 +230,12 @@ _CLOSING_SHARES = re.compile(
 
 
 def currency_codes(text):
-    return {_CURRENCIES.get(x, x.upper()) for x in _MONEY.findall(text)}
+    codes = _MONEY.findall(text)
+    codes.extend(a or b for a, b in _EXPLICIT_MONEY.findall(text))
+    label = text.strip(" ()[]")
+    if re.fullmatch(_AMBIGUOUS_MONEY, label):
+        codes.append(label)
+    return {_CURRENCIES.get(x, "KRW" if x == "won" else x.upper()) for x in codes}
 
 
 _ROWS = etree.XPath("./tr|./tbody/tr|./thead/tr")
@@ -1048,6 +1075,11 @@ def _statement(table, start, end, year, balance_priority, order, declared, total
         r"summary of (?!consolidated\b|group\b)\w+ $", lead
     ):
         return
+    if re.search(
+        r"\b(?:parent[- ](?:company[- ])?only|separate(?:[- ]parent[- ]company)?)(?:[\s(),:-]+(?:condensed|interim|unaudited|financial))*[\s(),:-]*$",
+        scope,
+    ):
+        return
     units = _SCALE.search(text)
     if not units and kind == "balance":
         units = _SCALE.search(row[0][2])
@@ -1066,13 +1098,16 @@ def _statement(table, start, end, year, balance_priority, order, declared, total
     else:
         return
     if re.search(
-        r"\b(?:by segment|per segment|segment reporting|pro forma|parent company only|by (?:product and )?currency|vs)\b",
+        r"\b(?:by segment|per segment|segment reporting|pro forma|parent[- ](?:company[- ])?only|by (?:product and )?currency|vs)\b",
         text,
     ):
         return
     currency = year.currency
     anchored = revenue(year.facts) is not None
-    money = currency_codes(text) or (declared if len(declared) == 1 else ())
+    head_codes = {cell: currency_codes(cell) for _, _, cell in heads}
+    money = currency_codes(text).union(*head_codes.values()) or (
+        declared if len(declared) == 1 else ()
+    )
     if not money and scale == 7 and currency != "INR":
         return
     if (
@@ -1744,7 +1779,12 @@ def _statement(table, start, end, year, balance_priority, order, declared, total
                     and "common" not in header
                 ):
                     continue
-                codes = currency_codes(header) or money
+                codes = (
+                    currency_codes(header).union(
+                        *(head_codes.get(x, ()) for a, b, x in heads if a <= pos < b)
+                    )
+                    or money
+                )
                 if kind != "shares" and codes != {currency} and (codes or not anchored):
                     columns[pos] = None
                     continue
@@ -1926,9 +1966,12 @@ def _tables(document):
 
 def read_interim(document, year, start, end, cover=None):
     if cover is not None or b"inlineXBRL" in document and b":context " in document:
-        report = read_report(
-            cover or document, document if cover else None, currency=year.currency
-        )
+        try:
+            report = read_report(
+                cover or document, document if cover else None, currency=year.currency
+            )
+        except _MissingFilingPeriod:
+            return
         actual = date.fromisoformat(report.filing.end)
         if (
             report.filing.cik == year.cik
