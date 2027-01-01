@@ -795,7 +795,9 @@ def _statement(table, start, end, year, balance_priority, order):
         and opening.lastgroup in {"consolidated_net_income", "parent_net_income"}
     ):
         kind, priority, lead, text = "income", _SUPPLEMENT, title, heading
-    elif re.match(r"net cash .*\bcontinuing operating activities\b", row[0][2]):
+    elif re.search(r"\bcash flows? from investing activities$", heading) or re.match(
+        r"net cash .*\bcontinuing operating activities\b", row[0][2]
+    ):
         kind, priority, lead, text = "cash", 1, title, heading
     elif "free cash flow" in title[-150:] and re.match(
         r"net cash .*\boperating activities\b", row[0][2]
@@ -937,20 +939,25 @@ def _statement(table, start, end, year, balance_priority, order):
     body = chain([row], rows)
     groups = []
     heading_first = False
-    if kind == "balance":
+    if kind == "balance" or kind == "cash" and "investing activities" in heading:
         body = list(body)
-        if heading.startswith("assets"):
-            for split, _, text in heads:
-                if split and text.startswith(
+        for split, _, header in heads:
+            if split and (
+                "assets" in heading
+                and header.startswith(
                     ("liabilities and equity", "equity and liabilities")
-                ):
-                    body = [
-                        side
-                        for right in (False, True)
-                        for cells in body
-                        if (side := [c for c in cells if (c[0] >= split) == right])
-                    ]
-                    break
+                )
+                or "operating activities" in heading
+                and header.endswith("investing activities")
+            ):
+                body = [
+                    side
+                    for right in (False, True)
+                    for cells in body
+                    if (side := [c for c in cells if (c[0] >= split) == right])
+                ]
+                break
+    if kind == "balance":
         groups = _balance_groups(body, heading)
         first = groups[0] if groups else "liabilities"
         if section == "current" and heading.endswith("assets current"):

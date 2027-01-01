@@ -705,9 +705,7 @@ _INCOME_ROWS = {
     "InvestmentIncomeInterest": ("interest_income_expense_net", "interest income net"),
 }
 _PPE = r"(?:(?:property (?:plant |furniture )?|plant |premises )(?:and |& )?(?:other )?equipment|pp[ &]e)"
-_INTANGIBLES = (
-    r"(?:(?:acquired|purchased|acquisition related) )?intangible(?: assets|s)"
-)
+_INTANGIBLES = r"(?:(?:acquired|purchased|acquisition related) )?intangible(?: (?:fixed )?assets|s)"
 _LEASE_ASSETS = r"(?:(?:lease )?right.of.use|lease) assets"
 DEPRECIATION_PARTS = {"equipment_depreciation", "lease_depreciation"}
 DA_LABELS = {
@@ -946,7 +944,7 @@ _GRANTS = r"(?: net of (?:\w+ )*grants?)?"
 CAPEX_LABELS = {
     "productive_asset_purchases": r"(?:total )?(?:(?:(?:cash|construction) )?capital (?:expenditures?|project and maintenance expenditures?|investments?)|purchases? of fixed assets|fixed asset additions|cash payments? for capital assets(?: excluding .+)?)",
     "ppe_purchases": (
-        rf"{_ADD} (?:{_PPE}|tangible assets){_GRANTS}|{_PPE} (?:expenditures?|additions)"
+        rf"{_ADD} (?:{_PPE}|tangible (?:fixed )?assets){_GRANTS}|{_PPE} (?:expenditures?|additions)"
         rf"|capital expenditures? (?:for|on|[-–] purchase of) {_PPE}"
         rf"|payments? on {_PPE} acquisitions?"
     ),
