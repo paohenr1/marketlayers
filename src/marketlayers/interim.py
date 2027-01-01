@@ -7,6 +7,7 @@ from itertools import chain, groupby, pairwise
 
 from lxml import etree
 
+from .metrics import revenue
 from .models import EndDatedQuarter, quarter_span, reconciles
 from .reader import (
     _DA_ROW,
@@ -57,7 +58,7 @@ _INCOME = _fields(
     operating_income=r"(?:net )?operating (?:profit|income|loss|earnings)(?: from continuing operations| \(ebit\))?|(?:income|profit|loss|earnings|results?) from operat(?:ions|ing activities)"
     r"|(?:income|profit|earnings|loss) before (?:net )?financ(?:e|ial|ing) (?:costs?|items?|income|expenses?)(?: \(expenses?\))?(?: results of equity-accounted investments)? and (?:income )?tax(?:es)?(?: \(ebit\))?",
     operating_expenses=OPERATING_EXPENSES,
-    net_interest_income="net interest income",
+    net_interest_income="net interest income|net interest similar income and expenses",
     noninterest_income="non.?interest income",
     interest_income=r"interest income",
     interest_expense=r"interest expense",
@@ -348,7 +349,7 @@ def _column(header, start, end, instant, shared_day):
     if instant:
         return (None, day) if dates else None
     count = q * 3
-    if dates and re.search(r"\b(?:year[- ]to[- ]date|ytd)\b", header):
+    if dates and re.search(r"\b(?:year[- ]to[- ]date|ytd|up to)\b", header):
         return fiscal, day
     if span := re.search(r"\b(two|three|2|3) quarters\b", header):
         length = 2 if span[1] in {"two", "2"} else 3
@@ -501,7 +502,9 @@ def _month_end(heads, start, end):
         return
     offsets = {}
     for i, (a, b, x) in enumerate(heads):
-        match = re.fullmatch(rf"(?:as (?:at|of) )?{_MONTH}[ -]?((?:20)?\d\d)?", x)
+        match = re.fullmatch(
+            rf"(?:as (?:at|of) )?{_MONTH}[ -]?((?:20)?\d\d)?", x.replace("set ", "sep ")
+        )
         if not match or not (month := _MONTHS.get(match[1])):
             continue
         years = [
@@ -867,6 +870,7 @@ def _statement(table, start, end, year, balance_priority, order, declared):
         and "ebitda" not in title[-150:]
         and (
             "basic eps" in heading
+            or "earnings per ads" in heading
             or "basic" in row[0][2]
             and "shares" in row[0][2]
             or "weighted average number of" in title
@@ -933,7 +937,7 @@ def _statement(table, start, end, year, balance_priority, order, declared):
         text = heading
         if not (
             re.search(
-                r"\b(?:(?:consolidated|group) (?:financial )?(?:summary|results)|(?:summary|quarterly) financial information)\b",
+                r"\b(?:(?:consolidated|group) (?:financial )?(?:summary|results)\b(?!.*\b(?:appendix|strategy update)\b)|(?:summary|quarterly) financial information)\b",
                 title[-150:],
             )
             or summary
@@ -1000,7 +1004,7 @@ def _statement(table, start, end, year, balance_priority, order, declared):
     ):
         return
     currency = year.currency
-    anchored = "revenue" in year.facts
+    anchored = revenue(year.facts) is not None
     money = currency_codes(text) or (declared if len(declared) == 1 else ())
     if not money and scale == 7 and currency != "INR":
         return
@@ -1032,7 +1036,11 @@ def _statement(table, start, end, year, balance_priority, order, declared):
     ):
         duration = length[0]
     before, _, after = title.rpartition("ended ")
-    if kind == "balance" and (priority < balance_priority or continuation):
+    if (
+        kind == "balance"
+        and (priority < balance_priority or continuation)
+        or (kind == "income" and "quarter" in heading and "up to" in heading)
+    ):
         _month_end(heads, start, end)
     if kind == "balance" and not _DAY.search(heading):
         caption = title[matches[-1].end() :] if matches else title
@@ -1070,6 +1078,7 @@ def _statement(table, start, end, year, balance_priority, order, declared):
     parts = defaultdict(dict)
     maturities = {}
     loans = set()
+    note_column = next((a for a, _, x in heads if x in {"note", "notes"}), None)
     section = heads[-1][2].rstrip(":") if heads else ""
     previous = ""
     sales = False
@@ -1222,7 +1231,9 @@ def _statement(table, start, end, year, balance_priority, order, declared):
             taxes.clear()
         if kind == "shares" and "months ended" in label:
             break
-        if len(cells) == 1 and cells[0] == label_cell:
+        if cells[0] == label_cell and (
+            len(cells) == 1 or len(cells) == 2 and cells[1][0] == note_column
+        ):
             if (
                 section in {"liabilities", "current assets"}
                 or _LIABILITY_GROUP.fullmatch(section)
@@ -1332,6 +1343,11 @@ def _statement(table, start, end, year, balance_priority, order, declared):
         ):
             label = "gross profit"
         if bank:
+            if section == "other income" and label in {
+                "total other income",
+                "total non-financial income",
+            }:
+                label = "noninterest income"
             if re.fullmatch(r"interest income/ ?\(charges\)", label):
                 label = "net interest income"
             if label.startswith(
@@ -1860,6 +1876,7 @@ def read_interim(document, year, start, end, cover=None):
         if not table:
             continue
         balance_page = None
+        changes = {}
         for dates, name, value, priority in _statement(
             table, start, end, year, balance_priority, order, declared
         ):
@@ -1871,15 +1888,21 @@ def read_interim(document, year, start, end, cover=None):
             key = ctx, "income_da" if name == "cash_flow_da" else name
             previous = best.get(key)
             if (
-                name == "revenue"
-                and previous
-                and priority[:2] == previous[0][:2] == (0, False)
-                and previous[0][2] != order
+                previous
+                and (
+                    name == "revenue"
+                    and priority[:2] == previous[0][:2] == (0, False)
+                    or name in {"pretax_income", "consolidated_net_income"}
+                    and previous[0] == 0
+                    and priority < 2
+                )
                 and not reconciles(previous[2], value)
             ):
                 break
-            if preferred(priority, previous):
-                best[key] = priority, name, value
+            if preferred(priority, changes.get(key, previous)):
+                changes[key] = priority, name, value
+        else:
+            best.update(changes)
     for (ctx, _), (_, name, value) in best.items():
         periods[ctx][name] = value
     for ctx, facts in periods.items():

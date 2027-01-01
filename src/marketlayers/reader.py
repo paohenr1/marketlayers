@@ -288,6 +288,10 @@ _PARTS = {
     "LegalEntityAxis": {},
     "ConsolidationItemsAxis": {"OperatingSegmentsMember": "operating_segments"},
     "StatementBusinessSegmentsAxis": {},
+    "PublicUtilityRegulatedOrUnregulatedStatusAxis": {
+        "RegulatedOperationMember": "regulated",
+        "UnregulatedOperationMember": "unregulated",
+    },
     "PropertyPlantAndEquipmentByTypeAxis": {},
     "ConsolidatedEntitiesAxis": {},
     "ProductOrServiceAxis": {
@@ -411,12 +415,18 @@ def _context(node):
     if segment is not None:
         if len(segment) == 1:
             member = _member(segment[0])
-            if member is None or member == "operating_segments":
+            if member in {None, "operating_segments", "regulated", "unregulated"}:
                 return
         elif len(segment) == 2:
             a, b = map(_member, segment)
             if a == b == "capex:":
                 member = a
+            elif a in {"regulated", "unregulated"} or b in {"regulated", "unregulated"}:
+                if a not in {"regulated", "unregulated"}:
+                    a, b = b, a
+                if not b or not b.startswith("segment:ProductOrServiceAxis:"):
+                    return
+                member = "cost:" + b.rsplit(":", 1)[1] + "#" + a
             elif "operating_segments" in (a, b):
                 member = b if a == "operating_segments" else a
                 if not member or not member.startswith(("segment:", "excluding")):
@@ -558,7 +568,7 @@ def _resolve(candidates):
     if column is not None and "treasury_shares" not in result:
         result.setdefault("common_shares", column)
     bank_income = result.pop("bank_income", None)
-    contracts = result.pop("contract_revenue", None)
+    activity = result.pop("activity_revenue", None)
     if "noninterest_income" in result or "net_interest_income" in result:
         if bank_income is not None:
             result.setdefault("revenue", bank_income)
@@ -572,11 +582,11 @@ def _resolve(candidates):
             (_, secondary, _), amount = candidates["operating_income"]
             if secondary and amount == result.get("revenue"):
                 del result["operating_income"]
-    elif contracts is not None and (
+    elif activity is not None and (
         "revenue" not in result
-        or candidates["contract_revenue"][0] < candidates["revenue"][0]
+        or candidates["activity_revenue"][0] < candidates["revenue"][0]
     ):
-        result["revenue"] = contracts
+        result["revenue"] = activity
     return result
 
 
@@ -808,6 +818,8 @@ _TAGS = dict.fromkeys(
         *_ISSUANCE_COSTS,
         "LiabilitiesNoncurrent",
         "NonoperatingIncomeExpense",
+        "OtherIncome",
+        "FeeAndCommissionIncome",
         "LimitedPartnersCapitalAccount",
     },
     (None, 0, "money"),
@@ -839,6 +851,7 @@ _IFRS_EQUIVALENTS = {
     "AdjustmentsForAmortisationExpense": "AmortizationOfIntangibleAssets",
     "DepreciationExpense": "Depreciation",
     "AmortisationIntangibleAssetsOtherThanGoodwill": "AmortizationOfIntangibleAssets",
+    "DepreciationPropertyPlantAndEquipmentIncludingRightofuseAssets": "Depreciation",
     "CashFlowsFromUsedInOperatingActivities": FLOW_TAGS["operating_cash_flow"],
     "CashFlowsFromUsedInOperatingActivitiesContinuingOperations": FLOW_TAGS[
         "continuing_operating_cash_flow"
@@ -955,7 +968,7 @@ _INPUT_LABEL = re.compile(
     r"|distribution and servicing costs|(?:(?:rental property )?operat(?:ing|ions?)|property) and maintenance"
     r"|production and manufacturing [a-z]"
     r"|.+ and production|(?:.+ )?lease operating expenses?"
-    r"|(?:gathering|processing|transportation)(?: (?:and )?(?:gathering|processing|transportation))*(?: costs?| expenses?)?"
+    r"|(?:gathering|processing|transportation)(?: (?:and )?(?:gathering|processing|transportation|blending))*(?: costs?| expenses?)?"
 )
 _OVERHEAD = re.compile(
     r"\b(?:taxes|depreciation|amortization|revenue|overhead|exploration)\b"
@@ -2104,7 +2117,9 @@ class _Reader:
                     continue
                 label = self.caption(node).removesuffix(" note")
                 if name in DEPRECIATION_PARTS or name == "depreciation":
-                    if "depreciation" not in label or "depletion" in label:
+                    if "depreciation" not in label or re.search(
+                        "depletion|amorti[sz]ation", label
+                    ):
                         continue
                 elif name != "intangible_amortization":
                     if not _DA_TAG.search(tag) or not re.fullmatch(
@@ -2213,6 +2228,13 @@ class _Reader:
                         "cash_and_equivalents",
                         "unclassified_borrowings",
                     }:
+                        continue
+                elif (
+                    member.startswith("cost:")
+                    or name == "cost_of_revenue"
+                    and member.startswith("segment:ProductOrServiceAxis:")
+                ):
+                    if name != "cost_of_revenue" or not ctx.start:
                         continue
                 elif member.startswith(_DEBT_MEMBERS):
                     if ctx.start:
@@ -2380,10 +2402,22 @@ class _Reader:
             if (
                 tag == "InterestRevenueExpense"
                 and (bank or income and "OperatingIncomeLoss" in tags)
-                and caption(node) in {"net interest income", "interest income charges"}
+                and caption(node)
+                in {
+                    "net interest income",
+                    "interest income charges",
+                    "net interest similar income and expenses",
+                }
             ):
                 name = "net_interest_income" if bank else "interest_income_expense_net"
                 rank = 0
+            elif (
+                bank
+                and tag == "OtherIncome"
+                and "FeeAndCommissionIncome" in tags
+                and caption(node) == "total other income"
+            ):
+                name, rank = "noninterest_income", 1
             elif (
                 investing_business
                 and tag == "NetInvestmentIncome"
@@ -2615,8 +2649,12 @@ class _Reader:
                         rank = _TAGS["Revenues"][1]
                 other = caption(node).endswith(WITH_OTHER_INCOME)
                 rank = rank == _ADJUSTED, not main_income, note, other, rank
-                if tag.startswith("RevenueFromContractWithCustomer"):
-                    name = "contract_revenue"
+                if (
+                    tag.startswith("RevenueFromContractWithCustomer")
+                    or note
+                    and caption(node) == "total consolidated"
+                ):
+                    name = "activity_revenue"
             elif name in CAPEX_LABELS and name != "net_capex":
                 label = caption(node)
                 if _in_note(node):
@@ -2783,6 +2821,7 @@ class _Reader:
     def amounts(self, doc, contexts, cover, units, period):
         statements = defaultdict(list)
         assets = defaultdict(set)
+        costs = defaultdict(dict)
         for ctx, node, tag, name, rank, value in self.facts(
             doc, contexts, cover, units, period
         ):
@@ -2822,6 +2861,11 @@ class _Reader:
                 else:
                     name = "common_stock_column"
                 rank = 2
+            elif member and name == "cost_of_revenue":
+                if table is None and not _in_note(node):
+                    product, _, status = member.rsplit(":", 1)[1].partition("#")
+                    costs[ctx, product].setdefault(status, abs(value))
+                continue
             elif ctx.start and member.startswith("excluding"):
                 if not self.caption(node).replace(" ", "").endswith(member):
                     continue
@@ -2940,6 +2984,12 @@ class _Reader:
                 rows = notes
             yield from self.select(ctx, table, rows)
 
+        for (ctx, product), parts in costs.items():
+            yield (
+                ctx,
+                "direct_cost:" + product,
+                (0, parts[""] if "" in parts else sum(parts.values())),
+            )
         for ctx, charges in self.asset_charges.items():
             if "equipment_depreciation" in charges:
                 yield ctx, "depreciation", (2, sum(charges.values()))

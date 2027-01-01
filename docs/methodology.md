@@ -148,7 +148,10 @@ gains on disposals and net investment income after expenses.
 For banks, use reported net revenue on the requested accounting basis, even
 when the components appear in a different table. If the only total is on a
 different basis, use a disclosed adjustment or add operating net interest
-income and noninterest income. Do not add operating interest back to earnings.
+income and noninterest income. A bank's total other income can supply the
+noninterest component when the statement groups fees and other noninterest
+activities there. A note that includes gross interest is not net revenue.
+Do not add operating interest back to earnings.
 
 | Metric | Calculation |
 | --- | --- |
@@ -202,13 +205,16 @@ overhead, exploration, taxes and D&A.
 
 If no reported value or applicable calculation qualifies, leave gross profit
 unavailable. The reader names each `direct_cost:<activity>` input using the
-statement caption or activity dimension. These names can vary across
-filings. Treat a revised breakdown as a replacement for the earlier one.
+statement caption or activity dimension. For each activity, prefer its
+subtotal over separate regulated and unregulated amounts. Treat a revised
+breakdown as a replacement for the earlier one.
 
 The one-cost rule applies within a period. When deriving a
 quarter or trailing year, combine comparable amounts only. For example,
 do not subtract a quarter's fuel expense from a half-year total covering
-all costs of sales.
+all costs of sales. If a later filing combines the same named costs and
+the comparison reconciles, group those costs in earlier periods that
+report all of them. Keep the reported combined amount where available.
 
 ### EBIT and EBITDA
 
@@ -612,20 +618,24 @@ exactly 13 weeks earlier, start the quarter on the next day. Keep explicitly
 reported start dates. Accept “period ended” with a matching
 end date and no conflicting duration. For later quarters, the heading must
 distinguish a quarter from a cumulative period. For example, “three quarters
-ended” means nine months. Match balances by date. If a balance sheet
-continues in the next table without repeating the dates, use the preceding
-headings for the same columns. Prefer consolidated
-statements to results summaries. When a balance sheet gives only months
-and years, use the regular month-end confirmed by a reporting period in
-the same exhibit. Require an unambiguous sequence of dated columns.
-Skip irregular calendars and conflicting dates. Exclude divisional figures,
+ended” means nine months. When a statement separates quarter and “up to”
+columns, the latter gives the cumulative amount through the stated close.
+Match balances by date. If a balance sheet continues in the next table
+without repeating the dates, use the preceding headings for the same
+columns. For month-and-year headings on either type of statement, require
+an unambiguous sequence of dates and a regular month-end confirmed by a
+reporting period in the same exhibit. Skip irregular or conflicting dates.
+
+Prefer consolidated statements to results summaries. Exclude divisional figures,
 parent-only statements, percentages and change columns from consolidated
 amounts. Distinguish profit attributable to owners from comprehensive
 income and per-share amounts even when row labels repeat.
-In one exhibit, a later consolidated statement with materially different
-revenue for the same period can cover a subsidiary or a translated set
-of accounts. Keep the first qualifying statement and avoid filling its
-gaps from the conflicting one.
+In one exhibit, a later statement with materially different revenue, pretax
+income or consolidated net income for the same period can cover a
+subsidiary or a translated set of accounts. Keep the first qualifying
+consolidated statement and avoid filling its gaps from the conflicting
+table. A group heading in a page banner does not establish the scope of
+an individual business table.
 
 When an exhibit presents a statement as a page image, use the text
 embedded in the filing if it identifies the consolidated statement,

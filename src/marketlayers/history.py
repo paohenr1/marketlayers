@@ -440,6 +440,17 @@ _GROSS_CAPEX = {"productive_asset_purchases", "ppe_purchases", "combined_capex"}
 _SPENDING = _GROSS_CAPEX | _CAPEX_PARTS
 
 
+def _combine(periods, target, parts):
+    for dates, earlier in periods.items():
+        values = earlier.facts
+        if parts <= values.keys() and (target in parts or target not in values):
+            values[target] = sum(values.pop(k) for k in parts)
+            if len(parts) > 1:
+                periods[dates] = earlier._replace(
+                    calculated=earlier.calculated | {target}
+                )
+
+
 def _reclassify(periods, p, old, merged):
     facts = p.facts
     if "cash_flow_da" not in facts and (
@@ -458,10 +469,21 @@ def _reclassify(periods, p, old, merged):
         removed, added = prior - inputs, inputs - prior
         for key in removed:
             merged.pop(key)
-        if len(removed) == len(added) == 1 and all(
-            k.startswith("direct_cost:") for k in removed | added
+        if (
+            removed
+            and len(added) == 1
+            and all(k.startswith("direct_cost:") for k in removed | added)
         ):
-            pairs = (*pairs, (removed.pop(), added.pop()))
+            target = added.pop()
+            if len(removed) == 1:
+                pairs = (*pairs, (removed.pop(), target))
+            elif set(target.partition(":")[2].split()) - {"and"} == {
+                word
+                for key in removed
+                for word in key.partition(":")[2].split()
+                if word != "and"
+            } and reconciles(facts[target], *(old[k] for k in removed)):
+                _combine(periods, target, removed)
     removed = {
         k
         for k in old.keys() - facts.keys()
@@ -485,16 +507,7 @@ def _reclassify(periods, p, old, merged):
             ) and reconciles(facts[target], *(old[k] for k in parts)):
                 for key in removed:
                     del merged[key]
-                for dates, earlier in periods.items():
-                    values = earlier.facts
-                    if parts <= values.keys() and (
-                        target in parts or target not in values
-                    ):
-                        values[target] = sum(values.pop(k) for k in parts)
-                        if len(parts) > 1:
-                            periods[dates] = earlier._replace(
-                                calculated=earlier.calculated | {target}
-                            )
+                _combine(periods, target, parts)
     for source, target in pairs:
         if source in facts:
             source, target = target, source
