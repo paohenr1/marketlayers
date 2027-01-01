@@ -19,7 +19,7 @@ from urllib.parse import urlencode
 from lxml import etree
 
 from .history import interim_windows
-from .interim import currency_codes, needs_cover, read_interim
+from .interim import complete_interim, currency_codes, needs_cover, read_interim
 from .reader import read_report
 
 _SEC = "https://www.sec.gov"
@@ -312,7 +312,10 @@ class Filings:
         ).items():
             start, year = windows[end]
             paired_cover = None
+            selected = accession = None
             for *_, primary, number, name in sorted(choices)[:2]:
+                if selected and number != accession:
+                    break
                 if paired_cover == (number, name):
                     continue
                 base = _location(self.cik, number, name)
@@ -324,10 +327,22 @@ class Filings:
                     else:
                         source = nullcontext(None)
                     with source as cover:
-                        row = read_interim(document, year, start, end, cover)
-                if row:
-                    yield row
+                        try:
+                            row = read_interim(document, year, start, end, cover)
+                        except (ValueError, etree.XMLSyntaxError):
+                            if selected:
+                                break
+                            raise
+                if not row:
+                    continue
+                if selected:
+                    selected = complete_interim(selected, row)
                     break
+                selected, accession = row, number
+                if "total_assets" in row.filing.facts:
+                    break
+            if selected:
+                yield selected
 
     def _report(self, entry):
         if entry in self.loaded:

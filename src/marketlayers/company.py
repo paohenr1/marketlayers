@@ -1,9 +1,10 @@
-from datetime import date
+from datetime import date, timedelta
 from functools import cached_property
+from itertools import pairwise
 
 from .history import History, compound_growth, returns
 from .metrics import cash_flows, margin, revenue
-from .models import currency_code, is_annual
+from .models import EndDatedQuarter, currency_code, is_annual
 from .reader import read_report
 from .sec import Filings
 
@@ -14,7 +15,25 @@ def _ordered(reports):
         end = report.filing.end
         if by_date.setdefault(end, report) != report:
             raise ValueError(f"Conflicting filings for {end}")
-    return tuple(by_date[end] for end in sorted(by_date))
+    ends = sorted(by_date)
+    preceding = {b: a for a, b in pairwise(ends)}
+
+    def align(p):
+        if isinstance(p, EndDatedQuarter) and (prior := preceding.get(p.end)):
+            start = date.fromisoformat(prior) + timedelta(days=1)
+            if abs((start - date.fromisoformat(p.start)).days) <= 7:
+                return p._replace(start=start.isoformat())
+        return p
+
+    for end, report in by_date.items():
+        if isinstance(report.quarter, EndDatedQuarter) or any(
+            isinstance(p, EndDatedQuarter) for p in report.comparatives
+        ):
+            by_date[end] = report._replace(
+                quarter=align(report.quarter),
+                comparatives=tuple(map(align, report.comparatives)),
+            )
+    return tuple(by_date[end] for end in ends)
 
 
 def _snapshot(periods):
