@@ -188,7 +188,7 @@ _SCALE = re.compile(
     r"(?P<billion>billion|(?:[$€£]|usd|eur|gbp)\s*bn\b)|\bm\$|million|(?:[$€£]|usd|eur|gbp)\s*m\b"
 )
 _NUMBER = re.compile(
-    r"(?:[($€£¥\s]*)([-–−]?\s*(?:\d{1,3}(?:[ ,]\d ?\d ?\d)+|\d+)(?:\.\d+)?)\)?"
+    r"(?:[($€£¥\s]*)([-–−]?\s*(?:\d{1,3}(?:[ ,]\d ?\d ?\d)+|\d+)(?:\.\d+)?)(?: ?\))?"
 )
 _CLOSING_SHARES = re.compile(
     r"(?:period.end basic |total )?(?:number of )?(?:\$\d+(?:\.\d+)? )?(?:common |ordinary )?"
