@@ -74,7 +74,7 @@ _INCOME = _fields(
 )
 
 _LIABILITY_GROUP = re.compile(r"(?:total )?((?:non-? ?)?current liabilities)")
-_NCI = r"(?:attributable to )?non.?controlling interests?"
+_NCI = r"(?:attributable to )?non.?controlling (?:interests?|shareholders['’]?)"
 _DEBT = {
     "short_term_borrowings": r"short.term (?:bank )?(?:borrowings?|loans?|debts?)|bank indebtedness",
     "other_short_term_borrowings": r"other short.term borrowings",
@@ -156,6 +156,7 @@ _CURRENCIES = {
     "us dollars": "USD",
     "u.s. dollars": "USD",
     "united states dollars": "USD",
+    "united states dollar": "USD",
     "rmb": "CNY",
     "renminbi": "CNY",
     "new taiwan dollars": "TWD",
@@ -462,7 +463,7 @@ def _month_end(heads, start, end):
         return
     offsets = {}
     for i, (a, b, x) in enumerate(heads):
-        match = re.fullmatch(r"(?:as (?:at|of) )?([a-z]{3})[ -]?((?:20)?\d\d)?", x)
+        match = re.fullmatch(rf"(?:as (?:at|of) )?{_MONTH}[ -]?((?:20)?\d\d)?", x)
         if not match or not (month := _MONTHS.get(match[1])):
             continue
         years = [
@@ -528,10 +529,16 @@ _PAGE_HEADER = re.compile(
     r"((?:[a-z]{3,9} \d{1,2}, (?:20\d\d )?)*)"
     r"(\((?:unaudited, )?(?:in )?(?:million|thousand|m\$)[^)]*\)(?:\([a-z]\))?)"
     r"((?: (?:1 ?st half )?20\d\d)*)"
+    rf"|({_MONEY.pattern} (?:(?:{_SPAN.pattern}) )?(?:figures in )?(?:millions|thousands)"
+    r"(?: unless otherwise stated)?(?: notes?)?)(?: for the)?"
+    r"((?: (?:three|six|nine)-month period ended [a-z]+ \d\d)*)"
+    r"((?: (?:on )?(?:[a-z]{3,9} (?:\d\d?, )?)?20\d\d){2,})"
 )
 
 
 def _statement_page(text):
+    if "consolidated basis. " in text[:110]:
+        text = "consolidated " + text.partition("consolidated basis. ")[2]
     top = text.startswith("consolidated ")
     title = (
         text.removeprefix("consolidated ")
@@ -541,47 +548,70 @@ def _statement_page(text):
     match = _TITLES.match(title) if top else _TITLES.fullmatch(title)
     if not match or "comprehensive" in match[0]:
         return
-    headers = (h for h in _PAGE_HEADER.finditer(text) if h[2] or h[4])
+    headers = (h for h in _PAGE_HEADER.finditer(text) if h[2] or h[4] or h[7])
     head = next(headers, None)
     if not head or any(h[0] != head[0] for h in headers):
         return
-    days = re.findall(r"[a-z]+ \d{1,2},(?: 20\d\d)?", head[2])
-    years = re.findall(r"20\d\d", head[4]) or [""] * len(days)
-    dates = [f"{d} {y}".strip() for d, y in zip(days or [""] * len(years), years)]
-    spans = _SPAN.findall(head[1])
+    scale = head[3] or head[5]
+    if head[7]:
+        dates = re.findall(r"(?:[a-z]{3,9} (?:\d\d?, )?)?20\d\d", head[7])
+        days = [x for x in dates if len(x) > 4]
+        spans = _SPAN.findall(scale) or re.findall(
+            r"[a-z]+ months ended [a-z]+ \d\d",
+            head[6].replace("-month period", " months"),
+        )
+    else:
+        days = re.findall(r"[a-z]+ \d{1,2},(?: 20\d\d)?", head[2])
+        years = re.findall(r"20\d\d", head[4]) or [""] * len(days)
+        if days and len(days) != len(years):
+            return
+        dates = [f"{d} {y}".strip() for d, y in zip(days or [""] * len(years), years)]
+        spans = _SPAN.findall(head[1])
     if match.lastgroup == "balance":
         if not days:
             return
         spans = [""]
-    elif "half" in head[4]:
-        if head[4].count("half") != len(years) or spans:
+    elif "half" in (head[4] or ""):
+        if head[4].count("half") != len(dates) or spans:
             return
         spans = ["half year"]
-    n = len(years)
+    n = len(dates)
     if n < 2 or days and len(days) != n or not spans or n % len(spans):
         return
     size = n // len(spans)
     if len(spans) > 1 and size > 1 and dates != dates[:size] * len(spans):
         return
-    heads = [(i + 1, i + 2, f"{spans[i // size]} {day}") for i, day in enumerate(dates)]
+    heads = [
+        (i + 1, i + 2, f"{spans[i // size]} {day}".strip())
+        for i, day in enumerate(dates)
+    ]
     if len({h for _, _, h in heads}) != n:
         return
-    body = (text[head.end() :] if top else text).replace(head[0], " ")
+    if top:
+        text = (
+            title[match.end() :].strip().removeprefix("continuing operations ")
+            if head[5]
+            else text[head.end() :]
+        )
+    body = text.replace(head[0], " ")
     if match.lastgroup == "balance":
         body = re.sub(
             r"^(?:\(unaudited\) )*assets (?:(?:non[- ]?)?current assets )?",
             "",
             body.lstrip(),
         )
+    body = re.split(r"\bnon[- ](?:ifrs|gaap) measures\b", body, maxsplit=1)[0]
     rows = []
     label = ""
     for numeric, tokens in groupby(
         body.split(), lambda s: s in DASHES or bool(_NUMBER.fullmatch(s))
     ):
         if not numeric:
-            label = " ".join(tokens)
+            label = " ".join(tokens).rstrip("0123456789")
             continue
         amounts = list(tokens)
+        if "note" in scale and re.fullmatch(r"\d\d?", amounts[0]):
+            amounts.pop(0)
         if len(amounts) != n or not label:
             continue
         if ": " in label:
@@ -598,7 +628,7 @@ def _statement_page(text):
         return (
             "consolidated " + match[0],
             heads,
-            head[3],
+            scale,
             rows[0],
             iter(rows[1:]),
             False,
@@ -719,7 +749,8 @@ def _statement(table, start, end, year, balance_priority, order):
     )
     if re.search(
         r"\b(?:segment(?:s|ation|al)?|guarantors?|obligors?|vies?|variable interest entit(?:y|ies)|stand[- ]?alone|unconsolidated|parent company)\b",
-        lead[-70:],
+        (title[-70:] + " " if priority == 1 and len(lead) > len(title) else "")
+        + lead[-70:],
     ) or re.search(r"summary of (?!consolidated\b|group\b)\w+ $", lead):
         return
     units = _SCALE.search(text)
@@ -816,6 +847,7 @@ def _statement(table, start, end, year, balance_priority, order):
         rows = chain([following], rows)
     body = chain([row], rows)
     groups = []
+    heading_first = False
     if kind == "balance":
         body = list(body)
         if heading.startswith("assets"):
@@ -893,6 +925,8 @@ def _statement(table, start, end, year, balance_priority, order):
         label = re.sub(r"\s+\d+(?:,\d+)*$", "", " ".join(label.rstrip("-+").split()))
         if label == "total" and re.fullmatch("total non[- ]?current assets", previous):
             label = "total assets"
+        if kind == "cash":
+            label = re.sub(r"^\((purchases?|acquisitions?)\) ", r"\1 ", label)
         if kind == "income":
             if label.startswith("profits"):
                 label = re.sub(r"^profits\b", "profit", label)
@@ -928,7 +962,13 @@ def _statement(table, start, end, year, balance_priority, order):
             if label in {"total assets", "total equity"}:
                 section = first
             elif group := _LIABILITY_GROUP.fullmatch(label):
-                if group[1] == "current liabilities":
+                heading_first |= label == group[1] and prior in {
+                    "total assets",
+                    "total equity",
+                }
+                if heading_first:
+                    section = group[1]
+                elif group[1] == "current liabilities":
                     section = "non-current liabilities"
                 elif section == "current liabilities" and label_cell[2].endswith(":"):
                     label, section = section, label
@@ -984,7 +1024,15 @@ def _statement(table, start, end, year, balance_priority, order):
                 BEFORE_CREDIT_LOSSES, label
             ):
                 label = "revenue"
-            elif sales and label == "net operating income":
+            elif (
+                sales
+                and label == "net operating income"
+                or (
+                    not sales
+                    and label == "operating income"
+                    and "operating expenses" not in prior
+                )
+            ):
                 continue
         if sales_before_costs and EXPENSE_LINE.search(label):
             sales_before_costs = False
@@ -1347,6 +1395,40 @@ def complete_interim(summary, statement):
     )
 
 
+def _tables(document):
+    recent = deque(maxlen=8)
+    root = etree.HTML(document)
+    if root is None:
+        return
+    for node in root.iter():
+        if node.tag == "table":
+            yield node, " ".join(recent)[-420:]
+            continue
+        for part in (node.text if isinstance(node.tag, str) else None, node.tail):
+            if not part or not part.strip():
+                continue
+            words = " ".join(part.lower().split())
+            if (
+                recent
+                and len(recent[-1]) == 1
+                and recent[-1].isalpha()
+                and part[0].isupper()
+            ):
+                recent[-1] += words
+            else:
+                recent.append(words)
+            if "(" not in words:
+                continue
+            if "consolidated " in words:
+                for page in words.split(" | "):
+                    if "consolidated " in page:
+                        yield None, page
+            elif words.startswith("statement") and any(
+                "consolidated basis. " in p[:110] for p in recent
+            ):
+                yield None, "consolidated " + words
+
+
 def read_interim(document, year, start, end, cover=None):
     if cover is not None or b"inlineXBRL" in document and b":context " in document:
         report = read_report(
@@ -1368,31 +1450,12 @@ def read_interim(document, year, start, end, cover=None):
     best = {}
     balance_priority = 3
     balance_page = None
-    recent = deque(maxlen=8)
-    root = etree.HTML(document)
-    if root is None:
-        return
-    for order, node in enumerate(root.iter()):
-        if node.tag == "table":
-            title = " ".join(recent)[-420:]
+    for order, (node, title) in enumerate(_tables(document)):
+        if node is None:
+            table = _statement_page(title)
+        else:
             table = _table(node, title, balance_page)
             balance_page = None
-        else:
-            table = None
-            for part in (node.text if isinstance(node.tag, str) else None, node.tail):
-                if part and part.strip():
-                    words = " ".join(part.lower().split())
-                    if (
-                        recent
-                        and len(recent[-1]) == 1
-                        and recent[-1].isalpha()
-                        and part[0].isupper()
-                    ):
-                        recent[-1] += words
-                    else:
-                        recent.append(words)
-                    if "consolidated " in words and "(" in words:
-                        table = _statement_page(words) or table
         if not table:
             continue
         for dates, name, value, priority in _statement(
