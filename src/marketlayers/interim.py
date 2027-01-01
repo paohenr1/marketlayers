@@ -676,6 +676,8 @@ def _statement(table, start, end, year, balance_priority, order):
         or "basic diluted" in heading
     ) and (
         "basic eps" in heading
+        or "weighted average number of" in title
+        and "ebitda" not in title[-150:]
         or re.search(
             r"\b(?:earnings|income|loss|profit)\)? per (?:(?:common|ordinary) )?share\b|\beps\b",
             title[-140:],
@@ -754,6 +756,8 @@ def _statement(table, start, end, year, balance_priority, order):
     ) or re.search(r"summary of (?!consolidated\b|group\b)\w+ $", lead):
         return
     units = _SCALE.search(text)
+    if not units and kind == "balance":
+        units = _SCALE.search(row[0][2])
     if not units:
         text = lead[-110:] + text
         units = _SCALE.search(text)
@@ -787,6 +791,10 @@ def _statement(table, start, end, year, balance_priority, order):
     _align(heads, row)
     shared_day = None
     duration = ""
+    if kind == "shares" and (
+        length := re.search(r"first (?:three|six|nine) months", title)
+    ):
+        duration = length[0]
     before, _, after = title.rpartition("ended ")
     if kind == "balance" and (priority < balance_priority or continuation):
         _month_end(heads, start, end)
@@ -1191,12 +1199,13 @@ def _statement(table, start, end, year, balance_priority, order):
             name = "common_shares"
             exponent = share_scale(label, text)
         elif kind in ("income", "shares"):
-            if label.startswith("basic"):
-                share_heading = prior if "average" in prior else section
-                if "average" in share_heading:
-                    label = share_heading + " " + label
+            if label == "basic" and "average" in prior:
+                label = prior + " " + label
+            elif label.startswith("basic") and "average" in section:
+                label = section + " " + label
             if (
                 "shares" not in label
+                and "common stock outstanding" not in label
                 or not re.search(r"(?:weighted[ -]average|average number of)", label)
                 or "post dilut" in label
                 or "diluted" in label
@@ -1278,6 +1287,10 @@ def _statement(table, start, end, year, balance_priority, order):
                 header = " ".join(x for a, b, x in heads if a <= pos < b)
                 if panel and header.startswith("total "):
                     header += " " + panel
+                if kind == "shares" and header == "common" and "preferred" in heading:
+                    header += " " + " ".join(
+                        x for a, b, x in heads if a == pos + 1 and b - a > 1
+                    )
                 if kind == "shares" and (
                     "diluted" in header
                     or "preferred" in heading
