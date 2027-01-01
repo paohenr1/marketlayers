@@ -3,7 +3,7 @@ from calendar import month_abbr, monthrange
 from collections import defaultdict, deque
 from datetime import date, timedelta
 from decimal import Decimal
-from itertools import chain, groupby, pairwise
+from itertools import chain, groupby, pairwise, takewhile
 
 from lxml import etree
 
@@ -158,6 +158,9 @@ _TITLES = re.compile(
     r"|(?P<equity>statements? of changes in (?:equity|partners['’\x92]? capital))"
     r"|(?P<cash>to free cash flow|cash ?flows?(?: statements?|(?= data\b))|statements? of cash ?flows?)"
     r"|(?P<income>(?:income|earnings) statements?|statements? of (?:(?:comprehensive|net) )?(?:\(loss\) )?(?:operations?|income|earnings|profit|loss))"
+)
+_NON_GROUP = re.compile(
+    r"\b(?:segment(?:s|ation|al)?|guarantors?|obligors?|vies?|variable interest entit(?:y|ies)|stand[- ]?alone|unconsolidated|parent company)\b"
 )
 _CURRENCIES = {
     "hk$": "HKD",
@@ -591,13 +594,16 @@ def _positioned_rows(title):
         yield [(0, 1, label), *values]
 
 
+def _has_amount(row):
+    return any(
+        _NUMBER.fullmatch(x) and not re.fullmatch("20[0-9][0-9]", x) for _, _, x in row
+    )
+
+
 def _headers(rows):
     heads = []
     for row in rows:
-        if any(re.search("[a-z]", x) for _, _, x in row) and any(
-            _NUMBER.fullmatch(x) and not re.fullmatch("20[0-9][0-9]", x)
-            for _, _, x in row
-        ):
+        if any(re.search("[a-z]", x) for _, _, x in row) and _has_amount(row):
             break
         heads.extend(row)
         if len(heads) > 50:
@@ -608,12 +614,54 @@ def _headers(rows):
     return heads, heading, row
 
 
+def _continues_flow(table, heads, row, source, columns, totals):
+    anchor = totals.get(row[0][2])
+    if not anchor or row[0][:2] != anchor[0][:2] or row[1:] != anchor[1:]:
+        return False
+    if heads and not heads[0][0]:
+        caption = heads[0][2]
+        if (
+            _SCALE.search(caption)
+            or currency_codes(caption)
+            or _TITLES.search(caption)
+            or _NON_GROUP.search(caption)
+            or re.search(
+                r"\d|\b(?:months?|weeks?|years?|quarters?|divisions?|subsidiar(?:y|ies)|parent|per share)\b",
+                caption,
+            )
+        ):
+            return False
+        heads = heads[1:]
+    if heads and heads != columns[-len(heads) :]:
+        return False
+    for sibling in table.itersiblings(preceding=True):
+        if (sibling.tail or "").strip():
+            return False
+        if sibling is source:
+            return True
+        if sibling.tag not in {"p", "br", "div", "span"} or any(
+            s.strip() for s in sibling.itertext()
+        ):
+            return False
+    return False
+
+
 def _table(table, title, previous):
     rows = _rows(table) if table.tag == "table" else _positioned_rows(table)
     section = _headers(rows)
     if not section:
         return
     heads, heading, row = section
+    if previous:
+        source, header, totals = previous
+        if totals:
+            if _continues_flow(table, heads, row, source, header[1], totals):
+                layout = [c[:2] for c in row]
+                body = takewhile(
+                    lambda r: [c[:2] for c in r] == layout and _has_amount(r), rows
+                )
+                return *header, row, body, True
+            previous = None
     continuation = (
         previous
         and not _TITLES.search(title)
@@ -635,7 +683,7 @@ def _table(table, title, previous):
             section := re.search(r"\b(?:non[- ]?)?current liabilities$", title)
         ):
             heads.append((0, 1, section[0]))
-        title, prior = previous
+        title, prior, _ = header
         if not re.search(r"\d", heading):
             heads = prior + heads
             heading = " ".join(x for _, _, x in heads)
@@ -803,7 +851,7 @@ def _equity_counts(heads, rows, text, scale, start, end):
 _SUPPLEMENT = 3
 
 
-def _statement(table, start, end, year, balance_priority, order, declared):
+def _statement(table, start, end, year, balance_priority, order, declared, totals):
     title, heads, heading, row, rows, continuation = table
     text = title + " " + heading
     matches = list(_TITLES.finditer(text))
@@ -996,10 +1044,9 @@ def _statement(table, start, end, year, balance_priority, order, declared):
         )
     ):
         return
-    if re.search(
-        r"\b(?:segment(?:s|ation|al)?|guarantors?|obligors?|vies?|variable interest entit(?:y|ies)|stand[- ]?alone|unconsolidated|parent company)\b",
-        scope,
-    ) or re.search(r"summary of (?!consolidated\b|group\b)\w+ $", lead):
+    if _NON_GROUP.search(scope) or re.search(
+        r"summary of (?!consolidated\b|group\b)\w+ $", lead
+    ):
         return
     units = _SCALE.search(text)
     if not units and kind == "balance":
@@ -1763,6 +1810,14 @@ def _statement(table, start, end, year, balance_priority, order, declared):
                 elif part:
                     parts[dates, name, rank].setdefault((section, label), value)
                 else:
+                    if (
+                        name in _FLOWS
+                        and priority == 0
+                        and not continuation
+                        and value
+                        and len(cells) >= 3
+                    ):
+                        totals[label] = cells
                     yield dates, name, value, rank
     for dates, value in taxes.items():
         yield dates, "income_tax", value, priority
@@ -1889,21 +1944,22 @@ def read_interim(document, year, start, end, cover=None):
     periods = defaultdict(dict)
     best = {}
     balance_priority = 3
-    balance_page = None
+    page = None
     for order, (node, title, declared) in enumerate(_tables(document)):
         if node is None:
             table = _statement_page(title)
         else:
-            table = _table(node, title, balance_page)
+            table = _table(node, title, page)
         if not table:
             continue
-        balance_page = None
+        page = None
+        totals = {}
         changes = {}
         for dates, name, value, priority in _statement(
-            table, start, end, year, balance_priority, order, declared
+            table, start, end, year, balance_priority, order, declared, totals
         ):
             if name in {"total_assets", "total_liabilities"} and dates[1] == end:
-                balance_page = table[:2]
+                page = node, table[:3], totals
                 if name == "total_assets":
                     balance_priority = min(priority, balance_priority)
             ctx = _Context(year.cik, *dates)
@@ -1925,6 +1981,8 @@ def read_interim(document, year, start, end, cover=None):
                 changes[key] = priority, name, value
         else:
             best.update(changes)
+            if totals and node is not None:
+                page = node, table[:3], totals
     for (ctx, _), (_, name, value) in best.items():
         periods[ctx][name] = value
     for ctx, facts in periods.items():

@@ -623,11 +623,18 @@ end date and no conflicting duration. For later quarters, the heading must
 distinguish a quarter from a cumulative period. For example, “three quarters
 ended” means nine months. When a statement separates quarter and “up to”
 columns, the latter gives the cumulative amount through the stated close.
-Match balances by date. If a balance sheet continues in the next table
-without repeating the dates, use the preceding headings for the same
-columns. For month-and-year headings on either type of statement, require
-an unambiguous sequence of dates and a regular month-end confirmed by a
-reporting period in the same exhibit. Skip irregular or conflicting dates.
+Match balances by date. For month-and-year headings, require an unambiguous
+sequence of dates and a regular month-end confirmed by a reporting period
+in the same exhibit. Skip irregular or conflicting dates.
+
+If a balance sheet continues in the next table without repeating the dates,
+use the preceding headings for the same columns. A consolidated income or
+cash flow statement can also carry its periods and units into the next
+table when the first data row repeats a reported total with the same
+label, amounts and column positions. Require at least two matching cells
+after the label and at least one nonzero amount. Skip the carryover if a
+heading intervenes or the period, units or business scope conflict. Stop
+at the first new heading or change in layout.
 
 Prefer consolidated statements to results summaries. Exclude divisional figures,
 parent-only statements, percentages and change columns from consolidated
