@@ -45,8 +45,15 @@ def test_debt_counts_maturities_once_and_limits_leverage_to_annual_periods():
     assert annual["current_debt"] == 10
     assert annual["long_term_debt"] == 30
     assert annual["total_debt"] == 45
-    unclassified = calculate_metrics({"loans_payable": 20, "secured_debt": 30})
-    assert unclassified["total_debt"] == 50
+    unclassified = calculate_metrics(
+        {
+            "loans_payable": 20,
+            "secured_debt": 30,
+            "notes_payable": 14,
+            "unsecured_notes": 6,
+        }
+    )
+    assert unclassified["total_debt"] == 70
     assert "current_debt" not in unclassified and "long_term_debt" not in unclassified
     assert "total_debt" not in calculate_metrics({})
     assert calculate_metrics({"finance_leases": 0})["total_debt"] == 0

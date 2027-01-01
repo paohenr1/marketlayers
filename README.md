@@ -49,7 +49,9 @@ US companies and companies with unknown domicile.
 MarketLayers prefers conventional reported amounts, then company-reported
 adjusted equivalents, before calculating or estimating missing values.
 Results can combine adjusted and conventional inputs. EBIT and operating
-income can substitute for one another. Partial costs or capital spending can
+income can substitute for one another. When neither is available and
+financing costs cannot be isolated, both can use pretax income. This can
+include nonoperating gains or losses. Partial costs or capital spending can
 overstate gross profit or free cash flow. Total debt can include finance
 leases with no maturity split. Partial debt, D&A and estimated share counts
 can affect ratios. Review the methodology before comparing issuers.
@@ -58,9 +60,16 @@ Use `Company("AAPL", years=3)` for up to three fiscal years of history.
 `annual()` loads 10-K, 20-F and 40-F annual reports. `quarterly()` and
 `trailing()` also load 10-Q filings, including newer quarters. For gaps,
 MarketLayers searches the issuer's 6-K filings for interim statements
-and results tables. It checks up to two documents per missing date.
-A half-year report can support a trailing year even when no standalone
-quarter is available. A series can be empty.
+and results tables. It can also read complete rows from text embedded
+in statement images when the filing identifies the columns and units.
+It checks up to two candidates per missing date.
+Some tagged exhibits also need the filing cover for dates and units.
+If a summary lacks a balance sheet, a second exhibit in the same filing
+can supply fuller statements. Standalone quarters in the summary still
+count when the statements omit them.
+A half-year report can support a trailing year even when quarterly flows
+are unavailable. A quarter or trailing year can contain only closing
+balances when the filing confirms a regular quarter-end. A series can be empty.
 The default is one fiscal year. Ticker lookups skip amendments.
 Lookup errors surface when you request data.
 
@@ -155,8 +164,17 @@ print(calculate_metrics(latest).get("free_cash_flow"))
 The generator reads one filing at a time. Reuse the same `Company` for
 additional queries. The example assumes at least one annual filing.
 Use `company.trailing()` for twelve-month periods. Each series runs from
-oldest to newest. A later filing's comparative figures can fill missing
+oldest to newest. For the latest earnings, look back from the newest
+period until `calculate_metrics(period)` contains `parent_net_income`.
+A later filing's comparative figures can fill missing
 interim dates within the fiscal years you requested.
+When a nine-month figure is missing, the library can calculate an additive
+Q4 amount from the full year and three compatible standalone quarters.
+If a revision breaks a trailing calculation, the library keeps the last
+compatible result for that measure when the supplied history supports it.
+For example, after a divestiture, a trailing gross margin can use the
+earlier gross profit and sales together. Dividing that profit by the
+latest restated sales can give a different percentage.
 
 See the [field reference](docs/methodology.md#available-fields) for input names
 and date selection, and [financial methodology](docs/methodology.md)

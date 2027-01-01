@@ -1,6 +1,8 @@
+import time
 from decimal import Decimal
 from io import BytesIO
 from json import dumps
+from types import SimpleNamespace
 
 import pytest
 
@@ -50,6 +52,16 @@ def test_local_and_ticker_results_share_one_cached_filing(tmp_path, monkeypatch)
         requests.append(name)
         return BytesIO(documents[name])
 
+    clock = [10.0]
+
+    def advance(delay):
+        clock[0] += delay
+
+    monkeypatch.setattr("marketlayers.sec._last", 0.0)
+    monkeypatch.setattr(
+        "marketlayers.sec.time",
+        SimpleNamespace(monotonic=lambda: clock[0], sleep=advance, time=time.time),
+    )
     monkeypatch.setenv("SEC_CONTACT_EMAIL", "test@example.org")
     monkeypatch.setattr("urllib.request.urlopen", serve)
     local = Company([ANNUAL])
@@ -136,7 +148,7 @@ def test_interim_results_use_the_reported_quarter_and_selected_currency(
         <table>
         <tr><th></th><th colspan="2">Three months ended June 30</th><th colspan="2">Six months ended June 30</th></tr>
         <tr><th></th><th colspan="2">2025</th><th colspan="2">2025</th></tr>
-        <tr><th></th><th>RMB</th><th>US$</th><th>RMB</th><th>US$</th></tr>
+        <tr><th></th><th>RMBm</th><th>USDm</th><th>RMB</th><th>US$</th></tr>
         <tr><td>Revenue</td><td>91</td><td>13</td><td>175</td><td>25</td></tr>
         <tr><td>Gross profit</td><td>35</td><td>5</td><td>63</td><td>9</td></tr>
         <tr><td>Operating (loss)/profit</td><td>(7)</td><td>(1)</td><td>14</td><td>2</td></tr>
@@ -144,7 +156,13 @@ def test_interim_results_use_the_reported_quarter_and_selected_currency(
         <tr><td>Profit for the period</td><td>0.70</td><td>0.10</td><td>1.40</td><td>0.20</td></tr>
         <tr><td>Total comprehensive income</td><td>21</td><td>3</td><td>28</td><td>4</td></tr>
         <tr><td>Owners of the company</td><td>14</td><td>2</td><td>21</td><td>3</td></tr>
-        </table>""".replace(b"June 30", day),
+        </table>
+        <p>Consolidated statements of operations Three months ended
+        June 30, June 30, (in millions US$) 2025 2024
+        Revenue 13 11 Income tax expense 3 2 Net income 4</p>
+        <p>Consolidated statements of operations Three months ended
+        June 30, June 30, (in millions US$) 2025 2024
+        Revenue 6 5 Net income 2 1</p>""".replace(b"June 30", day),
     }
 
     def download(url):
@@ -154,14 +172,19 @@ def test_interim_results_use_the_reported_quarter_and_selected_currency(
     company = Company("EX", cache_dir=tmp_path)
     assert company.annual()[0].facts["revenue"] == 100
     assert "search-index" in documents
+    *interims, close = company.quarterly()
+    assert (close.start, close.end) == ("2025-10-01", "2025-12-31")
+    assert close.facts["total_assets"] == 200
+    assert "revenue" not in close.facts
     if expected is None:
-        assert not company.quarterly()
+        assert not interims
         return
-    (quarter,) = company.quarterly()
+    (quarter,) = interims
     assert (quarter.start, quarter.end) == ("2025-04-01", expected)
     assert quarter.facts == {
         "revenue": 13000000,
         "gross_profit": 5000000,
         "operating_income": -1000000,
+        "income_tax": 3000000,
     }
     assert not quarter.calculated

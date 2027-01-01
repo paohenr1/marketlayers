@@ -19,6 +19,12 @@ Unless a metric specifies otherwise, use the first qualifying value in this orde
 5. **Unavailable.** If no meaningful value remains, leave only that result
    missing. A missing amount is distinct from a reported zero.
 
+Prefer explicit numbers. On a debt or cash flow row, treat a dash in a
+dated amount column as zero only when the same row gives a number for
+another date. This includes capital spending and discontinued operations.
+Leave empty cells missing. A percentage or change column cannot supply
+the comparison.
+
 Match the issuer, period, financial scope, units and applicable ownership basis.
 Identify each disclosure from its place in the statement, standard tags and
 dimensions. Use a small shared vocabulary of financial concepts when those
@@ -55,7 +61,15 @@ Ratios and growth rates are decimal fractions.
 For Inline XBRL, use the cover's reporting date and its consolidated duration context.
 When the reporting date tag is absent, use the unique consolidated duration
 attached to the fiscal period focus. A conflicting date or ambiguous period
-still prevents selection. Equivalent US GAAP and IFRS tags feed the same
+still prevents selection.
+
+In an annual filing, a table headed only by fiscal years can contain a
+quarterly tag on an annual amount. Use the annual period when the other
+rows in the same column establish a single fiscal year with the same end
+date. Otherwise omit the conflicting amount. This correction does not apply
+to tables that present both annual and interim results.
+
+Equivalent US GAAP and IFRS tags feed the same
 calculations. A combined goodwill and intangible asset balance takes
 priority over its components when calculating tangible book value.
 
@@ -87,12 +101,13 @@ identify every company-defined measure or extract untagged amounts reliably.
 | Per share | `basic_eps`, `diluted_eps`, `basic_shares`, `diluted_shares` |
 | Dividends | `common_income`, `common_dividends_paid`, `common_dividends_with_equivalents`, `dividends_paid`, `ordinary_dividends_paid`, `preferred_dividends_paid`, `preferred_income_claim`, `preferred_dividends`, `common_dividends_declared`, `common_cash_dividends_declared`, `dividend_per_share`, `declared_dividend_per_share` |
 | Equity | `common_shares`, `issued_shares`, `treasury_shares`, `preferred_equity`, `noncontrolling_equity`, `goodwill_and_intangibles`, `goodwill`, `other_intangibles`, `finite_intangibles`, `indefinite_intangibles`, `crypto_assets`, `licenses`, `trademarks`, `residual_intangibles` |
-| Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash_including_restricted`, `restricted_cash`, `total_liabilities`, `current_liabilities`, `parent_equity`, `consolidated_equity` |
+| Partnership claims | `general_partner_equity`, `preferred_partner_equity` |
+| Balance sheet | `total_assets`, `current_assets`, `cash_and_equivalents`, `cash`, `cash_equivalents`, `cash_including_restricted`, `restricted_cash`, `period_end_cash`, `total_liabilities`, `current_liabilities`, `working_capital`, `parent_equity`, `consolidated_equity` |
 | Earnings | `pretax_income`, `pretax_before_affiliates`, `equity_method_income`, `statutory_tax_rate`, `national_tax_rate`, `continuing_income`, `consolidated_net_income`, `noncontrolling_income`, `income_tax`, `interest_income_expense_net`, `interest_expense`, `operating_interest_expense`, `interest_income`, `investment_income` |
-| Additional reported amounts | `ebit`, `ebitda`, `free_cash_flow`, `combined_interest_expense` |
+| Additional reported amounts | `ebit`, `ebitda`, `free_cash_flow`, `combined_interest_expense`, `net_finance_costs`, `finance_costs` |
 | D&A | `cash_flow_da`, `income_da`, `note_da`, `da_excluding_intangible_amortization`, `depreciation_and_depletion`, `depletion_and_amortization`, `depreciation`, `finance_lease_depreciation`, `intangible_amortization`, `software_amortization`, `other_amortization` |
 | Borrowings | `debt_current`, `additional_current_debt`, `short_term_borrowings`, `short_term_bank_loans`, `other_short_term_borrowings`, `commercial_paper`, `current_maturities`, `debt_noncurrent`, `additional_noncurrent_debt`, `long_term_borrowings`, `total_borrowings` |
-| Borrowing components | `secured_debt`, `unsecured_notes`, `notes_payable`, `loans_payable`, `drawn_credit`, `other_borrowings`, `other_secured_financings` |
+| Borrowing components | `secured_debt`, `unsecured_notes`, `notes_payable`, `loans_payable`, `drawn_credit`, `other_borrowings`, `other_secured_financings`, `additional_borrowings` |
 | Debt including leases | `total_debt`, `unclassified_borrowings`, `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
 | Finance leases | `finance_leases`, `current_finance_leases`, `noncurrent_finance_leases`, `other_current_leases`, `other_noncurrent_leases` |
 | Cash flow | `operating_cash_flow`, `continuing_operating_cash_flow`, `discontinued_operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `exchange_rate_effect`, `ppe_purchases`, `productive_asset_purchases` |
@@ -122,11 +137,21 @@ amount is missing, assume zero. This can misstate the parent's share.
 
 Use consolidated revenue or net sales. A component such as product sales
 represents the total only if it covers the entire business.
+If there is no explicit revenue total, use a reported subtotal that
+combines sales and other operating income before costs. Exclude a subtotal
+that contains only other income. Keep operating profit after costs separate.
+
+When investing is the entire business, use reported total investment
+income before expenses as revenue. Exclude incidental investment returns,
+gains on disposals and net investment income after expenses.
 
 For banks, use reported net revenue on the requested accounting basis, even
 when the components appear in a different table. If the only total is on a
 different basis, use a disclosed adjustment or add operating net interest
-income and noninterest income. Do not add operating interest back to earnings.
+income and noninterest income. A bank's total other income can supply the
+noninterest component when the statement groups fees and other noninterest
+activities there. A note that includes gross interest is not net revenue.
+Do not add operating interest back to earnings.
 
 | Metric | Calculation |
 | --- | --- |
@@ -180,19 +205,26 @@ overhead, exploration, taxes and D&A.
 
 If no reported value or applicable calculation qualifies, leave gross profit
 unavailable. The reader names each `direct_cost:<activity>` input using the
-statement caption or activity dimension. These names can vary across
-filings. Treat a revised breakdown as a replacement for the earlier one.
+statement caption or activity dimension. For each activity, prefer its
+subtotal over separate regulated and unregulated amounts. Treat a revised
+breakdown as a replacement for the earlier one.
 
 The one-cost rule applies within a period. When deriving a
 quarter or trailing year, combine comparable amounts only. For example,
 do not subtract a quarter's fuel expense from a half-year total covering
-all costs of sales.
+all costs of sales. If a later filing combines the same named costs and
+the comparison reconciles, group those costs in earlier periods that
+report all of them. Keep the reported combined amount where available.
 
 ### EBIT and EBITDA
 
 - **`ebit`** adds net financing interest expense to pretax income. If pretax
   income is missing, add income tax expense to continuing income, using
   consolidated net income when no separate continuing amount is available.
+  Treat an untagged income tax charge as an expense regardless of how
+  deductions are printed. A tax benefit increases after-tax income and
+  enters the calculation as a negative expense. Exclude tax on other
+  comprehensive income and a current charge split from deferred tax.
   If neither route is available, a subtotal before tax and equity-method
   earnings needs the signed affiliate income or loss on the same basis.
   Exclude interest incurred in running a financing business when separable.
@@ -211,6 +243,16 @@ all costs of sales.
   available, use it as an approximation of the other, even without gross profit.
   Never feed a substitute back into its source. The measures can differ by
   substantial nonoperating gains or losses.
+- When neither measure is available and financing interest is missing,
+  add reported net finance costs to pretax income, or use gross finance
+  costs if the net amount is missing. Use the income statement total once.
+  Exclude operating interest and lines explicitly mixed with unrelated
+  items. Finance costs can include fees or accretion and overstate EBIT.
+- If neither measure is available and no usable interest or finance cost
+  remains, use pretax income for both EBIT and operating income. Apply this
+  fallback to the completed period, after compatible trailing calculations.
+  It can leave financing costs deducted and include nonoperating
+  gains or losses. Do not record the missing financing cost as a reported zero.
 - **`ebitda`** adds the selected D&A to EBIT. When operating income stands
   in for EBIT, this excludes nonoperating earnings.
 
@@ -223,13 +265,31 @@ income statement, then the notes. Stop at the first qualifying amount.
 1. Depreciation and amortization alone.
 2. Depreciation, depletion and amortization.
 3. Depreciation, amortization and accretion.
-4. Depreciation, amortization and other charges.
-5. Sum non-overlapping components. When depletion is reported together
+4. Depreciation, amortization and other charges, such as decommissioning.
+5. Sum non-overlapping components. Count equipment and right-of-use
+   depreciation once each when a table separates the charges. For charges
+   in separate notes, require distinct asset classes on the same balance
+   sheet and matching depreciation tags for each class. Otherwise the
+   equipment charge may already include lease depreciation. In a schedule
+   of accumulated charges, use only the expense for the period. Exclude
+   opening and closing balances and impairment.
+   When depletion is reported together
    with depreciation or amortization, use that pair even if the third
-   component is missing. Add only a separately reported third component
+   component is missing. A pair that includes accretion can also qualify.
+   Add only a separately reported third component
    that does not overlap. Never add two pairs that both include depletion.
    Use a note to separate a mixed charge when the breakdown reconciles.
 6. Use depreciation or amortization alone if only one is available.
+   When neither broad component is reported, a separate technology or
+   software amortization charge or finance lease depreciation on the
+   primary cash flow statement can supply a partial amount.
+
+Read the scope in the heading as well as the row. Depreciation explicitly
+including amortization is a combined amount. When a statement separates
+intangible amortization from depreciation and other amortization, include
+both rows once. Prefer clearly identified statement amounts to an
+unlabeled figure in a note. When deriving a quarter or trailing year, use
+comparable reported totals before partial components.
 
 Exclude mixed totals that explicitly include impairment or other exceptional
 charges. Mixed charges can overstate D&A and EBITDA. A single component can
@@ -240,9 +300,12 @@ understate both. If none qualifies, leave D&A missing.
 | Metric | Calculation |
 | --- | --- |
 | `free_cash_flow` | Operating cash flow less the magnitude of cash capital expenditures |
-| `working_capital` | Current assets less current liabilities |
+| `working_capital` | Reported working capital, otherwise current assets less current liabilities |
 | `current_ratio` | Current assets divided by current liabilities |
 | `cash_ratio` | Unrestricted cash and equivalents divided by current liabilities |
+
+Use the final operating cash flow total. A subtotal before tax or interest
+payments cannot replace a later net amount or complete split.
 
 If the primary cash flow statement explicitly labels a continuing-operations
 tag as total operating cash flow, use that amount when no conventional total
@@ -267,20 +330,43 @@ investments.
 
 Without a qualifying total, add the magnitudes of available, non-overlapping
 cash spending on productive assets, construction, development and improvements.
-One component is enough, including a reported zero. When the investing
+One component is enough, including a reported zero. Zero purchases in one
+category do not cancel spending reported in another. When the investing
 section splits spending by asset type or consolidated entity, use distinct
-components only in the absence of a qualifying total. Other investing lines
-use `capex:<concept>` with the lowercase filing concept to keep separate
-purchases distinct across periods. Include leasing commissions
+components only in the absence of a qualifying total. Keep separate
+purchases distinct with `capex:<concept>`. Use the lowercase tag for
+tagged spending categories. For spending identified by its caption, use
+the normalized caption so the same item can match an untagged interim row.
+When a comparison renames a spending total or combines purchases, use the
+new grouping for periods with all the original inputs if the comparison
+reconciles. Zero alone cannot establish a match. Keep a total over a
+narrower individual component. Never count the old lines alongside their
+replacement.
+
+Include leasing commissions
 bundled with tenant improvements. Exclude business acquisitions, purchases of
-existing real estate or securities, deposits and noncash additions. Do not
+existing real estate or securities, deposits and noncash additions. Include
+capitalized exploration and evaluation spending and purchases of project
+assets or rights in investing activities, even before production. Exclude
+operating expenses, write-offs and recoveries. Do not
 assume zero spending when no amount qualifies. Net or partial spending can
 overstate free cash flow. Bundled investments can understate it. Negative free
 cash flow is valid.
 
-For cash balances, prefer unrestricted cash and equivalents.
-From a combined cash balance, deduct restricted cash once if known.
-Otherwise use the combined balance, which can overstate available cash.
+If the total assets row is unavailable, use the reported consolidated
+total of liabilities and equity for that date. Do not sum individual items.
+
+Prefer a reported total for unrestricted cash and equivalents. If the
+consolidated balance sheet splits the amount by business division, add
+the non-overlapping balances once. When the balance sheet lists cash
+and cash equivalents separately, add them once.
+If it lists cash alone, use the explicit closing total for cash and
+equivalents from the cash flow statement if available. Otherwise use cash
+alone, which can understate available funds. Exclude short-term investments.
+From a combined balance including restricted cash, deduct the restricted
+amount once if known. Otherwise use the combined balance, which can
+overstate available cash. If the balance sheet supplies none of these
+figures, use closing cash from the cash flow statement for the same date.
 
 If a company starts reporting exchange-rate effects separately, use the
 revised cash-flow categories together. A later interim comparison can
@@ -297,15 +383,29 @@ represent consolidated debt at carrying value.
 If that total is missing, add available carrying amounts. Count notes, loans,
 mortgages, drawn credit, commercial paper, securitized debt and finance
 leases once. Exclude operating leases, undrawn credit, customer deposits and
-a combined repurchase and securities lending balance. A guarantee or principal
-repayment schedule alone does not establish total debt. Debt cannot exceed
+a combined repurchase and securities lending balance. A guarantee or a
+schedule of future payments alone does not establish total debt. Use a
+separately identified carrying amount when available. Debt cannot exceed
 liabilities for the same issuer, date and scope.
+
+When a balance-sheet row combines borrowings with leases of unspecified
+type, use the reported amount once. Do not add separate lease amounts
+already covered by that row. This can materially increase reported debt
+for companies with substantial leases. Exclude rows that explicitly
+include operating leases.
 
 Use the company's short-term and long-term classifications when the balance
 sheet presents them separately, even without current liability subtotals.
-Accept notes and other borrowings classified by maturity. Keep current
+Within each maturity, use its reported total or add distinct balances
+such as bank loans and bonds. Include issued debt measured at fair value
+and amortized cost once each when they are separate balances. Keep current
 maturities in the bucket the company reports. Do not add them again or
 invent a split for an undivided total.
+
+On a balance sheet without current liability subtotals, include distinct
+borrowings shown alongside long-term debt. Assign an amount to a maturity
+only when the statement identifies it. Other separate balances contribute
+to total debt as `additional_borrowings`.
 
 Include finance leases only where they are outside the reported borrowing
 amounts. If the same nonzero lease category is shown both inside debt and
@@ -316,12 +416,13 @@ available borrowing amounts by maturity and add the lease only to total debt.
 For example, 100 current and 900 long term plus 50 of unallocated leases
 gives 100 current, 900 long term and 1,050 total.
 
-When the consolidated balance sheet divides a debt category among business
-divisions, add the non-overlapping amounts for that category. The presentation
-can establish coverage without reconciliation to a second total. Include a
-short-term borrowing shown for just one division when it is the only amount
-presented for that category. Skip overlapping subtotals and unresolved
-intercompany eliminations.
+When the consolidated balance sheet divides a debt category among divisions
+or consolidated entities, add the non-overlapping amounts for that category.
+The presentation can establish coverage without reconciliation to a second
+total. Include a borrowing shown for just one division when it is the only
+amount presented for that category. Skip overlapping subtotals and unresolved
+intercompany eliminations. Never add these balances to a reported consolidated
+borrowing total.
 
 | Metric | Calculation |
 | --- | --- |
@@ -393,15 +494,40 @@ Use a disclosed conversion for share classes with different rights. Classes
 with equal economic participation can share a book value calculation even
 when their prices differ. For book value per share only, use basic
 weighted-average shares as a last resort if a compatible closing count is
-unavailable. For trailing periods without a full-year count, use the standalone
-quarter ending on the same date (`quarterly_basic_shares`). This can differ
-from the closing count. Never use diluted shares for this fallback or weighted-average
-shares for market capitalization.
+unavailable. Treat a negative count derived from issued and treasury shares
+as unavailable. For trailing periods without a full-year count, use the standalone
+quarter ending on the same date (`quarterly_basic_shares`). For Q4 book value
+per share, if the quarterly basic count is also missing, use the fiscal year's
+basic average ending on that date (`annual_basic_shares`). Issuance and buybacks
+can make either average differ from the closing count. Never use diluted shares
+for this fallback or weighted-average shares for market capitalization.
+
+For partnerships, use outstanding common limited partner units as
+`pooled_common_shares` for book value per unit. Start with total tangible
+book value and subtract the signed general partner balance and any preferred
+unit capital included in that total. A general partner deficit increases the
+common partners' share. Skip preferred units already deducted as
+`preferred_equity` or reported outside partners' capital. This allocation
+leaves total tangible book value unchanged. Exclude subsidiary units when
+the parent reports shareholders' equity.
+
+Use share units stated on the count's row or heading, even when the
+XBRL scale disagrees. Apply that scale once. A money scale alone does not
+override a tagged share count.
+
+For untagged interim basic shares, use explicit share units first.
+A share count in a separate earnings-per-share table does not require
+a monetary currency match. The issuer, share class and period must match.
+When only money units are clear, compare possible scales for the reported
+count with the same fiscal year's closing or basic share count. Use the
+scale only if exactly one puts the result within a factor of ten of that
+reference. Leave the count missing otherwise. The annual count determines
+units only.
 
 | Metric | Calculation |
 | --- | --- |
 | `tangible_book_value` | Parent equity less preferred equity, goodwill and other net intangibles |
-| `tangible_book_value_per_share` | Tangible book value divided by the selected common share count |
+| `tangible_book_value_per_share` | Tangible book value attributable to common holders divided by the corresponding share or unit count |
 | `market_cap` | Closing price times corresponding closing common shares |
 | `enterprise_value` | Market capitalization plus net debt, preferred equity and noncontrolling equity |
 
@@ -435,7 +561,10 @@ undefined. A payout above 100% is possible.
 ## Company history
 
 Use the latest comparable figures available for each metric, including
-revisions. If a later note revises assets without accompanying liabilities
+revisions. A closing balance belongs to its date. If a later comparison
+updates it for one period, use the updated amount for that same balance
+in every period ending on that date. Apply share splits only once.
+If a later note revises assets without accompanying liabilities
 or equity, keep the earlier balance sheet's paired assets and liabilities.
 For an as-of result, use only reports available by that date.
 A change in presentation matters when it changes what the amount includes.
@@ -448,6 +577,11 @@ as the reference. A revision within tolerance does not block a calculation unles
 the financial scope explicitly changed. If a later filing reclassifies the
 same interest amount for the same scope, apply the latest classification
 consistently to the corresponding periods.
+
+If the annual report separates continuing and discontinued operations,
+use the first revised interim for that year that introduces the same
+separation. Treat its continuing results as comparable with the annual
+figures unless the available facts show a conflicting scope.
 
 Use comparisons in the filing first. Retrieve another filing only when the
 calculation needs historical inputs, never solely to improve precision.
@@ -469,24 +603,53 @@ balances on the actual date and combine only compatible periods.
 
 Discovery considers filings submitted within 86 days of the expected
 close. It favors financial statements and interim reports over summaries
-and presentations. It checks at most two documents and stops when one
-supplies usable results. Late reports, irregular calendars and image-only
+and presentations. Check at most two candidates. Stop at the first usable
+result unless it lacks total assets and the second exhibit belongs to the
+same filing. Prefer fuller statements with total assets for the same
+reported end date. Keep standalone quarters and comparative periods that
+only the summary supplies. Late reports, irregular calendars and image-only
 statements can leave gaps.
 
 For an untagged table, match the issuer through the SEC filing record.
 Use the fiscal calendar from the annual report and confirm the quarter or
-cumulative period from the column headings. In fiscal Q1, the quarter and
-year to date cover the same period. Accept “period ended” with a matching
+cumulative period from the column headings. On a regular month-end calendar,
+identify a fiscal year by the year it ends. For example, Q1 FY25 for a March
+year-end closes in June 2024. In fiscal Q1, the quarter and
+year to date cover the same period. If a quarter gives only an end date,
+use the day after the preceding fiscal close when that start falls within
+seven days of the inferred start. Apply this to both current and comparative
+columns. Keep explicitly reported start dates. Accept “period ended” with a matching
 end date and no conflicting duration. For later quarters, the heading must
 distinguish a quarter from a cumulative period. For example, “three quarters
-ended” means nine months. Match balances by date. Prefer consolidated
-statements to results summaries. Exclude divisional figures,
+ended” means nine months. When a statement separates quarter and “up to”
+columns, the latter gives the cumulative amount through the stated close.
+Match balances by date. If a balance sheet continues in the next table
+without repeating the dates, use the preceding headings for the same
+columns. For month-and-year headings on either type of statement, require
+an unambiguous sequence of dates and a regular month-end confirmed by a
+reporting period in the same exhibit. Skip irregular or conflicting dates.
+
+Prefer consolidated statements to results summaries. Exclude divisional figures,
 parent-only statements, percentages and change columns from consolidated
 amounts. Distinguish profit attributable to owners from comprehensive
 income and per-share amounts even when row labels repeat.
+In one exhibit, a later statement with materially different revenue, pretax
+income or consolidated net income for the same period can cover a
+subsidiary or a translated set of accounts. Keep the first qualifying
+consolidated statement and avoid filling its gaps from the conflicting
+table. A group heading in a page banner does not establish the scope of
+an individual business table.
 
-Read the scale from the table or its heading. When currency is omitted,
-require annual revenue in the requested currency. When the table presents
+When an exhibit presents a statement as a page image, use the text
+embedded in the filing if it identifies the consolidated statement,
+units and dated columns in a consistent order. Require one cell per
+column on each accepted row. Skip incomplete rows and conflicting
+headings. Do not infer figures from the image.
+
+Read the scale from the table or its heading. Use the currency on the
+column or table first. A single statement of currency for all amounts
+in the exhibit also qualifies. If the currency is still unclear, require
+annual revenue in the requested currency. When the table presents
 multiple currencies, also require an explicit match in the column.
 Use a current portion of long-term liabilities as debt only when its note
 references identify borrowings. Never split a half-year amount evenly
@@ -504,8 +667,13 @@ override an individual reported value.
 When a quarter reports product and service costs, use that direct breakdown
 before deriving a cost of revenue from cumulative periods. A reported total
 still takes precedence.
-Keep tagged amounts when a supplemental table disagrees and use the
-table for missing values. Otherwise subtract compatible cumulative
+Keep qualifying tagged amounts when a supplemental table disagrees.
+For missing values, use separately identified quarter columns on the
+regular fiscal calendar. When a row also shows a full-year total, match
+it to the annual statement to establish the row's scope. Keep continuing
+income separate from consolidated income.
+
+Otherwise subtract compatible cumulative
 amounts from the same fiscal year, using the company's actual fiscal dates,
 including 52- and 53-week years.
 
@@ -516,11 +684,24 @@ including 52- and 53-week years.
 | Q3 | First nine months less first half |
 | Q4 | Full year less first nine months |
 
-If a revision makes the cumulative pair incompatible, keep the last
-standalone quarter based on a comparable pair. The four quarters can
-then differ from the revised annual total.
+When the earlier cumulative amount is unavailable, subtract the complete
+set of consecutive standalone quarters from the start of the fiscal year.
+For example, Q4 revenue can use annual revenue less Q1, Q2 and Q3 revenue.
+Apply this fallback only to additive amounts on a compatible basis. Never
+use it for ratios, per-share figures or weighted-average shares.
 
-Use closing balances directly. Calculate missing ratios from quarterly amounts.
+If a revision makes the cumulative pair incompatible, keep the last
+standalone quarter based on a comparable pair. If a revised quarter
+omits an earlier profit measure, keep the last complete amount with
+its corresponding sales for the margin. Never deduct old costs from
+revised sales. The four quarters can differ from the revised annual total.
+
+Use closing balances directly. When only balances are available, return
+them for a confirmed quarter-end on the regular fiscal calendar. Use the
+first day of the last three months or the start of the last 13 weeks in
+a confirmed 52-week year. Skip ambiguous or irregular dates. Do not
+assign cumulative flows or average shares to that quarter.
+Calculate missing ratios from quarterly amounts.
 Never subtract weighted-average share counts. If only cumulative basic or
 diluted EPS is available, subtract the same EPS type on a common split basis.
 Adjust a disclosed split once. Differences in dilution can affect this estimate.
@@ -541,6 +722,24 @@ Use the full year at fiscal year-end. Otherwise add current year-to-date
 results to the preceding fiscal year and subtract the comparable prior
 year-to-date amount. For each missing additive measure, sum four consecutive
 standalone quarters unless a material incompatibility is already known.
-No further proof of compatibility is required. Keep closing balances,
+Comparative quarters in the supplied reports can complete the first
+trailing year even if they precede the requested dates. No further
+proof of compatibility is required. Keep closing balances,
 calculate missing ratios from trailing amounts and exclude EPS and
 weighted-average shares from sums.
+
+If a revision blocks both routes for an additive measure, keep its last
+complete calculation for the same dates on a comparable basis. Use only
+the reports already available. Never combine a revised annual figure with
+incompatible interim figures. Keep other measures on their latest available
+basis. The recovered amount can differ from later restatements.
+When calculating a margin from a recovered profit or cash flow, use the
+revenue from that calculation if a revision materially changed sales.
+This keeps the numerator and denominator on the same basis while the
+revenue series retains the latest comparable value.
+
+When neither flow calculation is available, keep the closing balances
+at a confirmed regular quarter-end. Use the preceding twelve months or
+52 weeks on the same calendar as the standalone quarter. Skip ambiguous
+or irregular dates. Do not copy quarterly or cumulative flows into the
+trailing year.

@@ -7,9 +7,14 @@ from itertools import pairwise
 from statistics import median
 
 from .metrics import (
+    _CAPEX_PARTS,
+    _COST_PARTS,
+    _MARGINS,
+    _da,
     _decimal_facts,
     _gross,
     _income_amounts,
+    _share_counts,
     amortization,
     cash,
     cost_fields,
@@ -27,12 +32,15 @@ from .models import (
     Report,
     is_annual,
     quarter_span,
+    quarter_start,
     reconciles,
     same_currency,
 )
-from .reader import BALANCE_TAGS, CASH_PARTS, FLOW_FIELDS
+from .reader import BALANCE_TAGS, CASH_PARTS, FINANCE_LABELS, FLOW_FIELDS
 
 _BALANCES = BALANCE_TAGS.keys() | {
+    "working_capital",
+    "period_end_cash",
     "crypto_assets",
     "licenses",
     "trademarks",
@@ -44,16 +52,18 @@ _BALANCES = BALANCE_TAGS.keys() | {
     "other_current_leases",
     "other_noncurrent_leases",
     "conflicting_lease_locations",
-    "unclassified_borrowings",
     "other_secured_financings",
+    "additional_borrowings",
     "total_borrowings",
     "converted_common_shares",
-    "pooled_common_shares",
     "closing_price",
 }
 _CASH_FLOWS = {"operating_cash_flow", "investing_cash_flow", "financing_cash_flow"}
+_OWNERSHIP = {"parent_net_income", "consolidated_net_income", "noncontrolling_income"}
+_DA_TOTALS = {"cash_flow_da", "income_da", "note_da", "depreciation_and_amortization"}
 _EPS = {"basic_eps", "diluted_eps"}
 _SHARES = {
+    "pooled_common_shares",
     "basic_shares",
     "diluted_shares",
     "common_shares",
@@ -68,7 +78,7 @@ _SPLIT_FIELDS = {
     "closing_price",
 }
 _FLOWS = (FLOW_FIELDS - _SPLIT_FIELDS - {"statutory_tax_rate", "stock_split_ratio"}) | {
-    "net_interest_income",
+    *_COST_PARTS,
     "common_dividends_with_equivalents",
     "ordinary_dividends_paid",
     "income_da",
@@ -79,6 +89,13 @@ _FLOWS = (FLOW_FIELDS - _SPLIT_FIELDS - {"statutory_tax_rate", "stock_split_rati
 }
 _QUARTER_FLOWS = _FLOWS | _EPS
 _CONTINUING_OPERATIONS = {
+    "continuing_income",
+    "ebit",
+    "ebitda",
+    "interest_expense",
+    "interest_income",
+    "interest_income_expense_net",
+    *FINANCE_LABELS,
     "revenue",
     "cost_of_revenue",
     "gross_profit",
@@ -122,11 +139,9 @@ def _one_series(periods):
 
 
 def _fields(names, allowed=_FLOWS):
-    return (
-        allowed.intersection(names)
-        | cost_fields(names)
-        | {k for k in names if k.startswith("capex:")}
-    )
+    return {
+        k for k in names if k in allowed or k.startswith(("capex:", "direct_cost:"))
+    }
 
 
 def _flows(*periods):
@@ -158,7 +173,7 @@ def _flows(*periods):
 
 
 def _missing_quarter_fields(names, facts, allowed=_FLOWS, *, calculated=()):
-    missing = _fields(names, allowed) - facts.keys()
+    missing = _fields(names - facts.keys(), allowed)
     gross = {"interest_income", "interest_expense"}
     if "interest_income_expense_net" in facts or gross <= facts.keys():
         missing -= gross | {"interest_income_expense_net"}
@@ -179,6 +194,11 @@ def standalone_quarter(current, previous, reported=None):
     if reported:
         if reported[:3] != (current.cik, start, current.end):
             raise ValueError("Reported quarter does not match")
+        if (
+            "annual_basic_shares" in amounts
+            and _share_counts(reported.facts)[1] is not None
+        ):
+            del amounts["annual_basic_shares"]
         amounts.update(reported.facts)
     calculated = set(reported.calculated) if isinstance(reported, Period) else set()
     if previous:
@@ -221,17 +241,15 @@ def trailing_year(*periods):
             and 364 <= _days(start, current.end) <= 371
         ):
             raise ValueError("Expected comparable fiscal periods")
-        signs = (-1, 1, 1)
     elif len(periods) == 4 and all(_quarter_span(p.start, p.end) for p in periods):
         if not _consecutive(periods):
             raise ValueError("Expected consecutive quarters")
         start = periods[0].start
-        signs = (1, 1, 1, 1)
     else:
         raise ValueError(
             "Expected a fiscal year, two comparable YTDs and a year, or four quarters"
         )
-    result = _trailing_amounts(periods, signs, start)
+    result = _trailing_amounts(periods, start)
     current = periods[-1]
     return (
         _with_quarter_shares(result, current)
@@ -243,14 +261,7 @@ def trailing_year(*periods):
 def _with_quarter_shares(period, quarter):
     if not quarter or "basic_shares" not in quarter.facts:
         return period
-    if period.facts.keys() & {
-        "common_shares",
-        "converted_common_shares",
-        "pooled_common_shares",
-        "issued_shares",
-        "basic_shares",
-        "quarterly_basic_shares",
-    }:
+    if _share_counts(period.facts)[1] is not None:
         return period
     return period._replace(
         facts=period.facts | {"quarterly_basic_shares": quarter.facts["basic_shares"]}
@@ -258,22 +269,64 @@ def _with_quarter_shares(period, quarter):
 
 
 def _closing(period):
-    return Metrics(
+    balances = Metrics(
         ((k, v) for k, v in period.facts.items() if k in _BALANCES),
         currency=period.currency,
     )
+    if (
+        balances
+        and "basic_shares" in period.facts
+        and is_annual(period)
+        and _share_counts(balances)[1] is None
+    ):
+        balances["annual_basic_shares"] = period.facts["basic_shares"]
+    return balances
 
 
-def _trailing_amounts(periods, signs, start):
+def _closing_period(period, years, quarters):
+    if not (balances := _closing(period)):
+        return
+    start = date.fromisoformat(period.start)
+    end = date.fromisoformat(period.end)
+    after = end + timedelta(days=1)
+    months = 12 * (after.year - start.year) + after.month - start.month
+    if start.day == after.day == 1 and months in (3, 6, 9, 12):
+        if any(
+            year.start <= period.end <= year.end
+            and _days(year.start, year.end) not in (365, 366)
+            for year in years
+        ):
+            return
+        first = quarter_start(end, quarters)
+    elif (after - start).days in (91, 182, 273, 364) and any(
+        year.start == period.start and _days(year.start, year.end) == 364
+        for year in years
+    ):
+        first = after - timedelta(weeks=13 * quarters)
+    else:
+        return
+    return Period(period.cik, first.isoformat(), period.end, balances)
+
+
+def _trailing_amounts(periods, start, baseline=None):
     current = periods[-1]
     flows = list(_flows(*periods))
-    derived = {
-        k: sum(sign * f[k] for sign, f in zip(signs, flows))
-        for k in _fields(flows[0]).intersection(*flows[1:])
-    }
     amounts = _closing(current)
-    amounts.update(derived)
-    return Period(current.cik, start, current.end, amounts, frozenset(derived))
+    keys = set(flows[0]).intersection(*flows[1:])
+    if baseline:
+        amounts.update(baseline.facts)
+        keys.difference_update(amounts)
+        if (costs := cost_fields(keys)) and cost_fields(baseline.facts):
+            keys.difference_update(costs)
+    keys = _fields(keys)
+    if len(flows) == 3:
+        prior, year, now = flows
+        for key in keys:
+            amounts[key] = sum((-prior[key], year[key], now[key]))
+    else:
+        for key in keys:
+            amounts[key] = sum(f[key] for f in flows)
+    return Period(current.cik, start, current.end, amounts, frozenset(keys))
 
 
 def growth(current, previous):
@@ -283,8 +336,10 @@ def growth(current, previous):
         or not 364 <= _days(previous.start, current.start) - 1 <= 371
     ):
         raise ValueError("Expected comparable periods one year apart")
-    now = {**current.facts, **_income_amounts(_decimal_facts(current.facts))}
-    old = {**previous.facts, **_income_amounts(_decimal_facts(previous.facts))}
+    now, old = (
+        p.facts | _income_amounts(_decimal_facts(p.facts), allow_pretax=True)
+        for p in (current, previous)
+    )
     return {
         f"{k}_growth": (now[k] - old[k]) / abs(old[k])
         for k in _GROWTH & now.keys() & old.keys()
@@ -356,7 +411,7 @@ def returns(current, opening=None, *, history=(), tax_domicile=None):
         if equity > 0:
             result["return_on_equity"] = Decimal(parent) / equity
     sales = revenue(facts)
-    operating, _ = earnings(facts, sales, _gross(facts, sales))
+    operating, _ = earnings(facts, sales, _gross(facts, sales), allow_pretax=True)
     if operating is None or (capital := _capital(facts)) is None:
         return result
     initial = _capital(before)
@@ -392,27 +447,82 @@ _RECLASSIFICATIONS = (
     ("current_maturities_with_leases", "noncurrent_debt_with_leases"),
 )
 _BALANCE_TOTALS = {"total_liabilities", "consolidated_equity", "parent_equity"}
+_GROSS_CAPEX = {"productive_asset_purchases", "ppe_purchases", "combined_capex"}
+_SPENDING = _GROSS_CAPEX | _CAPEX_PARTS
+
+
+def _combine(periods, target, parts):
+    for dates, earlier in periods.items():
+        values = earlier.facts
+        if parts <= values.keys() and (target in parts or target not in values):
+            values[target] = sum(values.pop(k) for k in parts)
+            if len(parts) > 1:
+                periods[dates] = earlier._replace(
+                    calculated=earlier.calculated | {target}
+                )
 
 
 def _reclassify(periods, p, old, merged):
     facts = p.facts
-    if "da_excluding_intangible_amortization" in facts and "cash_flow_da" not in facts:
+    if "cash_flow_da" not in facts and (
+        "da_excluding_intangible_amortization" in facts or "income_da" in facts
+    ):
         merged.pop("cash_flow_da", None)
+    if (
+        "short_term_borrowings" in facts
+        and "debt_current" not in facts
+        and old.get("debt_current") == facts.get("current_maturities")
+    ):
+        merged.pop("debt_current", None)
     pairs = _RECLASSIFICATIONS
     if inputs := cost_fields(facts):
         prior = cost_fields(old)
         removed, added = prior - inputs, inputs - prior
         for key in removed:
             merged.pop(key)
-        if len(removed) == len(added) == 1 and all(
-            k.startswith("direct_cost:") for k in removed | added
+        if (
+            removed
+            and len(added) == 1
+            and all(k.startswith("direct_cost:") for k in removed | added)
         ):
-            pairs = (*pairs, (removed.pop(), added.pop()))
-    added = [k for k in facts.keys() - old.keys() if k.startswith("capex:")]
-    if len(added) == 1 and facts[added[0]]:
-        removed = [k for k in old.keys() - facts.keys() if k.startswith("capex:")]
-        if len(removed) == 1:
-            pairs = (*pairs, (removed[0], added[0]))
+            target = added.pop()
+            if len(removed) == 1:
+                pairs = (*pairs, (removed.pop(), target))
+            elif set(target.partition(":")[2].split()) - {"and"} == {
+                word
+                for key in removed
+                for word in key.partition(":")[2].split()
+                if word != "and"
+            } and reconciles(facts[target], *(old[k] for k in removed)):
+                _combine(periods, target, removed)
+    elif facts.get("cost_of_revenue") and "cost_of_revenue" not in old:
+        prior = cost_fields(old)
+        if len(prior) == 1 and (part := prior.pop()).startswith("direct_cost:"):
+            pairs = (*pairs, (part, "cost_of_revenue"))
+    removed = {
+        k
+        for k in old.keys() - facts.keys()
+        if old[k] and (k in _SPENDING or k.startswith("capex:"))
+    }
+    if removed:
+        changed = [
+            k
+            for k in facts
+            if (k in _SPENDING or k.startswith("capex:"))
+            and facts[k]
+            and facts[k] != old.get(k)
+        ]
+        if len(changed) == 1:
+            target = changed[0]
+            parts = removed | ({target} if target in old else set())
+            if (
+                target in _GROSS_CAPEX
+                or len(parts) > 1
+                or parts.isdisjoint(_GROSS_CAPEX)
+            ) and reconciles(facts[target], *(old[k] for k in parts)):
+                for key in removed:
+                    del merged[key]
+                _combine(periods, target, parts)
     for source, target in pairs:
         if source in facts:
             source, target = target, source
@@ -424,26 +534,29 @@ def _reclassify(periods, p, old, merged):
             continue
         merged.pop(source, None)
         for (start, end), earlier in periods.items():
-            if not source.startswith("capex:") and (
-                end > p.end or start < p.start and not source.startswith("direct_cost:")
-            ):
+            if end > p.end or start < p.start and not source.startswith("direct_cost:"):
                 continue
             if source in earlier.facts and target not in earlier.facts:
+                if target == "cost_of_revenue" and len(cost_fields(earlier.facts)) != 1:
+                    continue
                 earlier.facts[target] = earlier.facts.pop(source)
 
 
 def interim_windows(reports, today=None):
-    years = [r.filing for r in reports if is_annual(r.filing)]
+    years = {r.filing.start: r.filing for r in reports if is_annual(r.filing)}
     if not years:
         return {}
-    starts = [(date.fromisoformat(year.start), year) for year in years]
     if today:
-        starts.append(
-            (date.fromisoformat(years[-1].end) + timedelta(days=1), years[-1])
-        )
-    reported = {date.fromisoformat(r.filing.end) for r in reports}
+        latest = next(reversed(years.values()))
+        years[_next(latest.end)] = latest
+    reported = {
+        date.fromisoformat(r.filing.end)
+        for r in reports
+        if today or r.filing.start in years
+    }
     windows = {}
-    for start, year in starts:
+    for first, year in years.items():
+        start = date.fromisoformat(first)
         last = date.fromisoformat(year.end)
         weekly = (last - date.fromisoformat(year.start)).days == 363
         if not weekly and (start.day != 1 or (last + timedelta(days=1)).day != 1):
@@ -461,15 +574,43 @@ def interim_windows(reports, today=None):
     return windows
 
 
+def _pair_margins(period, prior, added):
+    sales = revenue(period.facts)
+    if sales is None or not prior["revenue"]:
+        return
+    revised = not reconciles(sales, prior["revenue"])
+    for margin, key in _MARGINS.items():
+        if key in added and (
+            margin in period.calculated or revised and margin not in period.facts
+        ):
+            added[margin] = added[key] / prior["revenue"]
+
+
+def _discontinued(facts):
+    return (
+        "continuing_income" in facts
+        and "consolidated_net_income" in facts
+        and facts["continuing_income"] != facts["consolidated_net_income"]
+    )
+
+
+def _continuing(keys):
+    return _CONTINUING_OPERATIONS.intersection(keys) | cost_fields(keys)
+
+
 class History:
     def __init__(self, reports: tuple[Report, ...]):
         self.reports = reports
         self.periods = periods = {}
         self.revised = defaultdict(dict)
         self.confirmed = defaultdict(dict)
+        self._recasts = defaultdict(set)
+        self._earlier = {}
         applied = set()
         currency_basis = None
-        for report in reports:
+        restated = defaultdict(dict)
+        year = None
+        for index, report in enumerate(reports):
             filing = report.filing
             same_currency(
                 reports[0].filing,
@@ -479,6 +620,9 @@ class History:
                 *report.comparatives,
             )
             basis = filing[1:3]
+            annual = is_annual(filing)
+            if annual:
+                recast = set()
             for event, ratio in report.splits:
                 if event in applied:
                     continue
@@ -501,48 +645,84 @@ class History:
                 dates = p[1:3]
                 previous = periods.get(dates)
                 old, adjusted = previous[3:] if previous else ({}, frozenset())
-                merged = old | p.facts
+                changes = {}
                 if old:
+                    merged = old | p.facts
                     _reclassify(periods, p, old, merged)
+                    for k in (old.keys() & p.facts.keys()) - adjusted:
+                        prior, value = Decimal(old[k]), Decimal(p.facts[k])
+                        if prior == value and prior.same_quantum(value):
+                            continue
+                        if (
+                            k == "total_assets"
+                            and p.end < filing.start
+                            and "total_liabilities" in old
+                            and _BALANCE_TOTALS.isdisjoint(p.facts)
+                        ):
+                            merged[k] = prior
+                            continue
+                        scale = value.as_tuple().exponent
+                        if scale > prior.as_tuple().exponent and abs(
+                            prior - value
+                        ) < Decimal(1).scaleb(scale):
+                            merged[k] = prior
+                        elif k not in _BALANCES and not reconciles(value, prior):
+                            changes[k] = basis
+                else:
+                    merged = p.facts.copy()
+                if (
+                    "revenue" in changes
+                    and "continuing_income" in p.facts
+                    and _discontinued(merged)
+                ):
+                    changes.update(dict.fromkeys(_continuing(merged), basis))
+                    self._earlier[p.end] = index
+                    for k in _continuing(old) - p.facts.keys():
+                        merged.pop(k, None)
                 if report.splits:
                     merged.pop("stock_split_ratio", None)
                 if p.end < filing.end:
                     self.confirmed[dates].update(dict.fromkeys(p.facts, filing.end))
-                changes = {}
-                for k in (old.keys() & p.facts.keys()) - adjusted:
-                    prior, value = Decimal(old[k]), Decimal(p.facts[k])
-                    if prior == value and prior.same_quantum(value):
-                        continue
-                    if (
-                        k == "total_assets"
-                        and p.end < filing.start
-                        and "total_liabilities" in old
-                        and _BALANCE_TOTALS.isdisjoint(p.facts)
-                    ):
-                        merged[k] = prior
-                        continue
-                    scale = value.as_tuple().exponent
-                    if scale > prior.as_tuple().exponent and abs(
-                        prior - value
-                    ) < Decimal(1).scaleb(scale):
-                        merged[k] = prior
-                    elif not reconciles(value, prior):
-                        changes[k] = basis
+                    if changed_balances := p.facts.keys() & _BALANCES:
+                        restated[p.end].update(dict.fromkeys(changed_balances, dates))
                 periods[dates] = Period(*p[:3], merged, adjusted.difference(p.facts))
-                if p.end < filing.start and "continuing_income" in p.facts:
-                    group = p.facts.get("consolidated_net_income")
-                    end = date.fromisoformat(filing.start) - timedelta(days=1)
-                    year = periods.get((p.start, end.isoformat()))
+                if _discontinued(p.facts):
                     if (
-                        year
-                        and p.end < year.end
-                        and "continuing_income" not in year.facts
-                        and group is not None
-                        and p.facts["continuing_income"] != group
+                        annual
+                        and changes
+                        and _next(p.end) == filing.start
+                        and is_annual(p)
+                        and _discontinued(filing.facts)
                     ):
-                        added = p.facts.keys() - old.keys()
-                        for k in (added & _CONTINUING_OPERATIONS) | cost_fields(added):
-                            changes[k] = basis
+                        recast = _continuing(changes)
+                        if not _discontinued(old):
+                            self._confirm_interims(p, filing, changes)
+                        prior_report = reports[index - 1].filing if index else None
+                        if (
+                            prior_report
+                            and prior_report.start == filing.start
+                            and not _discontinued(prior_report.facts)
+                        ):
+                            self.revised[basis].update(dict.fromkeys(recast, basis))
+                    elif (
+                        not annual
+                        and year
+                        and year.start <= p.start <= p.end < year.end
+                    ):
+                        if "continuing_income" not in year.facts:
+                            added = _continuing(p.facts.keys() - old.keys())
+                            changes.update(dict.fromkeys(added, basis))
+                        elif _discontinued(year.facts):
+                            matched = _continuing(changes)
+                            if "continuing_income" in old:
+                                matched &= recast
+                                if "revenue" in changes and _discontinued(old):
+                                    self.revised[year[1:3]].update(
+                                        dict.fromkeys(matched, year[1:3])
+                                    )
+                            self.confirmed[year[1:3]].update(
+                                dict.fromkeys(matched, filing.end)
+                            )
                 if (
                     p.start < filing.start
                     and "exchange_rate_effect" not in old
@@ -569,9 +749,28 @@ class History:
                             changes[k] = currency_basis
                 if changes:
                     self.revised[dates].update(changes)
+                    self._recasts[index].add(p.end)
+            if annual:
+                year = filing
+        for dates, p in periods.items():
+            for k, source in restated.get(p.end, {}).items():
+                if source != dates and k in p.facts:
+                    p.facts[k] = periods[source].facts.get(k, p.facts[k])
         self.annual = tuple(
             periods[r.filing[1:3]] for r in reports if is_annual(r.filing)
         )
+
+    def _confirm_interims(self, year, filing, changes):
+        for dates, seen in self.confirmed.items():
+            if dates[0] != year.start or dates[1] >= year.end:
+                continue
+            if seen.get("continuing_income", "") < filing.start or not _discontinued(
+                self.periods[dates].facts
+            ):
+                continue
+            for k in changes.keys() & seen.keys():
+                if seen[k] >= filing.start:
+                    seen[k] = filing.end
 
     def _compatible(self, first, *others):
         dates = [p[1:3] for p in (first, *others)]
@@ -584,12 +783,27 @@ class History:
         for key, updates in events.items():
             latest = max(updates)[0]
             basis = min(event for event in updates if event[0] == latest)
+            if (
+                len(dates) == 3
+                and dates[2][0] == basis[0]
+                and dates[2][1] < basis[1]
+                and self.confirmed.get(dates[1], {}).get(key, dates[1][1]) >= basis[1]
+                and key not in self.revised.get(dates[1], {})
+            ):
+                continue
             if any(self.confirmed.get(d, {}).get(key, d[1]) < basis[1] for d in dates):
                 blocked[key] = basis
+                if first.facts[key] and (key in _SPENDING or key.startswith("capex:")):
+                    for name in first.facts:
+                        if name in _CAPEX_PARTS or name.startswith("capex:"):
+                            blocked.setdefault(name, basis)
         if blocked:
             facts = first.facts.copy()
             for key in blocked:
                 del facts[key]
+            if "operating_income" in blocked or "ebit" in blocked:
+                for key in FINANCE_LABELS:
+                    facts.pop(key, None)
             first = first._replace(facts=facts)
         return first, blocked
 
@@ -623,6 +837,10 @@ class History:
         missing = _missing_quarter_fields(
             blocked, quarter.facts, calculated=quarter.calculated
         )
+        if "revenue" in quarter.facts and _discontinued(quarter.facts):
+            missing -= cost_fields(missing) | {"cost_of_revenue"}
+            if "income_tax" in quarter.facts:
+                missing.discard("pretax_income")
         if not missing:
             return quarter
         revisions = self.revised.get(current[1:3], {})
@@ -648,8 +866,74 @@ class History:
                 break
         return quarter._replace(calculated=quarter.calculated | derived)
 
+    def _fill_totals(self, period, *inputs):
+        facts = period.facts
+        missing = {}
+        if "parent_net_income" not in facts and "consolidated_net_income" not in facts:
+            missing["parent_net_income"] = _OWNERSHIP
+        if _DA_TOTALS.isdisjoint(facts):
+            missing["depreciation_and_amortization"] = _DA_TOTALS
+        if not missing:
+            return period
+        added = set()
+        for key, sources in missing.items():
+            if any(
+                not sources.isdisjoint(self.revised.get(p[1:3], ())) for p in inputs
+            ):
+                continue
+            if key == "parent_net_income":
+                values = [parent_income(p.facts) for p in inputs]
+            else:
+                values = [
+                    _da(p.facts) if not sources.isdisjoint(p.facts) else None
+                    for p in inputs
+                ]
+            if None in values:
+                continue
+            value = sum(values[1:]) - values[0]
+            if key == "depreciation_and_amortization" and value < 0:
+                continue
+            facts[key] = value
+            added.add(key)
+        return (
+            period._replace(calculated=period.calculated | added) if added else period
+        )
+
+    def _fill_quarter(self, current, quarter, quarters, blocked):
+        count = 3 if is_annual(current) else 2
+        if len(quarters) < count or quarters[-count].start != current.start:
+            return quarter
+        prior = quarters[-count:]
+        facts = quarter.facts if quarter else {}
+        missing = (
+            _missing_quarter_fields(
+                current.facts, facts, calculated=quarter.calculated if quarter else ()
+            )
+            - blocked.keys()
+        )
+        for p in prior:
+            missing.intersection_update(p.facts)
+        if not missing:
+            return quarter
+        start = _next(prior[-1].end)
+        if (
+            (quarter and start != quarter.start)
+            or not _quarter_span(start, current.end)
+            or any(_next(a.end) != b.start for a, b in pairwise(prior))
+        ):
+            return quarter
+        compatible, _ = self._compatible(current, *prior)
+        missing.intersection_update(compatible.facts)
+        if not missing:
+            return quarter
+        if not quarter:
+            quarter = Period(current.cik, start, current.end, _closing(current))
+        for key in missing:
+            quarter.facts[key] = current.facts[key] - sum(p.facts[key] for p in prior)
+        return quarter._replace(calculated=quarter.calculated | missing)
+
     @cached_property
-    def quarterly(self) -> tuple[Period, ...]:
+    def _quarters(self) -> tuple[Period, ...]:
         by_start, quarters, _, periods = self._calendar
         result = []
         for current in periods:
@@ -662,36 +946,127 @@ class History:
                 if not _quarter_span(start, current.end):
                     continue
                 reported = self.periods.get((start, current.end))
-                previous, blocked = self._compatible(previous, current)
+                if (
+                    reported
+                    and _discontinued(reported.facts)
+                    and (change := self.revised.get(reported[1:3], {}).get("revenue"))
+                    and self.confirmed.get(current[1:3], {}).get("revenue", current.end)
+                    < change[1]
+                ):
+                    previous, blocked = self._compatible(previous, current, reported)
+                else:
+                    previous, blocked = self._compatible(previous, current)
                 break
             else:
                 previous = None
-                if not (reported := quarters.get(current.end)):
-                    continue
-            quarter = standalone_quarter(current, previous, reported)
-            if blocked:
-                quarter = self._earlier_quarter(current, previous, quarter, blocked)
-            result.append(quarter)
+                reported = quarters.get(current.end)
+            quarter = None
+            if previous or reported:
+                quarter = standalone_quarter(current, previous, reported)
+                if blocked:
+                    quarter = self._earlier_quarter(current, previous, quarter, blocked)
+            quarter = self._fill_quarter(current, quarter, result, blocked)
+            if not quarter and current.end not in quarters:
+                quarter = _closing_period(current, self.annual, 1)
+            if quarter:
+                if previous:
+                    quarter = self._fill_totals(quarter, previous, current)
+                result.append(quarter)
         return tuple(result)
 
     @cached_property
-    def trailing(self) -> tuple[Period, ...]:
+    def quarterly(self) -> tuple[Period, ...]:
+        if not self._earlier:
+            return self._quarters
+        result = list(self._quarters)
+        earlier = {}
+        for i, quarter in enumerate(result):
+            if (index := self._earlier.get(quarter.end)) is None:
+                continue
+            now = _income_amounts(quarter.facts, allow_pretax=True)
+            missing = {
+                k
+                for k in ("gross_profit", "operating_income", "ebit", "ebitda")
+                if now[k] is None
+            }
+            if not missing:
+                continue
+            if index not in earlier:
+                previous = History(self.reports[:index])
+                earlier[index] = {q[1:3]: q for q in previous._quarters}
+            old = earlier[index].get(quarter[1:3])
+            if not old:
+                continue
+            then = _income_amounts(old.facts, allow_pretax=True)
+            added = {k: then[k] for k in missing if then[k] is not None}
+            if added:
+                _pair_margins(quarter, then, added)
+                reported = old.facts.keys() - old.calculated
+                result[i] = quarter._replace(
+                    facts=quarter.facts | added,
+                    calculated=quarter.calculated | (added.keys() - reported),
+                )
+        return tuple(result)
+
+    def _trailing(self, ends=None, revisions=None):
         by_start, reported, years, periods = self._calendar
-        quarters = self.quarterly if len(periods) >= 4 else ()
+        quarters = self._quarters
+        split_year = years.get(self.annual[0].start) if self.annual else None
+        if split_year and not _discontinued(split_year.facts):
+            split_year = None
+        if quarters and (year := years.get(quarters[0].start)):
+            earlier = {
+                q.end: q
+                for q in reported.values()
+                if q and year.start < q.start <= year.end
+            }
+            end = earlier.get(year.end)
+            for p in by_start[year.start]:
+                first = _next(p.end)
+                if end and first != end.start:
+                    continue
+                if _quarter_span(first, year.end) and _discontinued(
+                    year.facts
+                ) == _discontinued(p.facts):
+                    prior, _ = self._compatible(p, year)
+                    earlier[year.end] = standalone_quarter(year, prior, end)
+                    break
+            quarters = (*(earlier[k] for k in sorted(earlier)), *quarters)
         stops = {q.end: i for i, q in enumerate(quarters, 1) if i >= 4}
         amounts = {}
-        result = []
         for current in periods:
+            if ends is not None and current.end not in ends:
+                continue
             quarter = reported.get(current.end)
             if is_annual(current):
-                result.append(_with_quarter_shares(current, quarter))
+                yield _with_quarter_shares(current, quarter), False
                 continue
             baseline = None
+            comparison = None
+            conflict = False
             if year := years.get(current.start):
                 for prior in by_start[year.start]:
                     if 364 <= _days(prior.end, current.end) - 1 <= 371:
-                        compatible, _ = self._compatible(prior, year, current)
+                        compatible, conflict = self._compatible(prior, year, current)
+                        if (
+                            revisions
+                            and year is split_year
+                            and not _discontinued(prior.facts)
+                            and not _discontinued(current.facts)
+                        ):
+                            changed = (
+                                revisions.get(current[1:3], {}).keys()
+                                - revisions.get(year[1:3], {}).keys()
+                            )
+                            compatible = compatible._replace(
+                                facts=compatible.facts.copy()
+                            )
+                            for key in _continuing(changed).intersection(
+                                compatible.facts
+                            ):
+                                del compatible.facts[key]
                         baseline = trailing_year(compatible, year, current)
+                        comparison = compatible, year, current
                         break
             if stop := stops.get(current.end):
                 four = quarters[stop - 4 : stop]
@@ -699,26 +1074,100 @@ class History:
                     not baseline or baseline.start == four[0].start
                 ):
                     first, blocked = self._compatible(*four)
+                    if (
+                        blocked
+                        and year
+                        and _discontinued(year.facts)
+                        and all(_discontinued(q.facts) for q in four)
+                    ):
+                        for k in _continuing(blocked):
+                            if revisions and blocked[k][0] > current.start:
+                                continue
+                            basis = self.revised.get(year[1:3], {}).get(k, current[1:3])
+                            if not all(
+                                self.confirmed.get(q[1:3], {}).get(k, "") >= basis[0]
+                                or k in q.calculated
+                                and k not in self.revised.get(q[1:3], {})
+                                for q in four
+                            ):
+                                continue
+                            first.facts[k] = four[0].facts[k]
+                            del blocked[k]
+                    conflict = conflict or blocked
                     summed = _trailing_amounts(
-                        (first, *four[1:]), (1, 1, 1, 1), first.start
+                        (first, *four[1:]), first.start, baseline
                     )
                     facts = summed.facts
-                    if baseline:
-                        if cost_fields(baseline.facts):
-                            for key in cost_fields(facts):
-                                facts.pop(key)
-                        facts.update(baseline.facts)
-                    if not blocked:
-                        for key, amount in _income_amounts(facts).items():
-                            if amount is not None or key in facts:
-                                continue
-                            for q in four:
-                                if q.end not in amounts:
-                                    amounts[q.end] = _income_amounts(q.facts)
-                            values = [amounts[q.end][key] for q in four]
-                            if None not in values:
-                                facts[key] = sum(values)
+                    compatible = _income_amounts(first.facts) if blocked else None
+                    for key, amount in _income_amounts(facts).items():
+                        if amount is not None or key in facts or key in blocked:
+                            continue
+                        for q in four:
+                            if q.end not in amounts:
+                                amounts[q.end] = _income_amounts(q.facts)
+                        values = [amounts[q.end][key] for q in four]
+                        if None not in values and (
+                            not compatible or compatible[key] == values[0]
+                        ):
+                            facts[key] = sum(values)
                     baseline = summed._replace(calculated=frozenset(_fields(facts)))
+            if comparison:
+                baseline = self._fill_totals(baseline, *comparison)
+            if not baseline:
+                baseline = _closing_period(current, self.annual, 4)
             if baseline and baseline.facts:
-                result.append(_with_quarter_shares(baseline, quarter))
+                yield _with_quarter_shares(baseline, quarter), conflict
+
+    @cached_property
+    def trailing(self) -> tuple[Period, ...]:
+        result = []
+        missing = {}
+        for period, conflict in self._trailing():
+            if conflict:
+                amounts = _income_amounts(period.facts)
+                if gaps := {k for k, v in amounts.items() if v is None}:
+                    missing[period.end] = len(result), gaps, amounts
+            result.append(period)
+        for index, changed in reversed(self._recasts.items()):
+            if not missing or self.reports[index].filing.end <= min(missing):
+                break
+            relevant = {
+                end
+                for end, (i, _, _) in missing.items()
+                if any(day <= end and _next(day) >= result[i].start for day in changed)
+            }
+            if not relevant:
+                continue
+            previous = History(self.reports[:index])
+            for period, _ in previous._trailing(relevant, self.revised):
+                i, gaps, amounts = missing[period.end]
+                latest = result[i]
+                if period.start != latest.start:
+                    continue
+                values = _income_amounts(period.facts)
+                added = {k: values[k] for k in gaps if values[k] is not None}
+                gaps.difference_update(added)
+                if (
+                    "ebit" in gaps
+                    and "ebit" not in latest.facts
+                    and pretax_income(latest.facts) is None
+                    and (fallback := pretax_income(period.facts)) is not None
+                ):
+                    added["ebit"] = added["operating_income"] = fallback
+                    if (
+                        "ebitda" in gaps
+                        and (da := values["depreciation_and_amortization"]) is not None
+                    ):
+                        added["ebitda"] = fallback + da
+                if not added:
+                    continue
+                _pair_margins(latest, values, added)
+                current = _income_amounts(latest.facts | added)
+                for key, value in amounts.items():
+                    if value is not None and value != current[key]:
+                        added[key] = value
+                latest.facts.update(added)
+                result[i] = latest._replace(calculated=latest.calculated.union(added))
+                if not gaps:
+                    del missing[period.end]
         return tuple(result)

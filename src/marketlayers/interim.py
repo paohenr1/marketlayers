@@ -3,64 +3,116 @@ from calendar import month_abbr, monthrange
 from collections import defaultdict, deque
 from datetime import date, timedelta
 from decimal import Decimal
-from itertools import chain
+from itertools import chain, groupby, pairwise
 
 from lxml import etree
 
-from .models import quarter_span
+from .metrics import revenue
+from .models import EndDatedQuarter, quarter_span, quarter_start, reconciles
 from .reader import (
+    _DA_ROW,
+    ACTIVITY_RESULT,
     ASSET_PURCHASE,
+    BEFORE_CREDIT_LOSSES,
     BORROWING_TOTAL,
     CAPEX_LABELS,
+    CAPITAL_IMPROVEMENTS,
+    CASH_PARTS,
+    CASH_TOTAL,
+    CASH_WITH_RESTRICTIONS,
     COST_LABELS,
     CURRENT_LOANS,
     DA_LABELS,
+    DASHES,
+    DEPRECIATION_PARTS,
+    EXCLUDED_SPENDING,
+    EXPENSE_LINE,
+    FINANCE_LABELS,
     LOAN_ROW,
+    NET_SALES,
+    OPERATING_EXPENSES,
+    PROJECT_SPENDING,
+    SALES_LINE,
+    WITH_OTHER_INCOME,
     _Context,
     _da_quality,
     _fields,
     _MissingFilingPeriod,
     _report,
     borrowing_field,
+    combined_debt,
     cost_label,
+    preferred,
     read_report,
+    select_operating_cash_flow,
+    share_scale,
 )
 
 _INCOME = _fields(
     **DA_LABELS,
-    revenue=r"(?:total )?(?:net |operating )?(?:revenues?|sales)|gross revenues?|total revenues? and other income|revenues? from (?:sales|products and services|(?:\w+ )?operations)|net sales to third parties|sales and other operating revenues|sales revenues?|turnover",
+    **FINANCE_LABELS,
+    revenue=rf"{NET_SALES}|(?:total )?operating (?:revenues?(?: \(arising from contracts with customers\))?|sales)|gross revenues?|(?:total|operating) revenues? and (?:other )?income|revenues? from (?:product sales|products and services|(?:\w+ )?operations)|sales revenues?|turnover",
     **COST_LABELS,
-    gross_profit=r"(?:total )?gross (?:profit|loss)",
-    operating_income=r"(?:net )?operating (?:profit|income|loss|earnings)|(?:income|profit|loss|earnings) from operations",
-    net_interest_income="net interest income",
+    gross_profit=r"(?:total )?gross (?:profit|loss)(?: from continuing operations)?",
+    ebit=r"(?:(?:adjusted|normali[sz]ed) )?ebit|(?:profit|income|loss) from operations \(ebit\)",
+    ebitda=r"(?:(?:adjusted|normali[sz]ed) )?ebitda",
+    operating_income=r"(?:net )?operating (?:profit|income|loss|earnings)(?: from continuing operations| \(ebit\))?|(?:income|profit|loss|earnings|results?) from operat(?:ions|ing activities)"
+    r"|(?:income|profit|earnings|loss) before (?:net )?financ(?:e|ial|ing) (?:costs?|items?|income|expenses?)(?: \(expenses?\))?(?: results of equity-accounted investments)? and (?:income )?tax(?:es)?(?: \(ebit\))?",
+    operating_expenses=OPERATING_EXPENSES,
+    net_interest_income="net interest income|net interest similar income and expenses",
     noninterest_income="non.?interest income",
     interest_income=r"interest income",
-    interest_expense=r"interest expense|finance costs",
+    interest_expense=r"interest expense",
     interest_income_expense_net=r"(?:net interest expense|interest expense (?:net|\(net\)))",
-    pretax_income=r"(?:(?:net|operating) )?(?:profit|earnings|income|loss) before (?:income )?tax(?:es|ation)?",
-    consolidated_net_income=r"(?:consolidated )?net (?:income|loss|earnings|profit)(?: for the (?:period|quarter|year))?|(?:profit|income|loss) for the (?:period|quarter|year)|(?:profit|loss) after (?:income )?tax",
-    parent_net_income=r"(?:net )?(?:profit|income|loss|earnings) attribut(?:able|ed) to (?!.*(?:non.?controlling|minority|ordinary|common|preferred|other equity|hybrid|perpetual)).+|(?:attributable to )?(?:owners|equity holders) of (?:the )?(?:parent(?: company)?|company)",
-    noncontrolling_income=r"(?:(?:net )?(?:income|profit|loss|earnings) attribut(?:able|ed) to )?non.?controlling interests?(?: shareholders)?",
-    basic_eps=r"basic (?:earnings|income|loss) per (?:ordinary |common )?share",
-    diluted_eps=r"diluted (?:earnings|income|loss) per (?:ordinary |common )?share",
+    pretax_income=r"(?:(?:net|operating) )?(?:profit|earnings|income|loss)(?: from (?:continuing )?operations)? before (?:income (?:and \w+ )?)?tax(?:es|ation)?(?: from continuing operations| and non.?controlling interests?| expense| recovery(?: \(expense\))?| \(expense\) recovery)?",
+    income_tax=r"income tax(?:es| expense)?",
+    continuing_income=r"(?:net )?(?:income|profit|loss|earnings)(?: after tax| for the period)? from continu(?:ing|ed) operations|continu(?:ed|ing) operations net (?:income|loss)",
+    consolidated_net_income=(
+        r"(?:(?:consolidated|total) )?net (?:income|loss|earnings|profit)|earnings"
+        r"|total (?:profit|loss) for the period \(continuing and discontinued\)"
+        r"|(?:net income|(?:net )?(?:profit|loss)) after (?:income )?tax(?:es)?"
+        r"|(?:net )?(?:income and comprehensive income|loss and comprehensive loss|earnings and comprehensive earnings)"
+    ),
+    common_income=r"common shareholders['’] net (?:income|loss|earnings)|(?:net )?(?:income|loss|profit|earnings) attributable to (?:common|ordinary) share(?:s|holders)",
+    parent_net_income=r"net majority income|shareholders['’] net income|(?:net )?(?:profit|income|loss|earnings) attribut(?:able|ed) to (?!.*(?:non.?controlling|minority|ordinary|common|preferred|other equity|hybrid|perpetual)).+|(?:attributable to )?(?:(?:equity )?owners|equity (?:share)?holders) of (?:the )?(?:parent(?: company)?|company)",
+    noncontrolling_income=r"net minority income|(?:(?:net )?(?:income|profit|loss|earnings) attribut(?:able|ed) to )?non.?controlling interests?(?: shareholders)?",
+    basic_eps=r"basic (?:net )?(?:earnings|income|loss) per (?:ordinary |common )?share",
+    diluted_eps=r"diluted (?:net )?(?:earnings|income|loss) per (?:ordinary |common )?share|eps (?:[-–—\x96\x97] )?diluted",
+    declared_dividend_per_share=r"dividends? per (?:common|ordinary) share declared",
 )
 
-_LIABILITY_GROUP = re.compile(r"(?:total )?((?:non[- ]?)?current liabilities)")
+_LIABILITY_GROUP = re.compile(r"(?:total )?((?:non-? ?)?current liabilities)")
+_NCI = r"(?:attributable to )?non.?controlling (?:interests?|shareholders['’]?)"
+_DEBT = {
+    "short_term_borrowings": r"short.term (?:bank )?(?:borrowings?|loans?|debts?)|bank indebtedness",
+    "other_short_term_borrowings": r"other short.term borrowings",
+    "finance_leases": r"finance leases|finance lease liabilities",
+    "current_finance_leases": r"current obligations related to finance leases|finance lease liabilities current(?: portion)?",
+    "noncurrent_finance_leases": r"long.term obligations related to finance leases|finance lease liabilities non[- ]?current",
+    "current_maturities": r"long.term (?:debt|borrowings) due within (?:one|1) year|current install?ments? of long.term debt",
+    "total_debt": r"total (?:borrowings|debt)",
+    "long_term_borrowings": r"(?:total )?long.term debt \(including current portion\)",
+    "combined_current": CURRENT_LOANS,
+    "debt_noncurrent": r"long.term (?:loans?|borrowings|debt) net of current (?:portion|maturities)",
+}
 _BALANCE = _fields(
     total_assets="total assets",
     current_assets="(?:total )?current assets",
-    total_liabilities="total liabilities",
+    total_liabilities="(?:total |current and non[- ]?current )?liabilities",
     current_liabilities="(?:total )?current liabilities",
-    cash_and_equivalents="cash and cash equivalents",
+    working_capital="working capital",
+    cash_and_equivalents=CASH_TOTAL,
+    cash_including_restricted=CASH_WITH_RESTRICTIONS,
+    cash="cash",
+    cash_equivalents="cash equivalents",
     goodwill="goodwill",
+    goodwill_and_intangibles="goodwill and (?:other )?intangible assets",
     other_intangibles="(?:other )?intangible assets(?: net)?",
-    parent_equity=r"(?:total )?(?:stock|share)holders['’]? equity|(?:total )?equity attributable to (?!non).+",
-    consolidated_equity="total equity",
-    noncontrolling_equity="non.?controlling interests?",
-    short_term_borrowings=r"short.term (?:bank )?(?:borrowings|loans?|debts?)|bank indebtedness",
-    total_debt=r"total (?:borrowings|debt)",
-    combined_current=CURRENT_LOANS,
-    debt_noncurrent=r"long.term (?:loans?|borrowings|debt) net of current (?:portion|maturities)",
+    preferred_equity="(?:preferred|preference) shares",
+    parent_equity=r"(?:total )?(?:(?:parent )?company |common )?(?:stock|share)holder(?:s['’]?|['’]s) equity(?: \(deficit\))?|(?:total )?equity attributable to (?!non).+|attributable to (?:the )?(?:shareholders|owners) of .+|controlling interests|net equity|total partners['’]? capital",
+    consolidated_equity="(?:total (?:net )?)?equity|total net assets",
+    noncontrolling_equity=_NCI + r"|minority interests?",
+    **_DEBT,
     due_liabilities=r"current portion of long.term liabilities|long.term liabilities - current portion",
 )
 
@@ -68,32 +120,45 @@ _BALANCE = _fields(
 _CASH = _fields(
     **DA_LABELS,
     **CAPEX_LABELS,
-    dividends_paid="(?:cash )?dividends paid",
-    operating_cash_flow=r"(?:net )?cash(?: flows?| (?:in|out)flow(?:/\(outflow\))?)? (?:provided (?:\(used\) )?(?:by|from|in)|from|generated (?:by|from|in)|used (?:in|by)) operating activities|(?:net )?cash provided by operations",
+    cash_including_restricted=rf"{CASH_WITH_RESTRICTIONS} (?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)",
+    period_end_cash=r"(?:[a-z][.)] )?(?:(?:total|net) )?cash(?: and (?:cash )?equivalents)? (?:[-–—] )?(?:(?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)|ending balance)",
+    dividends_paid=r"(?:(?:cash )?dividends? paid|payments? (?:of|for) dividends|dividend payments)(?: to (?:share|stock)holders| on common and preferred shares)?",
+    common_dividends_paid=r"(?:cash )?dividends? (?:paid to (?:common|ordinary) shareholders|(?:(?:paid )?on|paid to holders of) (?:common|ordinary) shares)",
+    preferred_dividends_paid=r"(?:cash )?dividends? (?:paid )?on (?:preferred|preference) shares",
+    operating_cash_flow=(
+        r"(?:[a-z][.)] )?(?:total )?(?:net )?cash(?: flows?(?: of (?:continuing|discontinued) operations)?| (?:in|out)flows?(?:/\(outflows?\))?)? "
+        r"(?:(?:provided (?:\(used\) )?|generated |used )(?:by|from|in)|from(?:/\(used\) in)?) "
+        r"(?:(?:continuing|discontinued) )?operati(?:ng|on) activities"
+        r"(?: (?:of|from|[-–—]) (?:continuing|discontinued) operations)?"
+        r"|(?:in|out)flows? from operating activities|(?:net )?cash provided by operations|(?:net )?operating cash flows?(?: attributable to discontinued operations)?|(?:total )?operating activities"
+    ),
     free_cash_flow=r"free cash flow(?: \(non-(?:u\.s\. )?gaap(?: measure)?\))?",
     asset_purchase=ASSET_PURCHASE,
 )
 
 _MAGNITUDES = {
+    *FINANCE_LABELS,
     *CAPEX_LABELS,
     *DA_LABELS,
     *COST_LABELS,
     "asset_purchase",
+    "income_tax",
     "interest_expense",
+    "operating_expenses",
     "dividends_paid",
+    "common_dividends_paid",
+    "preferred_dividends_paid",
     "total_liabilities",
     "current_liabilities",
-    "debt_noncurrent",
-    "combined_current",
-    "total_debt",
-    "short_term_borrowings",
+    *_DEBT,
     "due_liabilities",
 }
 
 _TITLES = re.compile(
     r"(?P<balance>balance sheets?|statements? of financial position)"
-    r"|(?P<cash>to free cash flow|cash flows? statements?|statements? of cash flows?)"
-    r"|(?P<income>(?:income|earnings) statements?|statements? of (?:comprehensive )?(?:operations?|income|earnings|profit|loss))"
+    r"|(?P<equity>statements? of changes in (?:equity|partners['’\x92]? capital))"
+    r"|(?P<cash>to free cash flow|cash ?flows?(?: statements?|(?= data\b))|statements? of cash ?flows?)"
+    r"|(?P<income>(?:income|earnings) statements?|statements? of (?:(?:comprehensive|net) )?(?:\(loss\) )?(?:operations?|income|earnings|profit|loss))"
 )
 _CURRENCIES = {
     "hk$": "HKD",
@@ -102,11 +167,13 @@ _CURRENCIES = {
     "us dollars": "USD",
     "u.s. dollars": "USD",
     "united states dollars": "USD",
+    "united states dollar": "USD",
     "rmb": "CNY",
     "renminbi": "CNY",
     "new taiwan dollars": "TWD",
     "nt$": "TWD",
     "canadian dollars": "CAD",
+    "canadian $": "CAD",
     "cdn": "CAD",
     "c$": "CAD",
     "€": "EUR",
@@ -135,19 +202,27 @@ _MONEY = re.compile(
     + "|".join(map(re.escape, _CURRENCIES))
     + "|"
     + _CODES
-    + r")(?![a-z])"
+    + r")(?=(?:m|bn)?(?:[^a-z]|$))"
 )
 _AMBIGUOUS_MONEY = "all|bam|bob|cop|cup|gel|mad|mop|pen|rub|sos|top|try|won"
 _SCALE = re.compile(
-    r"\bm\$|thousand|['’]000|\b000s\b|million|billion|crore|(?:[$€£]|usd|eur|gbp)\s*m\b"
+    r"(?P<thousand>thousand|['’]000|\b000['’]?s\b)|(?P<crore>crore)|"
+    r"(?P<billion>billion|(?:[$€£]|usd|eur|gbp)\s*bn\b)|\bm\$|million|(?:[$€£]|usd|eur|gbp)\s*m\b"
 )
+_EXPLICIT_SCALE = r"thousands?|['’]000|\b000['’]?s\b|millions?|billions?|crores?"
 _EXPLICIT_MONEY = re.compile(
-    rf"\b({_AMBIGUOUS_MONEY})\b[\s(]*"
-    rf"(?:in\s+)?(?:{_SCALE.pattern})"
-    rf"|(?:{_SCALE.pattern})s?\s+(?:of\s+)?({_AMBIGUOUS_MONEY})\b"
+    rf"\b({_AMBIGUOUS_MONEY})\b[\s(]*(?:in\s+)?(?:{_EXPLICIT_SCALE})"
+    rf"|(?:{_EXPLICIT_SCALE})\s+(?:of\s+)?({_AMBIGUOUS_MONEY})\b"
 )
 _NUMBER = re.compile(
-    r"(?:[($€£¥\s]*)([-–−]?\s*(?:\d{1,3}(?:[ ,]\d{3})+|\d+)(?:\.\d+)?)\)?"
+    r"(?:[($€£¥\s]*)([-–−]?\s*(?:\d{1,3}(?:[ ,]\d ?\d ?\d)+|\d+)(?:\.\d+)?)(?: ?\))?"
+)
+_NUMERIC = str.maketrans("–−", "--", ", ")
+_CLOSING_SHARES = re.compile(
+    r"(?:period.end basic |total )?(?:number of )?(?:\$\d+(?:\.\d+)? )?(?:common |ordinary )?"
+    r"shares (?:(?:issued and )?outstanding|in issue)(?: at end of period| after deducting own shares held)?"
+    r"(?: \((?:in )?(?:thousands|millions)(?: of shares)?\)(?: [a-z])?| excluding own shares)"
+    r"|number of outstanding (?:common |ordinary )?shares at the end"
 )
 
 
@@ -160,30 +235,41 @@ def currency_codes(text):
     return {_CURRENCIES.get(x, "KRW" if x == "won" else x.upper()) for x in codes}
 
 
+_ROWS = etree.XPath("./tr|./tbody/tr|./thead/tr")
+
+
 def _rows(table):
+    rows = _ROWS(table)
+    if len(rows) < 2:
+        return
     spans = {}
-    for index, row in enumerate(table.xpath("./tr|./tbody/tr|./thead/tr")):
+    for index, row in enumerate(rows):
         col = 0
         cells = []
         for cell in row.iterchildren("td", "th"):
             while col in spans and spans[col][0] > index:
                 col = spans[col][1]
-            span = cell.get("colspan", "1")
+            span = cell.get("colspan")
             stop = col + (
-                int(span) if span.isdecimal() and len(span) < 5 and int(span) > 0 else 1
+                int(span)
+                if span and span.isdecimal() and len(span) < 5 and int(span) > 0
+                else 1
             )
-            height = cell.get("rowspan", "1")
-            if height.isdecimal() and len(height) < 5 and int(height) > 1:
+            height = cell.get("rowspan")
+            if height and height.isdecimal() and len(height) < 5 and int(height) > 1:
                 spans[col] = (index + int(height), stop)
-            text = " ".join(
-                " ".join(cell.itertext())
-                .lower()
-                .replace("\u200b", "")
-                .replace("\x80", "€")
-                .split()
-            )
-            if text:
-                cells.append((col, stop, text))
+            raw = " ".join(cell.itertext()) if len(cell) else cell.text
+            if raw:
+                text = " ".join(
+                    raw.lower()
+                    .replace("\u200b", "")
+                    .replace("\x80", "€")
+                    .replace("\x91", "‘")
+                    .replace("\x92", "’")
+                    .split()
+                )
+                if text:
+                    cells.append((col, stop, text))
             col = stop
         if cells:
             yield cells
@@ -191,28 +277,60 @@ def _rows(table):
 
 _MONTHS = {name.lower(): n for n, name in enumerate(month_abbr) if n}
 _MONTH = rf"({'|'.join(_MONTHS)})[a-z]*"
-_DAY = re.compile(rf"\b{_MONTH}\.?\s*(\d{{1,2}})\b|\b(\d{{1,2}})\s*{_MONTH}\b")
+_DAY = re.compile(rf"\b{_MONTH}\.?\s*(\d{{1,2}})\b|\b(?:at)?(\d{{1,2}})\s*{_MONTH}\b")
+
+
+_OTHER_COLUMN = re.compile(
+    r"%|change|(?<!retrospectively )adjusted|pro forma|segment|constant currency|\bvs\b"
+)
 
 
 def _column(header, start, end, instant, shared_day):
-    header = re.sub(r"\b(q[1-3]|[1-3]q|[369]m)['’\x92]?(\d\d)\b", r"\1 20\2", header)
+    header = re.sub(
+        r"\b(?:three|3)(?:[ -]months?)? (?:and|&) (?:six|nine|6|9)[ -]months?\b",
+        "",
+        header,
+    )
+    header = re.sub(r"\b(q[1-4]|[1-4]q|[369]m|h1|1h)['’]?(\d\d)\b", r"\1 20\2", header)
     header = re.sub(
         r"(?<!\d{4}[./-]\d\d)(?<=\d)[./-](\d\d)\b(?![./-]\d)", r" 20\1", header
     )
-    header = re.sub(r"\b20 (\d\d)\b", r"20\1", header)
+    header = re.sub(r"\b(\d\d?)-([a-z]{3})-(\d\d)\b", r"\1 \2 20\3", header)
+    header = re.sub(r"\b(?:20 |2[, ]0)(\d\d)\b", r"20\1", header)
     years = set(re.findall(r"(?<!\d)20\d\d(?!\d)", header))
-    if len(years) != 1 or re.search(
-        r"%|change|(?<!retrospectively )adjusted|pro forma|segment|constant currency|\bvs\b",
-        header,
-    ):
-        return
-    year = int(years.pop())
     weekly = start.day != 1 or end.day != monthrange(end.year, end.month)[1]
+    fiscal_label = re.search(r"\b(?:fy|reported f)(\d\d)\b", header)
+    if fiscal_label:
+        if weekly or years and years != {str(end.year)}:
+            return
+        year = 2000 + int(fiscal_label[1])
+        if 1 < start.month <= end.month:
+            year -= 1
+    elif len(years) == 1:
+        year = int(years.pop())
+    else:
+        return
+    if _OTHER_COLUMN.search(header):
+        return
+    if start.month == 1 and not (weekly or instant):
+        label = re.fullmatch(
+            r"(?:quarterly results )?(?:q([1-4])|([1-4])q) 20\d\d", header.strip()
+        )
+        if label:
+            month = 3 * int(label[1] or label[2])
+            day = date(year, month, monthrange(year, month)[1])
+            return (date(year, month - 2, 1), day) if day <= end else None
     dates = {(_MONTHS[a or d], int(b or c)) for a, b, c, d in _DAY.findall(header)}
     for a, b in re.findall(r"\b(\d{1,2})[./-](\d{1,2})\b", header):
         dates.update(((int(a), int(b)), (int(b), int(a))))
-    if not dates and shared_day:
-        dates.add(shared_day)
+    if not dates:
+        if not weekly and (
+            match := re.search(rf"\bended {_MONTH}\.? {year}\b", header)
+        ):
+            month = _MONTHS[match[1]]
+            dates.add((month, monthrange(year, month)[1]))
+        elif shared_day and not re.search(r"\b[a-z]{3}[-–][a-z]{3}\b", header):
+            dates.add(shared_day)
     prior = (
         end - timedelta(weeks=52)
         if weekly
@@ -232,26 +350,38 @@ def _column(header, start, end, instant, shared_day):
             day = matches[0]
             break
     else:
+        if weekly or instant or len(reported) != 1:
+            return
+        day = reported[0]
+        if (
+            day < end
+            and (end.month - day.month) % 3 == 0
+            and day.day == monthrange(day.year, day.month)[1]
+            and re.search(r"\b(?:three|3)[ -]months?\b", header)
+        ):
+            return quarter_start(day), day
         return
     q = round(((end - start).days + 1) / 91)
     if weekly:
         quarter = expected - timedelta(days=90)
         fiscal = start - timedelta(weeks=52 * lag)
     else:
-        quarter = date(expected.year - (end.month < 3), (end.month - 3) % 12 + 1, 1)
+        quarter = quarter_start(expected)
         fiscal = start.replace(year=start.year - lag)
     month = expected.strftime("%b").lower()
     if instant:
         return (None, day) if dates else None
     count = q * 3
-    if dates and re.search(r"\b(?:year[- ]to[- ]date|ytd)\b", header):
+    if dates and re.search(r"\b(?:year[- ]to[- ]date|ytd|up to)\b", header):
         return fiscal, day
     if span := re.search(r"\b(two|three|2|3) quarters\b", header):
         length = 2 if span[1] in {"two", "2"} else 3
         return (fiscal, day) if dates and q == length else None
+    if q == 2 and re.search(r"\b(?:half[- ]year|h1|1h)\b", header):
+        return fiscal, day
+    if fiscal_label and (label := re.search(r"\bq([1-4])\b", header)):
+        return (quarter, day) if int(label[1]) == q else None
     if start.month == 1 and not weekly:
-        if q == 2 and re.search(r"\bhalf[- ]year\b", header):
-            return fiscal, day
         months = ("three", "six", "nine")[q - 1]
         if re.search(
             rf"\b(?:q1\s*[-–]\s*q{q}|{count}\s*m(?:onths)?|{months} months? {year})\b",
@@ -290,12 +420,31 @@ def _column(header, start, end, instant, shared_day):
         return fiscal, day
 
 
-def _align(heads):
+def _align(heads, row):
     years = [
-        i for i, (_, _, text) in enumerate(heads) if re.fullmatch("20[0-9]{2}", text)
+        i
+        for i, (_, _, text) in enumerate(heads)
+        if re.fullmatch(
+            r"20\d\d(?: (?:revised|restated|reclassified))?(?: \(\d+\))?", text
+        )
     ]
     if not years:
-        return
+        years = [
+            i
+            for i, (_, _, x) in enumerate(heads)
+            if _DAY.search(x) and re.search(r"\b20\d\d\b", x)
+        ]
+        if len(years) != 2:
+            return
+        values = [b for _, b, x in row if _NUMBER.fullmatch(x)]
+        if len(values) != 2 or values[0] <= heads[years[0]][1]:
+            return
+        shift = values[0] - heads[years[0]][1]
+        if values[1] - heads[years[1]][1] != shift:
+            return
+        for i in years:
+            a, b, x = heads[i]
+            heads[i] = a + shift, b + shift, x
     days = [
         (a, b)
         for a, b, text in heads
@@ -326,8 +475,150 @@ def _align(heads):
             heads[index] = heads[first][0], heads[last][1], text
 
 
-def _statement(table, title, start, end, currency, anchored):
-    rows = _rows(table)
+def _balance_groups(body, heading):
+    def amounts(row):
+        return [x for _, _, x in row if _NUMBER.fullmatch(x)]
+
+    groups = []
+    assets = None
+    subtotal = None
+    for i, cells in enumerate(body):
+        if cells[0][2] == "total assets":
+            assets = amounts(cells)
+        if len(cells) > 1 and (group := _LIABILITY_GROUP.fullmatch(cells[0][2])):
+            groups.append(group[1])
+        if not cells[0][0] or any(re.search("[a-z]", x) for _, _, x in cells):
+            continue
+        following = body[i + 1] if i + 1 < len(body) else []
+        before_liabilities = len(following) == 1 and following[0][2].startswith(
+            "liabilities"
+        )
+        end_of_assets = (
+            not following
+            and subtotal is not None
+            and "current assets" in heading
+            and not groups
+        )
+        if assets is None and (before_liabilities or end_of_assets):
+            assets = amounts(cells)
+            body[i] = [(0, 1, "total assets"), *cells]
+        elif (
+            assets
+            and amounts(cells) != assets
+            and (
+                amounts(following) == assets
+                and not following[0][2].startswith("total equity and")
+                or i
+                and "controlling interest" in body[i - 1][0][2]
+            )
+        ):
+            body[i] = [(0, 1, "total equity"), *cells]
+        else:
+            if subtotal == i - 2 and "held for sale" in body[i - 1][0][2]:
+                body[subtotal].insert(0, (0, 1, "subtotal"))
+            subtotal = i
+    return groups
+
+
+def _month_end(heads, start, end):
+    if start.day != 1 or end.day != monthrange(end.year, end.month)[1]:
+        return
+    offsets = {}
+    for i, (a, b, x) in enumerate(heads):
+        match = re.fullmatch(
+            rf"(?:as (?:at|of) )?{_MONTH}[ -]?((?:20)?\d\d)?", x.replace("set ", "sep ")
+        )
+        if not match or not (month := _MONTHS.get(match[1])):
+            continue
+        years = [
+            s for p, q, s in heads if (a, b) == (p, q) and re.fullmatch(r"20\d\d", s)
+        ]
+        if match[2]:
+            years.append(match[2])
+        if len(years) != 1:
+            return
+        year = int(years[0]) if len(years[0]) == 4 else 2000 + int(years[0])
+        offset = 12 * (end.year - year) + end.month - month
+        if offset not in (0, 3, 6, 9, 12) or offset in offsets:
+            return
+        offsets[offset] = i
+    if 0 not in offsets or len(offsets) < 2:
+        return
+    for offset in offsets.keys() & {0, 12}:
+        i = offsets[offset]
+        year = end.year - offset // 12
+        day = monthrange(year, end.month)[1]
+        heads[i] = (*heads[i][:2], f"{day} {month_abbr[end.month].lower()} {year}")
+
+
+def _positioned_rows(title):
+    dates = []
+    spans = []
+    left = label = None
+    values = []
+    for cell in title.itersiblings("div"):
+        pos = re.search(
+            r"left:(\d+(?:\.\d+)?)px;top:(\d+(?:\.\d+)?)px", cell.get("style", "")
+        )
+        if not pos:
+            continue
+        x, y = float(pos[1]), pos[2]
+        text = " ".join("".join(cell.itertext()).lower().split())
+        if not text:
+            continue
+        if left is None:
+            if _MONEY.match(text) and _SCALE.search(text):
+                left, level, units = x, y, text
+            elif text in ("for the quarter ended", "year-to-date"):
+                spans.append(text)
+            else:
+                return
+        elif y == level:
+            if re.fullmatch(r"\d\d?\.\d\d?\.\d\d", text):
+                dates.append((x, text))
+            elif text != "note":
+                return
+        elif x == left:
+            if label is None:
+                if len(dates) < 2:
+                    return
+                if not spans:
+                    spans = [""]
+                if sum(day == dates[0][1] for _, day in dates) != len(spans):
+                    return
+                gap = min(b[0] - a[0] for a, b in pairwise(dates)) / 2
+                periods = []
+                for i, (_, day) in enumerate(dates):
+                    if not i or day == dates[0][1]:
+                        span = spans.pop(0)
+                    periods.append((i + 1, i + 2, f"{span} {day}".strip()))
+                if gap <= 0 or len({p for _, _, p in periods}) != len(dates):
+                    return
+                yield [(0, 1, units), *periods]
+            elif label and len(values) == len(dates):
+                yield [(0, 1, label), *values]
+            if text == "liabilities":
+                yield [(0, 1, text)]
+            label = text
+            values = []
+        elif label and x >= dates[0][0] - gap:
+            if not values:
+                line = y
+            if y == line:
+                k = len(values)
+                if (
+                    k >= len(dates)
+                    or abs(dates[k][0] - x) >= gap
+                    or not (text in DASHES or _NUMBER.fullmatch(text))
+                ):
+                    label = ""
+                else:
+                    values.append((k + 1, k + 2, text))
+    if label and len(values) == len(dates):
+        yield [(0, 1, label), *values]
+
+
+def _headers(rows):
     heads = []
     for row in rows:
         if any(re.search("[a-z]", x) for _, _, x in row) and any(
@@ -340,79 +631,436 @@ def _statement(table, title, start, end, currency, anchored):
             return
     else:
         return
-    _align(heads)
     heading = " ".join(x for _, _, x in heads)
-    text = title + " " + heading
-    matches = list(_TITLES.finditer(text))
-    summary = "reported results" in heading or (
-        row[0][2] in {"revenue", "revenues", "sales", "net sales"}
-        and re.search(
-            r"\b(?:financial(?: and (?:operating|operational))?|(?:operating|operational) and financial) (?:highlights|overview)$",
-            title,
+    return heads, heading, row
+
+
+def _table(table, title, previous):
+    rows = _rows(table) if table.tag == "table" else _positioned_rows(table)
+    section = _headers(rows)
+    if not section:
+        return
+    heads, heading, row = section
+    continuation = (
+        previous
+        and not _TITLES.search(title)
+        and (
+            "equity and liabilities" in heading
+            or "liabilities and equity" in heading
+            or _LIABILITY_GROUP.fullmatch(heading.rstrip(":"))
+            or title.endswith("current liabilities")
+            or not heads
+            and row[0][2].startswith("liabilities ")
+            or "total assets" in title
+            and ("liabilities" in heading or title.endswith("liabilities and equity"))
+            or "total liabilities" in title
+            and re.search(r"\b(?:equity|net assets):?$", heading)
         )
     )
-    if matches and not summary:
+    if continuation:
+        if not heads and (
+            section := re.search(r"\b(?:non[- ]?)?current liabilities$", title)
+        ):
+            heads.append((0, 1, section[0]))
+        title, prior = previous
+        if not re.search(r"\d", heading):
+            heads = prior + heads
+            heading = " ".join(x for _, _, x in heads)
+    return title, heads, heading, row, rows, continuation
+
+
+_SPAN = re.compile(
+    r"(?:three|six|nine|[369]) months(?: ended)?|[123] ?(?:st|nd|rd) quarter"
+)
+_PAGE_HEADER = re.compile(
+    rf"((?:(?:{_SPAN.pattern}) )*)"
+    r"((?:[a-z]{3,9} \d{1,2}, (?:20\d\d )?)*)"
+    r"(\((?:unaudited, )?(?:in )?(?:million|thousand|m\$)[^)]*\)(?:\([a-z]\))?)"
+    r"((?: (?:1 ?st half )?20\d\d)*)"
+    rf"|({_MONEY.pattern} (?:(?:{_SPAN.pattern}) )?(?:figures in )?(?:millions|thousands)"
+    r"(?: unless otherwise stated)?(?: notes?)?)(?: for the)?"
+    r"((?: (?:three|six|nine)-month period ended [a-z]+ \d\d)*)"
+    r"((?: (?:on )?(?:[a-z]{3,9} (?:\d\d?, )?)?20\d\d){2,})"
+    rf"|((?:{_SPAN.pattern}) \d\d? [a-z]{{3,9}}) (?:\(unaudited\) )?"
+    r"(20\d\d 20\d\d) (?P<unit>[£€$]m) (?P=unit)\b"
+)
+
+
+def _statement_page(text):
+    if "consolidated basis. " in text[:110]:
+        text = "consolidated " + text.partition("consolidated basis. ")[2]
+    if "condensed consolidated " in text[:110]:
+        text = "consolidated " + text.partition("condensed consolidated ")[2]
+    top = text.startswith("consolidated ")
+    title = (
+        text.removeprefix("consolidated ")
+        if top
+        else text.rpartition("consolidated ")[2]
+    )
+    match = _TITLES.match(title) if top else _TITLES.fullmatch(title)
+    if not match or "comprehensive" in match[0]:
+        return
+    headers = (h for h in _PAGE_HEADER.finditer(text) if h[2] or h[4] or h[7] or h[8])
+    head = next(headers, None)
+    if not head or any(h[0] != head[0] for h in headers):
+        return
+    scale = head[3] or head[5] or head["unit"]
+    if head[8]:
+        dates = head[9].split()
+        days, spans = dates, [head[8]]
+    elif head[7]:
+        dates = re.findall(r"(?:[a-z]{3,9} (?:\d\d?, )?)?20\d\d", head[7])
+        days = [x for x in dates if len(x) > 4]
+        spans = _SPAN.findall(scale) or re.findall(
+            r"[a-z]+ months ended [a-z]+ \d\d",
+            head[6].replace("-month period", " months"),
+        )
+    else:
+        days = re.findall(r"[a-z]+ \d{1,2},(?: 20\d\d)?", head[2])
+        years = re.findall(r"20\d\d", head[4]) or [""] * len(days)
+        if days and len(days) != len(years):
+            return
+        dates = [f"{d} {y}".strip() for d, y in zip(days or [""] * len(years), years)]
+        spans = _SPAN.findall(head[1])
+    if match.lastgroup == "balance":
+        if not days:
+            return
+        spans = [""]
+    elif "half" in (head[4] or ""):
+        if head[4].count("half") != len(dates) or spans:
+            return
+        spans = ["half year"]
+    n = len(dates)
+    if n < 2 or days and len(days) != n or not spans or n % len(spans):
+        return
+    size = n // len(spans)
+    if len(spans) > 1 and size > 1 and dates != dates[:size] * len(spans):
+        return
+    heads = [
+        (i + 1, i + 2, f"{spans[i // size]} {day}".strip())
+        for i, day in enumerate(dates)
+    ]
+    if len({h for _, _, h in heads}) != n:
+        return
+    if top:
+        text = (
+            title[match.end() :].strip().removeprefix("continuing operations ")
+            if head[5]
+            else text[head.end() :]
+        )
+    body = text.replace(head[0], " ")
+    if match.lastgroup == "balance":
+        body = re.sub(
+            r"^(?:\(unaudited\) )*assets (?:(?:non[- ]?)?current assets )?",
+            "",
+            body.lstrip(),
+        )
+    body = re.split(r"\bnon[- ](?:ifrs|gaap) measures\b", body, maxsplit=1)[0]
+    rows = []
+    label = ""
+    for numeric, tokens in groupby(
+        body.split(), lambda s: s in DASHES or bool(_NUMBER.fullmatch(s))
+    ):
+        if not numeric:
+            label = " ".join(tokens).rstrip("0123456789")
+            continue
+        amounts = list(tokens)
+        if "note" in scale and re.fullmatch(r"\d\d?", amounts[0]):
+            amounts.pop(0)
+        if len(amounts) != n or not label:
+            continue
+        if ": " in label:
+            heading, label = label.rsplit(": ", 1)
+            rows.append([(0, 1, heading)])
+        if section := re.match(
+            r"cash flows? (?:used in|from) (?:operating|investing|financing) activities ",
+            label,
+        ):
+            rows.append([(0, 1, section[0].strip())])
+            label = label[section.end() :]
+        rows.append([(0, 1, label), *((i, i + 1, x) for i, x in enumerate(amounts, 1))])
+    if len(rows) >= 2:
+        return (
+            "consolidated " + match[0],
+            heads,
+            scale,
+            rows[0],
+            iter(rows[1:]),
+            False,
+        )
+
+
+def _equity_counts(heads, rows, text, scale, start, end):
+    columns = []
+    for a, b, heading in heads:
+        if re.match(r"(?:number of )?(?:common|ordinary) shares ", heading) and (
+            "#" in heading or "number of" in heading
+        ):
+            power = share_scale(heading.replace("# ", ""), "")
+            if power is not None:
+                columns.append(("common_shares", a, b, power))
+        elif heading in {"units", "amount"} and "except unit" in text:
+            groups = {s for p, q, s in heads if p <= a < q}
+            if heading == "units" and "common unitholders" in groups:
+                columns.append(("pooled_common_shares", a, b, 0))
+            if heading == "amount" and "general partner" in groups:
+                columns.append(("general_partner_equity", a, b, scale))
+    if not columns:
+        return
+    for cells in rows:
+        label = cells[0][2]
+        if not label.startswith(("balance", "as at ", "as of ")):
+            continue
+        if not (dates := _column(label, start, end, True, None)):
+            continue
+        values = {}
+        for name, left, right, power in columns:
+            for col, _, raw in cells:
+                if left <= col < right and (n := _NUMBER.fullmatch(raw)):
+                    value = Decimal(n[1].translate(_NUMERIC)).scaleb(power)
+                    values[name] = -value if "(" in raw else value
+        if len(values) == len(columns) and values.keys() in (
+            {"common_shares"},
+            {"pooled_common_shares", "general_partner_equity"},
+        ):
+            for name, value in values.items():
+                yield dates, name, value, 0
+
+
+_SUPPLEMENT = 3
+
+
+def _statement(table, start, end, year, balance_priority, order, declared):
+    title, heads, heading, row, rows, continuation = table
+    text = title + " " + heading
+    matches = list(_TITLES.finditer(text))
+    issuer = title[-180:].rpartition(" reconciliations of non-gaap")[0]
+    has_total = "total" in heading and any(x == "total" for _, _, x in heads)
+    summary = "reported results" in heading or (
+        re.fullmatch(
+            r"(?:(?:net|operating|total) )?(?:revenues?|sales)[¹²]?", row[0][2]
+        )
+        and (
+            heading.startswith(("financial overview ", "financial highlights "))
+            or title.endswith(("highlight summary", "financial summary"))
+            or "financial summary amounts " in title[-100:]
+            or "operating income and operating expenses" in title[-100:]
+            or re.search(
+                r"\b(?:financial(?: and (?:operating|operational))?|(?:operating|operational) and financial) (?:highlights|overview)$",
+                title,
+            )
+        )
+    )
+    if not matches and row[0][2].endswith(" units)"):
+        group = False
+        while row and row[0][2].endswith(" units)"):
+            group |= row[0][2].startswith("consolidated ")
+            row = next(rows, None)
+        if (
+            not group
+            or not row
+            or not (total := re.fullmatch(rf"({NET_SALES}) \(([^()]+)\)", row[0][2]))
+        ):
+            return
+        row[0] = (*row[0][:2], total[1])
+        heading, rows, summary = total[2], iter(()), True
+    if row[0][2] in {"as reported", "as reported and comparable"} and re.match(
+        r"(?:adjusted )?(?:net )?(?:revenues?|sales)\b(?! (?:per|from|by)\b)", heading
+    ):
+        row[0] = (*row[0][:2], "revenue")
+        summary = True
+    if has_total and "total segment" in heading and SALES_LINE.fullmatch(row[0][2]):
+        for row in rows:
+            if re.fullmatch(r"total revenues? from external customers", row[0][2]):
+                break
+        else:
+            return
+        row[0] = (*row[0][:2], "total revenue")
+        kind, priority, lead = "income", 0, title.removesuffix(" by segment")
+        text, rows = heading, ()
+    elif (
+        not matches
+        and "equipment" in title[-160:]
+        and re.search(
+            r" (?:impairment|depreciation|amorti[sz]ation) charges?$", row[0][2]
+        )
+    ):
+        kind, priority, lead, text = "charges", _SUPPLEMENT, title, heading
+    elif (
+        not matches
+        and heading.endswith(row[0][2] + " reconciliation")
+        and _INCOME.fullmatch(row[0][2])
+    ):
+        kind, priority, lead, text = "income", _SUPPLEMENT, title, heading
+    elif (
+        (
+            not matches
+            or "reconciliation of basic" in title[-140:]
+            or "basic diluted" in heading
+        )
+        and "ebitda" not in title[-150:]
+        and (
+            "basic eps" in heading
+            or "earnings per ads" in heading
+            or "basic" in row[0][2]
+            and "shares" in row[0][2]
+            or "weighted average number of" in title
+            or re.search(
+                r"basic and diluted (?:common |ordinary )?shares outstanding|"
+                r"\b(?:earnings|income|loss|profit)\)? per (?:(?:common|ordinary) )?share\b|\beps\b",
+                title[-140:],
+            )
+        )
+    ):
+        kind, priority, lead = "shares", 2, title
+    elif matches and not summary:
         match = matches[-1]
         kind = match.lastgroup
         lead = text[: match.start()]
         text = text[match.start() :]
+        if kind == "cash" and re.search(
+            r"\b(?:comparable to|can be found)\b", title[match.end() :]
+        ):
+            return
         if re.search(r"\bconsolidated (?:in|into) (?:the |our )?$", lead) or text[
             len(match[0]) :
-        ].startswith((".", ",", ";", " captions", " components", " information")):
+        ].startswith((".", ",", ";", " to ", " captions", " components")):
             return
-        priority = 0 if re.search(r"\bconsolidated\b", lead[-55:]) else 1
+        if "highlights" in lead[-55:] or text[len(match[0]) :].startswith(" data"):
+            priority = 2
+        else:
+            priority = 0 if re.search(r"\bconsolidated\b", lead[-55:]) else 1
+        if text[len(match[0]) :].startswith((" information", " analysis")):
+            if kind != "balance":
+                return
+            priority = 2
+    elif (
+        issuer
+        or re.search(
+            r"\breconciliation of (?:gaap and non-gaap|(?:net |reported )?(?:income|loss|earnings|profit)(?: before tax)? to (?:adjusted )?ebitda)\b",
+            title[-150:],
+        )
+        or (
+            "ebitda" in title[-150:]
+            and (opening := _INCOME.fullmatch(row[0][2]))
+            and opening.lastgroup in {"consolidated_net_income", "parent_net_income"}
+        )
+    ):
+        kind, priority, lead, text = "income", _SUPPLEMENT, title, heading
+    elif re.search(r"\bcash flows? from investing activities$", heading) or re.match(
+        r"net cash .*\bcontinuing operating activities\b", row[0][2]
+    ):
+        kind, priority, lead, text = "cash", 1, title, heading
+    elif "free cash flow" in title[-150:] and re.match(
+        r"net cash .*\boperating activities\b|change in cash and cash equivalents",
+        row[0][2],
+    ):
+        kind, priority, lead, text = "reconciliation", 2, title, heading
+    elif (
+        row[0][2] == "total assets"
+        and re.search(r"\bas (?:at|of)\b", heading)
+        or re.fullmatch(r"cash(?: and (?:cash )?equivalents?)?", row[0][2])
+        and re.search(r"financial (?:position|condition)(?: data| \d+\.)?$", title)
+    ):
+        kind, priority, lead, text = "balance", 2, title, heading
     else:
         lead = title.rpartition("financial results")[0] or title
         text = heading
         if not (
             re.search(
-                r"\b(?:consolidated|group) (?:financial )?(?:summary|results)\b",
+                r"\b(?:(?:consolidated|group) (?:financial )?(?:summary|results)\b(?!.*\b(?:appendix|strategy update)\b)|(?:summary|quarterly) financial information)\b",
                 title[-150:],
             )
             or summary
+            or "quarterly results" in heading
+            and title.endswith(" revenue")
+            or (
+                "quarterly results" in heading
+                or "selected financial information" in title[-150:]
+            )
+            and row[0][2] in {"total revenue", "total revenues"}
+            or has_total
+            and "elimination" in heading
+            or re.match(r"(?:q[1-3] |quarter ended |financial summary )", heading)
+            and re.search(r"\b(?:q[1-3] fy|reported f)\d\d\b", heading)
             or "figures in" in heading
             and re.fullmatch(r"total (?:net )?(?:sales|revenues?)", row[0][2])
         ):
-            return
-        kind = "income"
+            if "ended" not in heading or "cash flow" not in row[0][2]:
+                return
+            for head in rows:
+                if re.match(r"as (?:of|at)\b", head[0][2]):
+                    break
+                if len(head) == 1:
+                    lead = head[0][2]
+            else:
+                return
+            section = _headers(chain([head], rows))
+            if not section:
+                return
+            heads, heading, row = section
+            if row[0][2] != "total assets":
+                return
+            kind, text = "balance", heading
+        else:
+            kind = "income"
         priority = 2
-    fields = {"balance": _BALANCE, "cash": _CASH, "income": _INCOME}[kind]
+    fields = {
+        "balance": _BALANCE,
+        "cash": _CASH,
+        "reconciliation": _CASH,
+        "charges": _DA_ROW,
+    }.get(kind, _INCOME)
+    scope = lead[-70:]
+    if priority == 1 and len(lead) > len(title):
+        context = title[: matches[0].start()]
+        scope = context[-70:] + " " + scope
+    if (
+        kind == "balance"
+        and priority == 2
+        and re.search(
+            r"\b(?:on a continuing basis|continuing operations only)\b", title
+        )
+    ):
+        return
     if re.search(
-        r"\b(?:segment(?:s|ation|al)?|guarantors?|obligors?|vies?|variable interest entit(?:y|ies)|standalone|unconsolidated)\b",
-        lead[-70:],
+        r"\b(?:segment(?:s|ation|al)?|guarantors?|obligors?|vies?|variable interest entit(?:y|ies)|stand[- ]?alone|unconsolidated|parent company)\b",
+        scope,
     ) or re.search(r"summary of (?!consolidated\b|group\b)\w+ $", lead):
         return
     if re.search(
         r"\b(?:parent[- ](?:company[- ])?only|separate(?:[- ]parent[- ]company)?)(?:[\s(),:-]+(?:condensed|interim|unaudited|financial))*[\s(),:-]*$",
-        lead,
+        scope,
     ):
         return
     units = _SCALE.search(text)
+    if not units and kind == "balance":
+        units = _SCALE.search(row[0][2])
     if not units:
         text = lead[-110:] + text
         units = _SCALE.search(text)
-    if units:
-        scale = {
-            "thousand": 3,
-            "'000": 3,
-            "’000": 3,
-            "000s": 3,
-            "billion": 9,
-            "crore": 7,
-        }.get(units[0], 6)
+    if kind == "shares" and not units:
+        scale = 0
+    elif units:
+        scale = {"thousand": 3, "crore": 7, "billion": 9}.get(units.lastgroup, 6)
     elif re.search(
-        r"expressed in (?:united states|u\.s\.|us|canadian) dollars\b", text
+        r"expressed in (?:united states|u\.s\.|us|canadian) dollars?\b", text
     ):
+        text = re.sub(r"\bdollar\b", "dollars", text)
         scale = 0
     else:
         return
     if re.search(
-        r"\b(?:by segment|per segment|pro forma|parent[- ](?:company[- ])?only|vs)\b",
+        r"\b(?:by segment|per segment|segment reporting|pro forma|parent[- ](?:company[- ])?only|by (?:product and )?currency|vs)\b",
         text,
     ):
         return
+    currency = year.currency
+    anchored = revenue(year.facts) is not None
     head_codes = {cell: currency_codes(cell) for _, _, cell in heads}
-    money = currency_codes(text).union(*head_codes.values())
+    money = currency_codes(text).union(*head_codes.values()) or (
+        declared if len(declared) == 1 else ()
+    )
     if not money and scale == 7 and currency != "INR":
         return
     if (
@@ -421,63 +1069,170 @@ def _statement(table, title, start, end, currency, anchored):
         and currency not in {"MXN", "ARS", "CLP", "COP", "PHP", "UYU", "DOP", "CUP"}
     ):
         return
+    if kind == "equity":
+        if priority == 0 and (money == {currency} or not money and anchored):
+            yield from _equity_counts(
+                heads, chain([row], rows), text, scale, start, end
+            )
+        return
+    _align(heads, row)
+    shared_day = None
+    duration = ""
+    if (
+        heads
+        and heads[0][0] == 0
+        and heads[0][2].endswith("three months ended")
+        and len(_DAY.findall(heading)) >= 3
+        and not re.search(r"(?:six|nine|twelve|6|9|12) months", heading)
+    ):
+        duration = "three months ended"
+    if kind == "shares" and (
+        length := re.search(r"first (?:three|six|nine) months", title)
+    ):
+        duration = length[0]
+    before, _, after = title.rpartition("ended ")
+    if (
+        kind == "balance"
+        and (priority < balance_priority or continuation)
+        or (kind == "income" and "quarter" in heading and "up to" in heading)
+    ):
+        _month_end(heads, start, end)
     if kind == "balance" and not _DAY.search(heading):
+        caption = title[matches[-1].end() :] if matches else title
         by_year = defaultdict(list)
         for day in re.finditer(
-            rf"(?:{_DAY.pattern}),? (20\d\d)\b", title[matches[-1].end() :]
+            rf"(?:(?:{_DAY.pattern}),? |\b\d{{1,2}}/\d{{1,2}}/)(20\d\d)\b",
+            caption + " " + heading,
         ):
             by_year[day[5]].append(day[0])
         heads = [
             (a, b, by_year[x][0] if len(by_year.get(x, ())) == 1 else x)
             for a, b, x in heads
         ]
-    shared_day = None
-    duration = ""
-    before, _, after = title.rpartition("ended ")
+        if not by_year and len(_DAY.findall(caption)) == 1:
+            after = re.sub(r"^.*\bas (?:at|of) ", "", caption)
     if match := _DAY.match(after):
         a, b, c, d = match.groups()
         shared_day = _MONTHS[a or d], int(b or c)
         if span := re.search(
-            r"\bfor (?:the )?((?:three|six|nine|twelve|3|6|9|12)[ -]months?(?: periods?)?|(?:two |three )?quarters?|periods?) $",
+            r"\b(?:for|between) (?:the )?(?:first )?((?:three|six|nine|twelve|3|6|9|12)[ -]months?(?: periods?)?|(?:two |three )?quarters?|periods?) $",
             before[matches[-1].end() :] if matches else before,
         ):
             duration = span[1] + " ended"
-    heads = [
-        (a, b, x) for a, b, x in heads if len(set(re.findall(r"\b20\d\d\b", x))) < 2
-    ]
+    aligned = []
+    for a, b, x in heads:
+        if len(set(re.findall(r"\b20\d\d\b", x))) > 1:
+            if "ended" not in x or len(_DAY.findall(x)) != 1:
+                continue
+            x = re.sub(r"\b20\d\d\b", "", x)
+        aligned.append((a, b, x))
+    heads = aligned
     if not anchored and len(money) > 1:
         return
     columns = {}
     parts = defaultdict(dict)
     maturities = {}
     loans = set()
+    note_column = next((a for a, _, x in heads if x in {"note", "notes"}), None)
     section = heads[-1][2].rstrip(":") if heads else ""
     previous = ""
     sales = False
+    separate_income = False
+    taxes = {}
+    bank = kind == "income" and "net_interest_income" in year.facts
+    gross_interest = False
+    if kind == "income" and re.fullmatch(r"revenues?,? net of .+", section):
+        section = "revenue"
+    sales_before_costs = (
+        kind == "income"
+        and priority < 2
+        and SALES_LINE.fullmatch(row[0][2])
+        and not EXPENSE_LINE.search(row[0][2])
+    )
     body = chain([row], rows)
     groups = []
-    if kind == "balance":
+    heading_first = False
+    if kind == "balance" or kind == "cash" and "investing activities" in heading:
         body = list(body)
-        groups = [
-            m[1]
-            for cells in body
-            if len(cells) > 1 and (m := _LIABILITY_GROUP.fullmatch(cells[0][2]))
-        ]
+        for split, _, header in heads:
+            if split and (
+                "assets" in heading
+                and header.startswith(
+                    ("liabilities and equity", "equity and liabilities")
+                )
+                or "operating activities" in heading
+                and header.endswith("investing activities")
+            ):
+                body = [
+                    side
+                    for right in (False, True)
+                    for cells in body
+                    if (side := [c for c in cells if (c[0] >= split) == right])
+                ]
+                break
+    if kind == "balance":
+        groups = _balance_groups(body, heading)
         first = groups[0] if groups else "liabilities"
-        if "liabilities" in heading and not _LIABILITY_GROUP.fullmatch(section):
+        if section == "current" and heading.endswith("assets current"):
+            section = "current assets"
+        if (
+            continuation or "liabilities" in heading
+        ) and not _LIABILITY_GROUP.fullmatch(section):
             section = first
-    for cells in body:
+    panel = (
+        next((x for a, _, x in heads if not a and re.fullmatch(r"20\d\d", x)), "")
+        if kind == "income"
+        else ""
+    )
+    total_column = "total" if has_total and kind == "income" and not panel else None
+    if kind == "cash" and "excl." in heading:
+        issuer = lead.rstrip().removesuffix(" consolidated").removesuffix(" condensed")
+    if issuer:
+        labels = defaultdict(list)
+        for a, b, x in heads:
+            labels[a, b].append(x)
+        names = (" ".join(words) for words in labels.values())
+        group = {name for name in names if issuer.endswith(" " + name)}
+        if len(group) != 1:
+            return
+        total_column = group.pop()
+    operating = (
+        kind == "cash"
+        and section.endswith("operating activities")
+        and not re.search(r"\b(?:continuing|discontinued)\b", section)
+    )
+    for cells, following in pairwise(chain(body, [()])):
+        ends_operations = (
+            operating
+            and len(following) == 1
+            and re.search(r"\b(?:investing|financing) activities:?$", following[0][2])
+        )
+        if ends_operations:
+            operating = False
+        if panel and not cells[0][0] and re.fullmatch(r"20\d\d(?: \d+)?", cells[0][2]):
+            panel = cells[0][2][:4]
+            columns.clear()
+            continue
         label_cell = next(
             (
                 cell
                 for cell in cells
-                if len(cell[2]) > 3 and re.search("[a-z]", cell[2])
+                if len(cell[2]) > 3 and re.search("[a-z]{2}", cell[2])
             ),
             None,
         )
         if not label_cell:
+            if sales_before_costs and not sales and SALES_LINE.fullmatch(previous):
+                section = "revenue"
+            if (
+                ends_operations
+                or kind == "cash"
+                and previous.endswith("discontinued operating activities")
+            ):
+                section = "net cash from operating activities"
             if (
                 not cells[0][0]
+                and not (kind == "balance" and _NUMBER.fullmatch(row[0][2]))
                 or section in groups
                 or section
                 not in {
@@ -487,23 +1242,68 @@ def _statement(table, title, start, end, currency, anchored):
                     "revenue",
                     "cost of revenues",
                     "cost of revenue",
+                    "net cash from operating activities",
                 }
             ):
                 continue
             label_cell = (0, 1, section)
             section = ""
         left, right, label = label_cell
+        if kind == "income" and "gain" in label:
+            label = re.sub(r"\( *loss *\) gain|gain \( *loss *\)", "income", label)
+        label = (
+            re.sub(
+                r"\s*\( *(?:notes? )?(?:(?!000)\d[^)]*|[ivx]+)\)+|(?:/\s*)?\((?:loss|income|profit|used in)\)(?:\s*/)?|,",
+                "",
+                label,
+            )
+            .strip(" :*¹²³⁰⁴⁵⁶⁷⁸⁹⁾")
+            .lstrip("-–—\x96\x97 ")
+        )
         label = re.sub(
-            r"\s*\((?:notes? )?(?:\d[^)]*|[ivx]+)\)|/?\((?:loss|income|profit|used in)\)/?|,",
+            r"\s+(?:\d+(?:,\d+)*\)?|\[\s*\d+\])$",
             "",
-            label,
-        ).strip(" :")
-        label = re.sub(r"\s+\d+(?:,\d+)*$", "", " ".join(label.rstrip("-+").split()))
+            " ".join(label.rstrip("-+").split()),
+        )
         if label == "total" and re.fullmatch("total non[- ]?current assets", previous):
             label = "total assets"
+        if kind == "cash":
+            label = re.sub(r"^\((purchases?|acquisitions?)\) ", r"\1 ", label)
+        if kind == "income":
+            label = label.replace("and other comprehensive ", "and comprehensive ")
+            if label.startswith("profits"):
+                label = re.sub(r"^profits\b", "profit", label)
+            if " the " in label:
+                label = re.sub(r" (?:for|of) the (?:periods?|quarter|year)$", "", label)
+                if label == "at the end" and "shares" in previous:
+                    label = previous + " " + label
+                if label in {"income", "profit", "loss"}:
+                    label = "net " + label
+        if label == "shareholders" and previous == "attributable to":
+            label = "net profit attributable to shareholders"
+        if label == "profit" and previous == "total taxes":
+            label = "net profit"
         prior, previous = previous, label
-        if len(cells) == 1:
+        if taxes and label.startswith("deferred income tax"):
+            taxes.clear()
+        if kind == "shares" and "months ended" in label:
+            break
+        if cells[0] == label_cell and (
+            len(cells) == 1 or len(cells) == 2 and cells[1][0] == note_column
+        ):
+            if (
+                section in {"liabilities", "current assets"}
+                or _LIABILITY_GROUP.fullmatch(section)
+            ) and not re.fullmatch(
+                r"(?:non[- ]?)?current(?: liabilities)?|.*(?:assets|liabilities|equity)",
+                label,
+            ):
+                continue
             section = prior if label == "attributable to" else label
+            if label == "current" and prior in {"assets", "liabilities"}:
+                section = "current " + prior
+            if priority == _SUPPLEMENT and ("eps" in label or "per share" in label):
+                kind = "shares"
             if kind == "balance" and label in {
                 "liabilities",
                 "equity and liabilities",
@@ -516,56 +1316,273 @@ def _statement(table, title, start, end, currency, anchored):
             if label in {"total assets", "total equity"}:
                 section = first
             elif group := _LIABILITY_GROUP.fullmatch(label):
-                if group[1] == "current liabilities":
+                heading_first |= label == group[1] and prior in {
+                    "total assets",
+                    "total equity",
+                }
+                if heading_first:
+                    section = group[1]
+                elif group[1] == "current liabilities":
                     section = "non-current liabilities"
                 elif section == "current liabilities" and label_cell[2].endswith(":"):
                     label, section = section, label
                 else:
                     section = "current liabilities"
+            elif (
+                label.startswith("financial liabilities ")
+                and "current" not in section
+                and "liabilities" in section
+            ):
+                section = label
             elif label == "total liabilities":
                 section = ""
-        if label == "property plant and equipment":
+        if kind == "cash" and re.match(
+            r"non[- ]?cash (?:investing|financing)", section
+        ):
+            continue
+        if (
+            kind == "cash"
+            and "financing" in section
+            and label in {"dividends", "cash dividends"}
+        ):
+            label = "dividends paid"
+        if (
+            kind == "cash"
+            and "investing" in section
+            and re.fullmatch(
+                r"(?:\w+ )?propert(?:y|ies) plant and equipment|equipment additions"
+                r"|(?:\w+ )?equipment and improvements to (?:\w+ )?assets",
+                label,
+            )
+        ):
+            cells = [
+                c for c in cells if c[2].startswith(("(", "-", "−")) or c[2] in DASHES
+            ]
+            label = "purchases of property plant and equipment"
+        elif kind == "cash" and prior == "payments" and label == "tangible assets":
+            label = "payments for tangible assets"
+        elif label == "property plant and equipment":
             label = section + " " + label
+        if kind == "charges":
+            label = re.sub(
+                r"(.+) (depreciation|amorti[sz]ation) charges?$", r"\2 of \1", label
+            )
+        elif priority == _SUPPLEMENT:
+            if label.startswith(
+                ("add: amortization of intangible assets", "add: depreciation")
+            ):
+                label = label.removeprefix("add: ")
+                if label.endswith("acquisitions"):
+                    label = label.partition(" resulting from ")[0]
+            elif label == "non-gaap ebitda":
+                label = "adjusted ebitda"
+        if label.endswith(" expense") and "direct_cost:" + label + "s" in year.facts:
+            label += "s"
+        if label == "other amortization" and "intangible_amortization" in year.facts:
+            label = "amortization"
+        if label == "depreciation" and re.search(
+            r"\bdepreciation \(?including amorti[sz]ation\b", title
+        ):
+            label = "depreciation and amortization"
         if kind == "income" and "cost" in label:
             label = cost_label(label)
-        field = fields.fullmatch(label)
-        if not field and priority == 2:
-            field = _CASH.fullmatch(label)
+        if (
+            sales
+            and not bank
+            and priority < 2
+            and (
+                label == "gross margin"
+                and "%" not in section
+                and all("%" not in v for _, _, v in cells)
+                or "gross_profit" in year.facts
+                and ACTIVITY_RESULT.fullmatch(label)
+            )
+        ):
+            label = "gross profit"
+        if bank:
+            if section == "other income" and label in {
+                "total other income",
+                "total non-financial income",
+            }:
+                label = "noninterest income"
+            if re.fullmatch(r"interest income/ ?\(charges\)", label):
+                label = "net interest income"
+            if label.startswith(
+                ("interest earned", "interest income", "total interest income")
+            ):
+                gross_interest = True
+            elif label == "net interest income":
+                gross_interest = False
+            elif (label == "total income" and not gross_interest) or re.fullmatch(
+                BEFORE_CREDIT_LOSSES, label
+            ):
+                label = "revenue"
+            elif (
+                sales
+                and label == "net operating income"
+                or (
+                    not sales
+                    and label == "operating income"
+                    and "operating expenses" not in prior
+                )
+            ):
+                continue
+        if sales_before_costs and EXPENSE_LINE.search(label):
+            sales_before_costs = False
+        combined = sales_before_costs and label == "total operating income"
+        field = (
+            fields.fullmatch("revenue" if combined else label)
+            if kind != "shares"
+            else None
+        )
+        if (
+            not field
+            and sales_before_costs
+            and following
+            and (
+                cells is row
+                or label.endswith(" revenue")
+                and row[0][2] == label.removesuffix(" revenue") + " sales"
+            )
+            and (
+                EXPENSE_LINE.search(following[0][2])
+                or following[0][2] == "other income"
+            )
+        ):
+            field = fields.fullmatch("revenue")
+            combined = True
+        elif not field and priority == 2 and kind == "income":
+            field = _CASH.fullmatch(
+                "operating cash flow" if label == "cash flow from operations" else label
+            )
         part = False
         rank = priority
+        exponent = scale
         if field:
             name = field.lastgroup
+            if kind == "reconciliation" and name != "free_cash_flow":
+                continue
+            if (
+                name == "noncontrolling_income"
+                and label.startswith("non")
+                and (total_column == "total" or "ebitda" in prior)
+                or total_column == "total"
+                and name in CAPEX_LABELS
+                and "cash" not in label
+            ):
+                continue
+            if name == "income_tax" and separate_income and priority != _SUPPLEMENT:
+                continue
+            if name in {"ebit", "ebitda"}:
+                rank = (
+                    label.startswith(("adjusted ", "normalized ", "normalised ")),
+                    priority,
+                )
+            if name == "operating_cash_flow":
+                if (
+                    label in {"operating activities", "operating cash flow"}
+                    and "working capital" not in prior
+                ):
+                    continue
+                net = label.startswith(("net ", "total "))
+                if "continuing" in label:
+                    name = "continuing_operating_cash_flow"
+                elif "discontinued" in label:
+                    name = "discontinued_operating_cash_flow"
+                elif not net and "discontinued" not in prior:
+                    name = "captioned_operating_cash_flow"
+                rank = priority, not net
+            if name == "finance_leases":
+                if not _LIABILITY_GROUP.fullmatch(section):
+                    continue
+                name = (
+                    "current_finance_leases"
+                    if section.startswith("current")
+                    else "noncurrent_finance_leases"
+                )
+            if name == "operating_expenses" and (
+                sales or not section.startswith("operating ")
+            ):
+                continue
+            if name in FINANCE_LABELS and "operating_interest_expense" in year.facts:
+                name = "operating_interest_expense"
+            if name == "parent_equity":
+                if heading.rstrip(":").endswith("net assets") or (
+                    label.startswith(("shareholders", "stockholders"))
+                    and any(r[0][2] == "other comprehensive income" for r in body)
+                ):
+                    continue
+                if re.fullmatch(_NCI, prior):
+                    name = "consolidated_equity"
+            if name == "consolidated_equity":
+                rank = priority, label == "equity"
+            if name == "period_end_cash" and "equivalents" not in label:
+                name, rank = "cash", 2
             if name == "revenue":
                 sales = True
                 rank = (
                     priority,
+                    bool(combined) or label.endswith(WITH_OTHER_INCOME),
+                    order,
                     not (
-                        label.endswith("and other income")
+                        "excise" in prior
+                        or "sales tax" in prior
                         or label.startswith("net ")
-                        and "excise" in prior
+                        and prior.startswith("other ")
+                        and SALES_LINE.fullmatch(prior)
                     ),
+                    not label.startswith("total "),
+                    priority == 2
+                    and not bank
+                    and label.startswith("total net revenue"),
                 )
-            elif name == "cost_of_revenue":
+            elif name in {"cost_of_revenue", "parent_equity"}:
                 rank = priority, not label.startswith("total ")
+            elif (
+                name
+                in {
+                    "gross_profit",
+                    "operating_income",
+                    "pretax_income",
+                    "consolidated_net_income",
+                }
+                and not bank
+            ):
+                sales = False
+            elif name == "productive_asset_purchases":
+                explicit = "cash capital expenditure" in label
+                rank = priority, not (explicit and "investing" in section)
             elif name == "asset_purchase":
+                if EXCLUDED_SPENDING.search(label):
+                    continue
                 name = "capex:" + label.replace(" ", "")
             elif name == "direct_cost":
-                if not sales:
+                if not sales and not (priority < 2 and SALES_LINE.fullmatch(prior)):
                     continue
                 name = "direct_cost:" + label.removeprefix("total ")
             if name in DA_LABELS:
                 rank = _da_quality(label), kind != "cash", priority
                 if name == "cash_flow_da" and kind != "cash":
-                    name = "income_da"
-            if name in {"parent_net_income", "noncontrolling_income"} and (
-                "comprehensive" in section or "comprehensive" in prior
-            ):
+                    name = (
+                        "da_excluding_intangible_amortization"
+                        if priority == _SUPPLEMENT and "other amortization" in label
+                        else "income_da"
+                    )
+            if name in {
+                "parent_net_income",
+                "common_income",
+                "noncontrolling_income",
+            } and ("comprehensive" in section or "comprehensive" in prior):
                 continue
-            if name == "parent_net_income" and prior.endswith(
+            if name in {"parent_net_income", "common_income"} and prior.endswith(
                 ("continuing operations", "discontinued operations")
             ):
                 continue
             if name == "consolidated_net_income":
+                if "and comprehensive" in label and (
+                    separate_income or priority == 2 or "summary of " in lead[-100:]
+                ):
+                    continue
                 if re.match(
                     r"(?:basic |diluted )?(?:earnings|loss|profit) per (?:ordinary |common )?share",
                     section,
@@ -573,6 +1590,57 @@ def _statement(table, title, start, end, currency, anchored):
                     continue
                 if prior.endswith("minority interest"):
                     name = "parent_net_income"
+            if name in {
+                "parent_net_income",
+                "consolidated_net_income",
+                "continuing_income",
+            }:
+                separate_income = True
+        elif kind == "income" and sales and "direct_cost:" + label in year.facts:
+            name = "direct_cost:" + label
+        elif (
+            kind == "cash"
+            and "investing" in section
+            and CAPITAL_IMPROVEMENTS.fullmatch(label)
+        ):
+            name = "capital_improvements"
+        elif kind == "cash" and (
+            "investing" in section
+            and PROJECT_SPENDING.fullmatch(label)
+            or "expenditures" in section
+            and (
+                label.endswith(" project")
+                or "capex:" + label.replace(" ", "") in year.facts
+            )
+        ):
+            name = "capex:" + label.replace(" ", "")
+        elif (
+            kind in {"balance", "income"}
+            and "shares" in label
+            and "average" not in section
+            and _CLOSING_SHARES.fullmatch(label)
+        ):
+            name = "common_shares"
+        elif kind in ("income", "shares"):
+            if label == "basic" and ("average" in prior or "shares" in prior):
+                label = prior + " " + label
+            elif label.startswith("basic") and "average" in section:
+                label = section + " " + label
+            if (
+                "shares" not in label
+                and "common stock outstanding" not in label
+                or not re.search(
+                    r"weighted[ -](?:average|avg\.)|average number of|shares used in (?:computation|calculation)",
+                    label,
+                )
+                and not (label == "basic shares" and "basic and diluted" in title)
+                or "post dilut" in label
+                or "diluted" in label
+                and "basic" not in label
+                and "weighted and diluted" not in label
+            ):
+                continue
+            name = "basic_shares"
         elif kind == "balance":
             label = re.sub(
                 r" net of (?:unamortized |debt )?(?:discount|issuance|debt issuance|financing) costs?.*",
@@ -588,18 +1656,37 @@ def _statement(table, title, start, end, currency, anchored):
                 part = part or "portion" in label or "maturities" in label
                 name = "current_maturities" if part else "debt_current"
             elif re.fullmatch(
-                r"(?:non[- ]?current|long.term)(?: liabilities)?", maturity
+                r"(?:non-? ?current|long.term)(?: liabilities)?", maturity
             ):
+                part = part or maturity.startswith("long") and "liabilities" in section
                 name = "debt_noncurrent"
-            elif maturity == "liabilities" and not part:
-                name = "total_borrowings"
+            elif maturity == "liabilities":
+                name = "additional_borrowings" if part else "total_borrowings"
+            elif maturity.startswith("financial liabilities"):
+                name = "other_borrowings"
+                part = True
             elif "liabilities" in section and (borrowing := borrowing_field(label)):
                 name = borrowing
+                if name == "borrowings_with_leases":
+                    current = (
+                        section.startswith("current") if "current" in section else None
+                    )
+                    name = combined_debt(label, current)
+                    part = False
             else:
                 continue
         else:
             continue
+        if name in {"common_shares", "basic_shares"}:
+            exponent = share_scale(label, text)
+            if exponent is None and re.search(
+                r"except (?:for )?(?:.{0,22} and )?(?:number of |ordinary |common |ads/ordinary )?shares?\b",
+                text,
+            ):
+                exponent = 0
         magnitude = not field or field.lastgroup in _MAGNITUDES
+        loss = re.match(r"(?:(?:net|operating|gross) )?loss(?: |$)", label)
+        reverse = loss and re.search(r"\((?:income|profit|earnings)\)", label_cell[2])
         if name in {"due_liabilities", "debt_noncurrent"}:
             notes = label_cell[2].partition("note")[2]
             if not notes and re.search(r"\d\(\d+\)", cells[1][2]):
@@ -607,23 +1694,51 @@ def _statement(table, title, start, end, currency, anchored):
             refs = re.findall(r"\d+(?:\(\d+\))?", notes)
             if name == "debt_noncurrent":
                 loans.update(refs)
-        for pos, stop, raw in cells:
-            number = _NUMBER.fullmatch(raw)
-            if not number:
+        for pos, _, raw in cells:
+            millions = name in {"common_shares", "basic_shares"} and raw.endswith("m")
+            number = _NUMBER.fullmatch(raw[:-1] if millions else raw)
+            if not number and not (
+                raw in DASHES
+                and (
+                    kind == "cash" or kind == "balance" and (not field or name in _DEBT)
+                )
+                and any(
+                    re.search(
+                        r"\b20\d\d\b",
+                        comparison := " ".join(
+                            h for a, b, h in heads if x < b and y > a
+                        ),
+                    )
+                    and not _OTHER_COLUMN.search(comparison)
+                    for x, y, other in cells
+                    if _NUMBER.fullmatch(other)
+                )
+            ):
                 continue
             if pos not in columns:
-                header = " ".join(x for a, b, x in heads if pos < b and stop > a)
+                header = " ".join(x for a, b, x in heads if a <= pos < b)
+                if total_column and total_column not in header:
+                    columns[pos] = None
+                    continue
+                if panel and header.startswith("total "):
+                    header += " " + panel
+                if kind == "shares" and header == "common" and "preferred" in heading:
+                    header += " " + " ".join(
+                        x for a, b, x in heads if a == pos + 1 and b - a > 1
+                    )
+                if kind == "shares" and (
+                    "diluted" in header
+                    or "preferred" in heading
+                    and "common" not in header
+                ):
+                    continue
                 codes = (
                     currency_codes(header).union(
-                        *(
-                            head_codes.get(x, ())
-                            for a, b, x in heads
-                            if pos < b and stop > a
-                        )
+                        *(head_codes.get(x, ()) for a, b, x in heads if a <= pos < b)
                     )
                     or money
                 )
-                if codes != {currency} and (codes or not anchored):
+                if kind != "shares" and codes != {currency} and (codes or not anchored):
                     columns[pos] = None
                     continue
                 axis = " ".join(
@@ -637,30 +1752,70 @@ def _statement(table, title, start, end, currency, anchored):
                     shared_day,
                 )
             if dates := columns[pos]:
-                value = Decimal(
-                    re.sub("[, ]", "", number[1].replace("–", "-").replace("−", "-"))
-                )
-                if name == "interest_income_expense_net":
+                if name in {
+                    "period_end_cash",
+                    "cash",
+                    "cash_including_restricted",
+                    "common_shares",
+                }:
+                    dates = None, dates[1]
+                if not number:
+                    yield dates, name, Decimal(0), None
+                    continue
+                value = Decimal(number[1].translate(_NUMERIC))
+                if name == "interest_income_expense_net" or (loss and not reverse):
                     value = -abs(value)
                 elif magnitude:
                     value = abs(value)
-                elif "(" in raw:
+                elif ("(" in raw) != bool(reverse):
                     value = -value
-                value = value.scaleb(0 if name.endswith("_eps") else scale)
+                if millions:
+                    value = value.scaleb(6)
+                elif exponent is None:
+                    if name == "common_shares":
+                        continue
+                    reference = year.facts.get("common_shares") or year.facts.get(
+                        "basic_shares"
+                    )
+                    if (
+                        not reference
+                        or not year.start <= dates[1].isoformat() <= year.end
+                    ):
+                        continue
+                    counts = [
+                        count
+                        for power in {0, 3, 6, scale}
+                        if reference / 10
+                        <= (count := value.scaleb(power))
+                        <= reference * 10
+                    ]
+                    if len(counts) != 1:
+                        continue
+                    value = counts[0]
+                elif not name.endswith(("_eps", "_per_share")):
+                    value = value.scaleb(exponent)
                 if name == "due_liabilities":
                     maturities[dates] = (refs, value)
+                elif name == "income_tax":
+                    taxes.setdefault(dates, value)
+                elif name in DEPRECIATION_PARTS:
+                    parts[dates, "depreciation", rank].setdefault(name, value)
                 elif part:
-                    parts[dates, name].setdefault(label, value)
+                    parts[dates, name, rank].setdefault((section, label), value)
                 else:
                     yield dates, name, value, rank
+    for dates, value in taxes.items():
+        yield dates, "income_tax", value, priority
     for dates, (refs, amount) in maturities.items():
         if refs and loans.issuperset(refs):
             yield dates, "current_maturities", amount, priority
-    for (dates, name), amounts in parts.items():
-        yield dates, name, sum(amounts.values()), priority
+    for (dates, name, rank), amounts in parts.items():
+        if name != "depreciation" or "equipment_depreciation" in amounts:
+            yield dates, name, sum(amounts.values()), rank
 
 
 _FLOWS = {
+    *CASH_PARTS,
     "revenue",
     "operating_cash_flow",
     "consolidated_net_income",
@@ -675,6 +1830,83 @@ def needs_cover(document):
         or b":DocumentPeriodEndDate" not in document
         and b":DocumentFiscalPeriodFocus" not in document
     )
+
+
+def complete_interim(summary, statement):
+    if (
+        "total_assets" not in statement.filing.facts
+        or statement.filing.end != summary.filing.end
+    ):
+        return summary
+    if statement.filing.start > summary.filing.start:
+        return summary._replace(quarter=statement.filing)
+    quarter = summary.quarter
+    if summary.filing.start > statement.filing.start:
+        quarter = summary.filing
+    dates = {p[1:3] for p in statement.comparatives}
+    missing = tuple(p for p in summary.comparatives if p[1:3] not in dates)
+    return statement._replace(
+        quarter=statement.quarter or quarter,
+        comparatives=statement.comparatives + missing,
+    )
+
+
+def _tables(document):
+    recent = deque(maxlen=8)
+    declared = frozenset()
+    root = etree.HTML(document)
+    if root is None:
+        return
+    for node in root.iter():
+        tag = node.tag
+        if tag == "table":
+            yield node, " ".join(recent)[-420:], declared
+            continue
+        content = node.text if isinstance(tag, str) else None
+        for part in (content, node.tail):
+            if not part or part.isspace():
+                continue
+            words = " ".join(part.lower().split())
+            if (
+                recent
+                and tag in {"font", "span"}
+                and part is content
+                and part[0].isalpha()
+            ):
+                left = node.getprevious()
+                prefix = (
+                    node.getparent().text if left is None else left.tail or left.text
+                )
+                if prefix and prefix[-1].isalpha():
+                    words = recent.pop() + words
+            recent.append(words)
+            if "all amounts" in words and (
+                statement := re.search(
+                    r"\ball amounts (?:are )?(?:(?:reported|expressed|stated|presented) )?in [^,;:()]{1,40}",
+                    words,
+                )
+            ):
+                declared = declared.union(currency_codes(statement[0]))
+            if "(" not in words:
+                if (
+                    tag == "div"
+                    and _TITLES.fullmatch(words)
+                    and part is content
+                    and "comprehensive" not in words
+                    and "position:absolute" in node.get("style", "")
+                ):
+                    scope = " ".join(recent)
+                    if "consolidated financial " in scope and "notes to" not in scope:
+                        yield node, "consolidated " + words, declared
+                continue
+            if "consolidated " in words:
+                for page in words.split(" | "):
+                    if "consolidated " in page:
+                        yield None, page, declared
+            elif words.startswith("statement") and any(
+                "consolidated basis. " in p[:110] for p in recent
+            ):
+                yield None, "consolidated " + words, declared
 
 
 def read_interim(document, year, start, end, cover=None):
@@ -699,31 +1931,77 @@ def read_interim(document, year, start, end, cover=None):
         return
     periods = defaultdict(dict)
     best = {}
-    recent = deque(maxlen=8)
-    root = etree.HTML(document)
-    if root is None:
-        return
-    for node in root.iter():
-        if node.tag == "table":
-            title = " ".join(recent)[-420:]
-            for dates, name, value, priority in _statement(
-                node, title, start, end, year.currency, "revenue" in year.facts
-            ):
-                ctx = _Context(year.cik, *dates)
-                key = ctx, "income_da" if name == "cash_flow_da" else name
-                if key not in best or priority < best[key][0]:
-                    best[key] = priority, name, value
+    balance_priority = 3
+    balance_page = None
+    for order, (node, title, declared) in enumerate(_tables(document)):
+        if node is None:
+            table = _statement_page(title)
         else:
-            for part in (node.text if isinstance(node.tag, str) else None, node.tail):
-                if part and part.strip():
-                    recent.append(" ".join(part.lower().split()))
+            table = _table(node, title, balance_page)
+        if not table:
+            continue
+        balance_page = None
+        changes = {}
+        for dates, name, value, priority in _statement(
+            table, start, end, year, balance_priority, order, declared
+        ):
+            if name in {"total_assets", "total_liabilities"} and dates[1] == end:
+                balance_page = table[:2]
+                if name == "total_assets":
+                    balance_priority = min(priority, balance_priority)
+            ctx = _Context(year.cik, *dates)
+            key = ctx, "income_da" if name == "cash_flow_da" else name
+            previous = best.get(key)
+            if (
+                previous
+                and (
+                    name == "revenue"
+                    and priority[:2] == previous[0][:2] == (0, False)
+                    or name in {"pretax_income", "consolidated_net_income"}
+                    and previous[0] == 0
+                    and priority < 2
+                )
+                and not reconciles(previous[2], value)
+            ):
+                break
+            if preferred(priority, changes.get(key, previous)):
+                changes[key] = priority, name, value
+        else:
+            best.update(changes)
     for (ctx, _), (_, name, value) in best.items():
         periods[ctx][name] = value
+    for ctx, facts in periods.items():
+        if ctx.start:
+            select_operating_cash_flow(facts)
+            if "income_tax" in facts and "pretax_income" in facts:
+                net = facts.get(
+                    "continuing_income", facts.get("consolidated_net_income")
+                )
+                if net is not None and reconciles(
+                    facts["income_tax"], net, -facts["pretax_income"]
+                ):
+                    facts["income_tax"] = -facts["income_tax"]
     choices = [
         c
         for c, p in periods.items()
-        if c.start and abs((c.end - end).days) <= 7 and p.keys() & _FLOWS
+        if c.start
+        and abs((c.end - end).days) <= 7
+        and any(
+            name
+            not in {"parent_net_income", "consolidated_net_income", "operating_income"}
+            or best[c, name][0] != _SUPPLEMENT
+            for name in p.keys() & _FLOWS
+        )
     ]
     if choices:
         cover = min(choices, key=lambda c: (abs((c.end - end).days), c.start))
-        return _report(cover, periods, year.currency)
+        report = _report(cover, periods, year.currency)
+        return report._replace(
+            quarter=EndDatedQuarter(*report.quarter) if report.quarter else None,
+            comparatives=tuple(
+                EndDatedQuarter(*p)
+                if quarter_span(date.fromisoformat(p.start), date.fromisoformat(p.end))
+                else p
+                for p in report.comparatives
+            ),
+        )

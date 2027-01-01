@@ -3,8 +3,14 @@ from datetime import date
 from decimal import Decimal
 from typing import NamedTuple
 
-LOAN_PARTS = ("secured_debt", "loans_payable", "drawn_credit", "other_borrowings")
-NOTE_FIELDS = ("notes_payable", "unsecured_notes")
+NOTE_FIELDS = {"notes_payable", "unsecured_notes"}
+LOAN_PARTS = {
+    *NOTE_FIELDS,
+    "secured_debt",
+    "loans_payable",
+    "drawn_credit",
+    "other_borrowings",
+}
 
 
 def currency_code(value):
@@ -72,6 +78,10 @@ class Filing(NamedTuple):
         return getattr(self.facts, "currency", "USD")
 
 
+class EndDatedQuarter(Filing):
+    __slots__ = ()
+
+
 class Period(NamedTuple):
     cik: str
     start: str
@@ -95,6 +105,11 @@ class Report(NamedTuple):
 def is_annual(filing):
     days = (date.fromisoformat(filing.end) - date.fromisoformat(filing.start)).days + 1
     return 364 <= days <= 371
+
+
+def quarter_start(end: date, count=1):
+    year, month = divmod(end.year * 12 + end.month - 3 * count, 12)
+    return date(year, month + 1, 1)
 
 
 def quarter_span(start: date, end: date):
