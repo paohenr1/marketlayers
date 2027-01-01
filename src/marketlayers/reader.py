@@ -16,6 +16,7 @@ from .models import (
     Report,
     currency_code,
     quarter_span,
+    quarter_start,
     reconciles,
 )
 
@@ -1645,7 +1646,7 @@ SALES_LINE = re.compile(
     r"(?:[\w. &-]+ )?(?:revenues?|sales)|revenues? from [\w &-]+|rental income"
 )
 EXPENSE_LINE = re.compile(r"\b(?:costs?|expenses?|depreciation|depletion)\b")
-NET_SALES = r"(?:total )?(?:net )?(?:sales|revenues?)(?: from continuing operations| to third parties)?|revenues? from sales"
+NET_SALES = r"(?:total )?(?:net )?(?:sales|revenues?)(?: from continuing operations| to third parties)?|revenues? from sales|sales and other operating revenues"
 WITH_OTHER_INCOME = ("and other income", "and other operating income")
 ACTIVITY_RESULT = re.compile(
     r"(?!(?:other|non|net|adjusted|total) )\w+ operating (?:earnings|income|profit|loss)"
@@ -3028,7 +3029,8 @@ class _Reader:
 
 
 _QUARTER_FIELDS = {
-    "total revenues and other income": "revenue",
+    "gross profit": "gross_profit",
+    "operating income": "operating_income",
     "net income (loss)": "consolidated_net_income",
     "interest expense, net": "interest_income_expense_net",
     "income tax benefit": "income_tax",
@@ -3050,9 +3052,12 @@ _HIDDEN = re.compile(
 )
 
 
-def _quarter_table(table, cover):
+def _quarter_table(table, cover, quarters, annual):
+    tagged = False
     for node in chain(table.iterancestors(), table.iter()):
-        if node.tag == _IX + "nonFraction" or node.get("hidden") is not None:
+        if node.tag == _IX + "nonFraction":
+            tagged = True
+        if node.get("hidden") is not None:
             return {}
         if (
             _HIDDEN.search("".join(node.get("style", "").lower().split()))
@@ -3070,50 +3075,58 @@ def _quarter_table(table, cover):
         rows.pop(0)
     if len(rows) < 4:
         return {}
-    if rows[0][1:2] == ["first quarter"]:
+    year = cover.end.year
+    if rows[0][1:2] and rows[0][1].replace(" ", "") == "firstquarter":
         rows.insert(0, ["quarter"])
     years, (unit, *order) = rows[:2]
+    if unit == "quarter ended":
+        unit, *years = years
     if not re.fullmatch(
         r"\(?(?:in )?millions(?: of dollars)?,? except per[ -](?:common )?share (?:information|amounts|data)\)?",
-        unit,
+        unit.removesuffix("(quarterly amounts unaudited)"),
     ):
         return {}
-    year = cover.end.year
-    forward = [q.removesuffix(" quarter") for q in order] == [
-        "first",
-        "second",
-        "third",
-        "fourth",
-    ]
-    if forward:
-        if years != ["quarter"] or rows[2][0].split("(")[0] != str(year):
+    stacked = years == ["quarter"]
+    order = [q.replace(" ", "") for q in order]
+    if stacked:
+        if rows[2][0].split("(")[0] != str(year):
             return {}
+        width = len(order)
     else:
         headers = [y.removesuffix(" quarters") for y in years]
         if headers not in ([str(year)], [str(year), str(year - 1)]):
             return {}
-        reverse = (
-            ["fourth", "third", "second", "first"],
-            ["4th q", "3rd q", "2nd q", "1st q"],
-        )
-        if not any(order == labels * len(years) for labels in reverse):
+        width = len(order) // len(headers)
+        if order != order[:width] * len(headers):
             return {}
+    if width not in (4, 5) or (tagged and width != 5):
+        return {}
+    if width == 5 and order[4] not in ("year", "fullyear"):
+        return {}
+    labels = [q.removesuffix("quarter") for q in order[:4]]
+    forward = labels == ["first", "second", "third", "fourth"] or labels == [
+        p.end.strftime("%b-%d").lower() for p in reversed(quarters[:4])
+    ]
+    if not forward and labels not in (
+        ["fourth", "third", "second", "first"],
+        ["4thq", "3rdq", "2ndq", "1stq"],
+    ):
+        return {}
     data = {}
+    noncontrolling = any("noncontrolling interests" in row[0] for row in rows)
     offset = 0
     for i, (label, *cells) in enumerate(rows):
-        if forward and not cells and label == str(year - 1):
+        if stacked and not cells and label == str(year - 1):
             offset = 4
             continue
         key = (
             "revenue" if re.fullmatch(NET_SALES, label) else _QUARTER_FIELDS.get(label)
         )
-        if key == "parent_net_income" and any(
-            "noncontrolling interests" in row[0] for row in rows
-        ):
+        if key == "parent_net_income" and noncontrolling:
             key = "consolidated_net_income"
-        if not key or (offset and key not in data):
+        if not key:
             continue
-        if len(data.get(key, ())) != offset or len(cells) != len(order):
+        if len(cells) != len(order):
             return {}
         eps = key.endswith("_eps")
         if eps and rows[i - 1][0] != (
@@ -3122,7 +3135,7 @@ def _quarter_table(table, cover):
             return {}
         pattern = r"-?\d+\.\d{2}" if eps else r"-?(?:\d+|\d{1,3}(?:,\d{3})+)"
         values = []
-        for cell in reversed(cells) if forward else cells:
+        for cell in cells:
             text = re.sub(r"^\(([^()]+)\)$", r"-\1", cell)
             if not re.fullmatch(pattern, text):
                 return {}
@@ -3131,19 +3144,36 @@ def _quarter_table(table, cover):
             values = [-v for v in values]
         elif key == "income_tax" and "pretax_income" not in data:
             values = [abs(v) for v in values]
-        data.setdefault(key, []).extend(values)
+        for j in range(0, len(values), width):
+            group = values[j : j + width]
+            pos = offset + 4 * (j // width)
+            if width == 5:
+                total = group.pop()
+                known = annual.get(year - pos // 4, {})
+                if total != known.get(key):
+                    if key not in {
+                        "parent_net_income",
+                        "consolidated_net_income",
+                    } or total != known.get("continuing_income"):
+                        continue
+                    key = "continuing_income"
+            if len(data.get(key, ())) != pos:
+                if pos:
+                    continue
+                return {}
+            data.setdefault(key, []).extend(reversed(group) if forward else group)
     return data if "revenue" in data else {}
 
 
-def _quarter_summary(doc, cover, contexts):
+def _quarter_summary(doc, cover, resolved):
     headings = doc.xpath(
-        "//text()[contains(., 'Quarterly')]/parent::*"
+        "//text()[contains(., 'uarterly') or contains(., 'QUARTERLY')]/parent::*"
         "[not(ancestor-or-self::*[local-name()='a'])]"
     )
     result = {}
     for heading in headings:
         if not re.fullmatch(
-            r"Quarterly Results|(?:(?:Selected|Supplemental) )?Quarterly Financial Data(?: \(Unaudited\))?",
+            r"Quarterly Results|(?:(?:Selected|Supplemental) )?Quarterly Financial Data(?: \(Unaudited\))?|(?:The )?following tables? presents? (?:summary |selected )?quarterly financial information.*",
             " ".join((heading.text or "").split()),
             re.IGNORECASE,
         ):
@@ -3156,30 +3186,18 @@ def _quarter_summary(doc, cover, contexts):
         table = tables[0]
         if len(tables) > 1 and len(table.findall(".//{*}tr")) <= 2:
             table = tables[1]
-        data = _quarter_table(table, cover)
-        if not data:
-            continue
-        periods_in_year = {
-            c for c in contexts.values() if c.cik == cover.cik and not c.member
-        }
-        span = cover
-        for pos in range(4):
-            q = _quarter(span, periods_in_year)
-            if not q:
-                break
-            span = span._replace(end=q.start - timedelta(days=1))
-            for j in range(pos, len(data["revenue"]), 4):
-                if j >= 4:
-                    if q.start != date(cover.end.year, 10 - 3 * pos, 1):
-                        break
-                    year = cover.end.year - 1
-                    q = _Context(
-                        q.cik, q.start.replace(year=year), q.end.replace(year=year)
-                    )
-                values = {k: v[j] for k, v in data.items() if j < len(v)}
-                if q in result:
-                    return {}
-                result[q] = values
+        annual = {c.end.year: v for c, v in resolved.items() if c.annual}
+        quarters = []
+        end = cover.end
+        for _ in range(8):
+            start = quarter_start(end)
+            quarters.append(_Context(cover.cik, start, end))
+            end = start - timedelta(days=1)
+        data = _quarter_table(table, cover, quarters, annual)
+        for pos, q in enumerate(quarters[: len(data.get("revenue", ()))]):
+            if q in result:
+                return {}
+            result[q] = {k: v[pos] for k, v in data.items() if pos < len(v)}
     return result
 
 
@@ -3220,17 +3238,24 @@ def _read(document, annual_report, currency, view="report", *, period=None):
     if view == "current":
         period = cover
     summaries = []
-    year = cover.end.year
     if (
         view in {"report", "quarter"}
-        and cover.start == date(year, 1, 1)
-        and cover.end == date(year, 12, 31)
+        and cover.annual
+        and cover.start.day == (cover.end + timedelta(days=1)).day == 1
         and currency in units.values()
     ):
         summaries = [
             doc
             for doc, raw in zip(documents, (document, annual_report))
-            if b"Quarterly Financial Data" in raw or b"Quarterly Results" in raw
+            if any(
+                x in raw
+                for x in (
+                    b"Quarterly Financial Data",
+                    b"Quarterly Results",
+                    b"QUARTERLY FINANCIAL DATA",
+                    b"quarterly financial information",
+                )
+            )
         ]
     multiple_currencies = summaries and any(
         unit[:1].isupper() and unit.partition("/")[0] != currency
@@ -3270,7 +3295,7 @@ def _read(document, annual_report, currency, view="report", *, period=None):
     if multiple_currencies and "revenue" not in resolved.get(cover, {}):
         summaries.clear()
     for doc in summaries:
-        for ctx, facts in _quarter_summary(doc, cover, contexts).items():
+        for ctx, facts in _quarter_summary(doc, cover, resolved).items():
             resolved[ctx] = facts | resolved.get(ctx, {})
     if view == "quarter":
         cover = _quarter(cover, resolved)

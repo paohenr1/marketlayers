@@ -615,10 +615,10 @@ Use the fiscal calendar from the annual report and confirm the quarter or
 cumulative period from the column headings. On a regular month-end calendar,
 identify a fiscal year by the year it ends. For example, Q1 FY25 for a March
 year-end closes in June 2024. In fiscal Q1, the quarter and
-year to date cover the same period. If a standalone quarter gives only an
-end date and the preceding cumulative statement for that fiscal year closed
-exactly 13 weeks earlier, start the quarter on the next day. Keep explicitly
-reported start dates. Accept “period ended” with a matching
+year to date cover the same period. If a quarter gives only an end date,
+use the day after the preceding fiscal close when that start falls within
+seven days of the inferred start. Apply this to both current and comparative
+columns. Keep explicitly reported start dates. Accept “period ended” with a matching
 end date and no conflicting duration. For later quarters, the heading must
 distinguish a quarter from a cumulative period. For example, “three quarters
 ended” means nine months. When a statement separates quarter and “up to”
@@ -664,8 +664,13 @@ Keep the reported dates and skip ambiguous matches.
 
 A difference between cumulative amounts and reported quarters does not
 override an individual reported value.
-Keep tagged amounts when a supplemental table disagrees and use the
-table for missing values. Otherwise subtract compatible cumulative
+Keep qualifying tagged amounts when a supplemental table disagrees.
+For missing values, use separately identified quarter columns on the
+regular fiscal calendar. When a row also shows a full-year total, match
+it to the annual statement to establish the row's scope. Keep continuing
+income separate from consolidated income.
+
+Otherwise subtract compatible cumulative
 amounts from the same fiscal year, using the company's actual fiscal dates,
 including 52- and 53-week years.
 
@@ -683,8 +688,10 @@ Apply this fallback only to additive amounts on a compatible basis. Never
 use it for ratios, per-share figures or weighted-average shares.
 
 If a revision makes the cumulative pair incompatible, keep the last
-standalone quarter based on a comparable pair. The four quarters can
-then differ from the revised annual total.
+standalone quarter based on a comparable pair. If a revised quarter
+omits an earlier profit measure, keep the last complete amount with
+its corresponding sales for the margin. Never deduct old costs from
+revised sales. The four quarters can differ from the revised annual total.
 
 Use closing balances directly. When only balances are available, return
 them for a confirmed quarter-end on the regular fiscal calendar. Use the

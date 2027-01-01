@@ -32,6 +32,7 @@ from .models import (
     Report,
     is_annual,
     quarter_span,
+    quarter_start,
     reconciles,
     same_currency,
 )
@@ -284,7 +285,8 @@ def _closing_period(period, years, quarters):
     if not (balances := _closing(period)):
         return
     start = date.fromisoformat(period.start)
-    after = date.fromisoformat(period.end) + timedelta(days=1)
+    end = date.fromisoformat(period.end)
+    after = end + timedelta(days=1)
     months = 12 * (after.year - start.year) + after.month - start.month
     if start.day == after.day == 1 and months in (3, 6, 9, 12):
         if any(
@@ -293,8 +295,7 @@ def _closing_period(period, years, quarters):
             for year in years
         ):
             return
-        y, m = divmod(after.year * 12 + after.month - 1 - 3 * quarters, 12)
-        first = date(y, m + 1, 1)
+        first = quarter_start(end, quarters)
     elif (after - start).days in (91, 182, 273, 364) and any(
         year.start == period.start and _days(year.start, year.end) == 364
         for year in years
@@ -571,6 +572,18 @@ def interim_windows(reports, today=None):
     return windows
 
 
+def _pair_margins(period, prior, added):
+    sales = revenue(period.facts)
+    if sales is None or not prior["revenue"]:
+        return
+    revised = not reconciles(sales, prior["revenue"])
+    for margin, key in _MARGINS.items():
+        if key in added and (
+            margin in period.calculated or revised and margin not in period.facts
+        ):
+            added[margin] = added[key] / prior["revenue"]
+
+
 def _discontinued(facts):
     return (
         "continuing_income" in facts
@@ -590,6 +603,7 @@ class History:
         self.revised = defaultdict(dict)
         self.confirmed = defaultdict(dict)
         self._recasts = defaultdict(set)
+        self._earlier = {}
         applied = set()
         currency_basis = None
         restated = defaultdict(dict)
@@ -654,18 +668,15 @@ class History:
                             changes[k] = basis
                 else:
                     merged = p.facts.copy()
-                if "revenue" in changes and _discontinued(p.facts):
+                if (
+                    "revenue" in changes
+                    and "continuing_income" in p.facts
+                    and _discontinued(merged)
+                ):
                     changes.update(dict.fromkeys(_continuing(merged), basis))
-                    superseded = cost_fields(old) | {"cost_of_revenue"}
-                    if (
-                        "operating_income" in p.facts
-                        or pretax_income(p.facts) is not None
-                    ):
-                        superseded |= _continuing(old) - {
-                            "gross_profit",
-                            "operating_income",
-                        }
-                    for k in superseded - p.facts.keys():
+                    if _quarter_span(*dates):
+                        self._earlier[dates] = old
+                    for k in _continuing(old) - p.facts.keys():
                         merged.pop(k, None)
                 if report.splits:
                     merged.pop("stock_split_ratio", None)
@@ -900,7 +911,7 @@ class History:
         return quarter._replace(calculated=quarter.calculated | missing)
 
     @cached_property
-    def quarterly(self) -> tuple[Period, ...]:
+    def _quarters(self) -> tuple[Period, ...]:
         by_start, quarters, _, periods = self._calendar
         result = []
         for current in periods:
@@ -941,9 +952,33 @@ class History:
                 result.append(quarter)
         return tuple(result)
 
+    @cached_property
+    def quarterly(self) -> tuple[Period, ...]:
+        if not self._earlier:
+            return self._quarters
+        result = list(self._quarters)
+        for i, quarter in enumerate(result):
+            old = self._earlier.get(quarter[1:3])
+            if not old:
+                continue
+            now = _income_amounts(quarter.facts, allow_pretax=True)
+            then = _income_amounts(old, allow_pretax=True)
+            added = {
+                k: then[k]
+                for k in ("gross_profit", "operating_income", "ebit", "ebitda")
+                if now[k] is None and then[k] is not None
+            }
+            if added:
+                _pair_margins(quarter, then, added)
+                result[i] = quarter._replace(
+                    facts=quarter.facts | added,
+                    calculated=quarter.calculated | (added.keys() - old.keys()),
+                )
+        return tuple(result)
+
     def _trailing(self, ends=None, revisions=None):
         by_start, reported, years, periods = self._calendar
-        quarters = self.quarterly if periods else ()
+        quarters = self._quarters
         split_year = years.get(self.annual[0].start) if self.annual else None
         if split_year and not _discontinued(split_year.facts):
             split_year = None
@@ -954,14 +989,16 @@ class History:
                 if q and year.start < q.start <= year.end
             }
             end = earlier.get(year.end)
-            if not revisions and (not end or not _continuing(end.facts)):
-                for p in by_start[year.start]:
-                    if _quarter_span(_next(p.end), year.end) and _discontinued(
-                        year.facts
-                    ) == _discontinued(p.facts):
-                        prior, _ = self._compatible(p, year)
-                        earlier[year.end] = standalone_quarter(year, prior, end)
-                        break
+            for p in by_start[year.start]:
+                first = _next(p.end)
+                if end and first != end.start:
+                    continue
+                if _quarter_span(first, year.end) and _discontinued(
+                    year.facts
+                ) == _discontinued(p.facts):
+                    prior, _ = self._compatible(p, year)
+                    earlier[year.end] = standalone_quarter(year, prior, end)
+                    break
             quarters = (*(earlier[k] for k in sorted(earlier)), *quarters)
         stops = {q.end: i for i, q in enumerate(quarters, 1) if i >= 4}
         amounts = {}
@@ -1007,12 +1044,13 @@ class History:
                     first, blocked = self._compatible(*four)
                     if (
                         blocked
-                        and not revisions
                         and year
                         and _discontinued(year.facts)
                         and all(_discontinued(q.facts) for q in four)
                     ):
                         for k in _continuing(blocked):
+                            if revisions and blocked[k][0] > current.start:
+                                continue
                             basis = self.revised.get(year[1:3], {}).get(k, current[1:3])
                             if not all(
                                 self.confirmed.get(q[1:3], {}).get(k, "") >= basis[0]
@@ -1091,12 +1129,7 @@ class History:
                         added["ebitda"] = fallback + da
                 if not added:
                     continue
-                sales = revenue(latest.facts)
-                if sales is not None and values["revenue"]:
-                    revised = not reconciles(sales, values["revenue"])
-                    for margin, key in _MARGINS.items():
-                        if key in added and (revised or margin in latest.calculated):
-                            added[margin] = added[key] / values["revenue"]
+                _pair_margins(latest, values, added)
                 current = _income_amounts(latest.facts | added)
                 for key, value in amounts.items():
                     if value is not None and value != current[key]:

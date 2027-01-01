@@ -107,6 +107,11 @@ def is_annual(filing):
     return 364 <= days <= 371
 
 
+def quarter_start(end: date, count=1):
+    year, month = divmod(end.year * 12 + end.month - 3 * count, 12)
+    return date(year, month + 1, 1)
+
+
 def quarter_span(start: date, end: date):
     days = (end - start).days + 1
     return 77 <= days <= 105 or days in (112, 119)

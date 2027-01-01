@@ -8,7 +8,7 @@ from itertools import chain, groupby, pairwise
 from lxml import etree
 
 from .metrics import revenue
-from .models import EndDatedQuarter, quarter_span, reconciles
+from .models import EndDatedQuarter, quarter_span, quarter_start, reconciles
 from .reader import (
     _DA_ROW,
     ACTIVITY_RESULT,
@@ -50,7 +50,7 @@ from .reader import (
 _INCOME = _fields(
     **DA_LABELS,
     **FINANCE_LABELS,
-    revenue=rf"{NET_SALES}|(?:total )?operating (?:revenues?(?: \(arising from contracts with customers\))?|sales)|gross revenues?|(?:total|operating) revenues? and (?:other )?income|revenues? from (?:product sales|products and services|(?:\w+ )?operations)|sales and other operating revenues|sales revenues?|turnover",
+    revenue=rf"{NET_SALES}|(?:total )?operating (?:revenues?(?: \(arising from contracts with customers\))?|sales)|gross revenues?|(?:total|operating) revenues? and (?:other )?income|revenues? from (?:product sales|products and services|(?:\w+ )?operations)|sales revenues?|turnover",
     **COST_LABELS,
     gross_profit=r"(?:total )?gross (?:profit|loss)(?: from continuing operations)?",
     ebit=r"(?:(?:adjusted|normali[sz]ed) )?ebit|(?:profit|income|loss) from operations \(ebit\)",
@@ -258,10 +258,6 @@ _OTHER_COLUMN = re.compile(
 )
 
 
-def _quarter_start(end):
-    return date(end.year - (end.month < 3), (end.month - 3) % 12 + 1, 1)
-
-
 def _column(header, start, end, instant, shared_day):
     header = re.sub(
         r"\b(?:three|3)(?:[ -]months?)? (?:and|&) (?:six|nine|6|9)[ -]months?\b",
@@ -336,14 +332,14 @@ def _column(header, start, end, instant, shared_day):
             and day.day == monthrange(day.year, day.month)[1]
             and re.search(r"\b(?:three|3)[ -]months?\b", header)
         ):
-            return _quarter_start(day), day
+            return quarter_start(day), day
         return
     q = round(((end - start).days + 1) / 91)
     if weekly:
         quarter = expected - timedelta(days=90)
         fiscal = start - timedelta(weeks=52 * lag)
     else:
-        quarter = _quarter_start(expected)
+        quarter = quarter_start(expected)
         fiscal = start.replace(year=start.year - lag)
     month = expected.strftime("%b").lower()
     if instant:
@@ -1957,6 +1953,12 @@ def read_interim(document, year, start, end, cover=None):
     if choices:
         cover = min(choices, key=lambda c: (abs((c.end - end).days), c.start))
         report = _report(cover, periods, year.currency)
-        if report.quarter:
-            return report._replace(quarter=EndDatedQuarter(*report.quarter))
-        return report
+        return report._replace(
+            quarter=EndDatedQuarter(*report.quarter) if report.quarter else None,
+            comparatives=tuple(
+                EndDatedQuarter(*p)
+                if quarter_span(date.fromisoformat(p.start), date.fromisoformat(p.end))
+                else p
+                for p in report.comparatives
+            ),
+        )
