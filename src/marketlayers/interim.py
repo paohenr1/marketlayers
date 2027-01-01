@@ -58,15 +58,17 @@ _INCOME = _fields(
     pretax_income=r"(?:(?:net|operating) )?(?:profit|earnings|income|loss)(?: from operations)? before (?:income (?:and \w+ )?)?tax(?:es|ation)?(?: from continuing operations| expense| recovery(?: \(expense\))?)?",
     continuing_income=r"(?:net )?(?:income|profit|loss) from continuing operations",
     consolidated_net_income=(
-        r"(?:consolidated )?net (?:income|loss|earnings|profit)|earnings"
+        r"(?:(?:consolidated|total) )?net (?:income|loss|earnings|profit)|earnings"
         r"|total (?:profit|loss) for the period \(continuing and discontinued\)"
         r"|(?:net income|(?:net )?(?:profit|loss)) after (?:income )?tax(?:es)?"
         r"|(?:net )?(?:income and comprehensive income|loss and comprehensive loss|earnings and comprehensive earnings)"
     ),
+    common_income=r"common shareholders['’] net (?:income|loss|earnings)|(?:net )?(?:income|loss|profit|earnings) attributable to (?:common|ordinary) share(?:s|holders)",
     parent_net_income=r"shareholders['’] net income|(?:net )?(?:profit|income|loss|earnings) attribut(?:able|ed) to (?!.*(?:non.?controlling|minority|ordinary|common|preferred|other equity|hybrid|perpetual)).+|(?:attributable to )?(?:(?:equity )?owners|equity (?:share)?holders) of (?:the )?(?:parent(?: company)?|company)",
     noncontrolling_income=r"(?:(?:net )?(?:income|profit|loss|earnings) attribut(?:able|ed) to )?non.?controlling interests?(?: shareholders)?",
     basic_eps=r"basic (?:earnings|income|loss) per (?:ordinary |common )?share",
-    diluted_eps=r"diluted (?:earnings|income|loss) per (?:ordinary |common )?share",
+    diluted_eps=r"diluted (?:earnings|income|loss) per (?:ordinary |common )?share|eps (?:[-–—\x96\x97] )?diluted",
+    declared_dividend_per_share=r"dividends? per (?:common|ordinary) share declared",
 )
 
 _LIABILITY_GROUP = re.compile(r"(?:total )?((?:non-? ?)?current liabilities)")
@@ -108,8 +110,9 @@ _CASH = _fields(
     **DA_LABELS,
     **CAPEX_LABELS,
     period_end_cash=r"cash(?: and (?:cash )?equivalents)? (?:[-–—] )?(?:(?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)|ending balance)",
-    dividends_paid="(?:cash )?dividends paid(?: to shareholders)?",
-    common_dividends_paid="(?:cash )?dividends paid to (?:common|ordinary) shareholders",
+    dividends_paid=r"(?:(?:cash )?dividends? paid|payments? (?:of|for) dividends|dividend payments)(?: to (?:share|stock)holders| on common and preferred shares)?",
+    common_dividends_paid=r"(?:cash )?dividends? (?:paid to (?:common|ordinary) shareholders|(?:(?:paid )?on|paid to holders of) (?:common|ordinary) shares)",
+    preferred_dividends_paid=r"(?:cash )?dividends? (?:paid )?on (?:preferred|preference) shares",
     operating_cash_flow=(
         r"(?:[a-z][.)] )?(?:total )?(?:net )?cash(?: flows?(?: of (?:continuing|discontinued) operations)?| (?:in|out)flows?(?:/\(outflows?\))?)? "
         r"(?:(?:provided (?:\(used\) )?|generated |used )(?:by|from|in)|from(?:/\(used\) in)?) "
@@ -131,6 +134,7 @@ _MAGNITUDES = {
     "operating_expenses",
     "dividends_paid",
     "common_dividends_paid",
+    "preferred_dividends_paid",
     "total_liabilities",
     "current_liabilities",
     *_DEBT,
@@ -501,6 +505,9 @@ def _table(table, title, previous):
     return title, heads, heading, row, rows, continuation
 
 
+_SUPPLEMENT = 3
+
+
 def _statement(table, start, end, year, balance_priority, order):
     title, heads, heading, row, rows, continuation = table
     text = title + " " + heading
@@ -548,6 +555,11 @@ def _statement(table, start, end, year, balance_priority, order):
             if kind != "balance":
                 return
             priority = 2
+    elif re.search(
+        r"\breconciliation of net (?:income|loss|earnings|profit) to (?:adjusted )?ebitda\b",
+        title[-150:],
+    ):
+        kind, priority, lead, text = "income", _SUPPLEMENT, title, heading
     elif re.match(r"net cash .*\bcontinuing operating activities\b", row[0][2]):
         kind, priority, lead, text = "cash", 1, title, heading
     elif "free cash flow" in title[-150:] and re.match(
@@ -799,6 +811,12 @@ def _statement(table, start, end, year, balance_priority, order):
                 section = label
             elif label == "total liabilities":
                 section = ""
+        if (
+            kind == "cash"
+            and "financing" in section
+            and label in {"dividends", "cash dividends"}
+        ):
+            label = "dividends paid"
         if label == "property plant and equipment":
             label = section + " " + label
         if label == "other amortization" and "intangible_amortization" in year.facts:
@@ -942,11 +960,13 @@ def _statement(table, start, end, year, balance_priority, order):
                 rank = _da_quality(label), kind != "cash", priority
                 if name == "cash_flow_da" and kind != "cash":
                     name = "income_da"
-            if name in {"parent_net_income", "noncontrolling_income"} and (
-                "comprehensive" in section or "comprehensive" in prior
-            ):
+            if name in {
+                "parent_net_income",
+                "common_income",
+                "noncontrolling_income",
+            } and ("comprehensive" in section or "comprehensive" in prior):
                 continue
-            if name == "parent_net_income" and prior.endswith(
+            if name in {"parent_net_income", "common_income"} and prior.endswith(
                 ("continuing operations", "discontinued operations")
             ):
                 continue
@@ -1128,7 +1148,7 @@ def _statement(table, start, end, year, balance_priority, order):
                     if len(counts) != 1:
                         continue
                     value = counts[0]
-                elif not name.endswith("_eps"):
+                elif not name.endswith(("_eps", "_per_share")):
                     value = value.scaleb(exponent)
                 if name == "due_liabilities":
                     maturities[dates] = (refs, value)
@@ -1244,7 +1264,12 @@ def read_interim(document, year, start, end, cover=None):
     choices = [
         c
         for c, p in periods.items()
-        if c.start and abs((c.end - end).days) <= 7 and p.keys() & _FLOWS
+        if c.start
+        and abs((c.end - end).days) <= 7
+        and any(
+            name != "consolidated_net_income" or best[c, name][0] != _SUPPLEMENT
+            for name in p.keys() & _FLOWS
+        )
     ]
     if choices:
         cover = min(choices, key=lambda c: (abs((c.end - end).days), c.start))
