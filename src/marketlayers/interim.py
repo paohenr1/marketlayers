@@ -111,7 +111,8 @@ _BALANCE = _fields(
 _CASH = _fields(
     **DA_LABELS,
     **CAPEX_LABELS,
-    period_end_cash=r"cash(?: and (?:cash )?equivalents)? (?:[-–—] )?(?:(?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)|ending balance)",
+    cash_including_restricted=r"cash cash equivalents and restricted cash (?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)",
+    period_end_cash=r"(?:[a-z][.)] )?(?:total )?cash(?: and (?:cash )?equivalents)? (?:[-–—] )?(?:(?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)|ending balance)",
     dividends_paid=r"(?:(?:cash )?dividends? paid|payments? (?:of|for) dividends|dividend payments)(?: to (?:share|stock)holders| on common and preferred shares)?",
     common_dividends_paid=r"(?:cash )?dividends? (?:paid to (?:common|ordinary) shareholders|(?:(?:paid )?on|paid to holders of) (?:common|ordinary) shares)",
     preferred_dividends_paid=r"(?:cash )?dividends? (?:paid )?on (?:preferred|preference) shares",
@@ -183,7 +184,7 @@ _SCALE = re.compile(
     r"(?P<billion>billion|(?:[$€£]|usd|eur|gbp)\s*bn\b)|\bm\$|million|(?:[$€£]|usd|eur|gbp)\s*m\b"
 )
 _NUMBER = re.compile(
-    r"(?:[($€£¥\s]*)([-–−]?\s*(?:\d{1,3}(?:[ ,]\d{3})+|\d+)(?:\.\d+)?)\)?"
+    r"(?:[($€£¥\s]*)([-–−]?\s*(?:\d{1,3}(?:[ ,]\d ?\d ?\d)+|\d+)(?:\.\d+)?)\)?"
 )
 _CLOSING_SHARES = re.compile(
     r"(?:period.end basic |total )?(?:number of )?(?:\$\d+(?:\.\d+)? )?(?:common |ordinary )?"
@@ -822,7 +823,7 @@ def _statement(table, start, end, year, balance_priority, order):
         a, b, c, d = match.groups()
         shared_day = _MONTHS[a or d], int(b or c)
         if span := re.search(
-            r"\b(?:for|between) (?:the )?((?:three|six|nine|twelve|3|6|9|12)[ -]months?(?: periods?)?|(?:two |three )?quarters?|periods?) $",
+            r"\b(?:for|between) (?:the )?(?:first )?((?:three|six|nine|twelve|3|6|9|12)[ -]months?(?: periods?)?|(?:two |three )?quarters?|periods?) $",
             before[matches[-1].end() :] if matches else before,
         ):
             duration = span[1] + " ended"
@@ -1249,6 +1250,9 @@ def _statement(table, start, end, year, balance_priority, order):
                 name = "debt_noncurrent"
             elif maturity == "liabilities" and not part:
                 name = "total_borrowings"
+            elif maturity.startswith("financial liabilities"):
+                name = "other_borrowings"
+                part = True
             elif "liabilities" in section and (borrowing := borrowing_field(label)):
                 name = borrowing
                 if name == "borrowings_with_leases":
@@ -1321,7 +1325,12 @@ def _statement(table, start, end, year, balance_priority, order):
                     shared_day,
                 )
             if dates := columns[pos]:
-                if name in {"period_end_cash", "cash", "common_shares"}:
+                if name in {
+                    "period_end_cash",
+                    "cash",
+                    "cash_including_restricted",
+                    "common_shares",
+                }:
                     dates = None, dates[1]
                 if not number:
                     yield dates, name, Decimal(0), None

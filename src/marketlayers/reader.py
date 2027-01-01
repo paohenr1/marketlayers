@@ -1291,8 +1291,8 @@ _SECURED_FUNDING = re.compile(
 _DEBT_AT_COST_OR_FAIR_VALUE = re.compile(
     r"(?:Securiti[sz]ationLiabilities|DebtSecuritiesIssued)At(?:Amorti[zs]edCost|FairValue(?:ThroughProfitOrLoss\w*)?)"
 )
-_LIABILITIES = {"LiabilitiesCurrent", "Liabilities"}
 _LIABILITY_TOTALS = {"LiabilitiesCurrent", "LiabilitiesNoncurrent"}
+_LIABILITIES = _LIABILITY_TOTALS | {"Liabilities"}
 _NOTES = re.compile(
     r"(?:(?P<senior>Senior)|Junior|(?:Junior)?Subordinated)(?:Notes|Debentures)(?:AndOtherDebt)?"
 )
