@@ -970,10 +970,6 @@ def _statement(table, start, end, year, balance_priority, order):
         and SALES_LINE.fullmatch(row[0][2])
         and not EXPENSE_LINE.search(row[0][2])
     )
-    if sales_before_costs and (following := next(rows, None)):
-        if EXPENSE_LINE.search(following[0][2]) and not fields.fullmatch(row[0][2]):
-            row[0] = (*row[0][:2], "revenue")
-        rows = chain([following], rows)
     body = chain([row], rows)
     groups = []
     heading_first = False
@@ -1215,7 +1211,19 @@ def _statement(table, start, end, year, balance_priority, order):
             if kind != "shares"
             else None
         )
-        if not field and priority == 2 and kind == "income":
+        if (
+            not field
+            and sales_before_costs
+            and following
+            and (
+                cells is row
+                or label.endswith(" revenue")
+                and row[0][2] == label.removesuffix(" revenue") + " sales"
+            )
+            and EXPENSE_LINE.search(following[0][2])
+        ):
+            field = fields.fullmatch("revenue")
+        elif not field and priority == 2 and kind == "income":
             field = _CASH.fullmatch(
                 "operating cash flow" if label == "cash flow from operations" else label
             )
@@ -1350,6 +1358,8 @@ def _statement(table, start, end, year, balance_priority, order):
                 "continuing_income",
             }:
                 separate_income = True
+        elif kind == "income" and sales and "direct_cost:" + label in year.facts:
+            name = "direct_cost:" + label
         elif kind == "cash" and (
             "investing" in section
             and PROJECT_SPENDING.fullmatch(label)
