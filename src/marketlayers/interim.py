@@ -258,10 +258,20 @@ def _column(header, start, end, instant, shared_day):
     header = re.sub(r"\b(\d\d?)-([a-z]{3})-(\d\d)\b", r"\1 \2 20\3", header)
     header = re.sub(r"\b(?:20 |2[, ]0)(\d\d)\b", r"20\1", header)
     years = set(re.findall(r"(?<!\d)20\d\d(?!\d)", header))
-    if len(years) != 1 or _OTHER_COLUMN.search(header):
-        return
-    year = int(years.pop())
     weekly = start.day != 1 or end.day != monthrange(end.year, end.month)[1]
+    fiscal_label = re.search(r"\b(?:fy|reported f)(\d\d)\b", header)
+    if fiscal_label:
+        if weekly or years and years != {str(end.year)}:
+            return
+        year = 2000 + int(fiscal_label[1])
+        if 1 < start.month <= end.month:
+            year -= 1
+    elif len(years) == 1:
+        year = int(years.pop())
+    else:
+        return
+    if _OTHER_COLUMN.search(header):
+        return
     dates = {(_MONTHS[a or d], int(b or c)) for a, b, c, d in _DAY.findall(header)}
     for a, b in re.findall(r"\b(\d{1,2})[./-](\d{1,2})\b", header):
         dates.update(((int(a), int(b)), (int(b), int(a))))
@@ -311,6 +321,8 @@ def _column(header, start, end, instant, shared_day):
         return (fiscal, day) if dates and q == length else None
     if q == 2 and re.search(r"\b(?:half[- ]year|h1|1h)\b", header):
         return fiscal, day
+    if fiscal_label and (label := re.search(r"\bq([1-4])\b", header)):
+        return (quarter, day) if int(label[1]) == q else None
     if start.month == 1 and not weekly:
         months = ("three", "six", "nine")[q - 1]
         if re.search(
@@ -610,6 +622,11 @@ def _statement(table, start, end, year, balance_priority, order):
             )
         )
     )
+    if row[0][2] in {"as reported", "as reported and comparable"} and re.match(
+        r"(?:adjusted )?(?:net )?(?:revenues?|sales)\b(?! (?:per|from|by)\b)", heading
+    ):
+        row[0] = (*row[0][:2], "revenue")
+        summary = True
     if (
         not matches
         or "reconciliation of basic" in title[-140:]
@@ -674,6 +691,8 @@ def _statement(table, start, end, year, balance_priority, order):
                 title[-150:],
             )
             or summary
+            or re.match(r"(?:q[1-3] |quarter ended |financial summary )", heading)
+            and re.search(r"\b(?:q[1-3] fy|reported f)\d\d\b", heading)
             or "figures in" in heading
             and re.fullmatch(r"total (?:net )?(?:sales|revenues?)", row[0][2])
         ):
