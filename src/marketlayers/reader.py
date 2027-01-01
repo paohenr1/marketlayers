@@ -982,11 +982,11 @@ _ADD = r"(?:(?:payments? for )?(?:purchases?|acquisitions?|additions?|investment
 _RELATED = r"(?:(?:computer |capitalized )?software(?: capitalization| and (?:other )?intangible assets)?|(?:other )?intangibles?(?: assets)?|(?:intangible and )?other assets)"
 _GRANTS = r"(?: net of (?:\w+ )*grants?)?"
 CAPEX_LABELS = {
-    "productive_asset_purchases": r"(?:total )?(?:(?:(?:cash|construction) )?capital (?:expenditures?|project and maintenance expenditures?|investments?)|purchases? of fixed assets|fixed asset additions|cash payments? for capital assets(?: excluding .+)?)",
+    "productive_asset_purchases": r"(?:total )?(?:(?:(?:cash|construction) )?capital (?:expenditures?(?: \(?including (?:expenditures for )?(?:capitalized )?software\)?)?|project and maintenance expenditures?|investments?)|purchases? of fixed assets|fixed asset additions|cash payments? for capital assets(?: excluding .+)?)",
     "ppe_purchases": (
         rf"{_ADD} (?:{_PPE}|tangible (?:fixed )?assets|capital assets){_GRANTS}|{_PPE} (?:expenditures?|additions)"
         rf"|capital expenditures? (?:for|on|[-–] purchase of) {_PPE}"
-        rf"|payments? on {_PPE} acquisitions?"
+        rf"|payments? on {_PPE} acquisitions?|purchases? of (?:\w+ )*equipment and improvements"
     ),
     "combined_capex": (
         rf"(?:net )?{_ADD} (?:{_PPE} (?:and )?{_RELATED}{_GRANTS}(?: net)?"
@@ -998,7 +998,7 @@ CAPEX_LABELS = {
         r"capital expenditures? net|net capital (?:expenditures?|additions)(?: property and equipment)?"
         rf"|net {_ADD} {_PPE}|{_ADD} {_PPE} net(?: (?:\([a-z]\)|[a-z]|of (?:proceeds from )?sales))?|{_PPE} purchases net"
         rf"|net cash flows? from (?:the )?purchase and sale of {_PPE}"
-        rf"|net (?:sale purchase|\(purchase\) sale) of {_PPE}(?: (?:and )?{_RELATED})?"
+        rf"|net (?:sale purchase|\(?purchase\)? sale) of {_PPE}(?: (?:and )?{_RELATED})?"
     ),
 }
 _CAPEX = _fields(**CAPEX_LABELS)
@@ -1007,7 +1007,7 @@ ASSET_PURCHASE = (
     r"|(?:\w+ )?under construction|assets? under development|construction in progress)"
     rf"|{_ADD} (?:{_PPE} and {_RELATED} excluding )?assets under (?:operating )?leases"
     r"|(?:additions to|improvements to) (?:(?:\w+ )*properties|concession assets|(?:mining|mineral|property) interests)"
-    r"|purchases? of (?:\w+ )*equipment and improvements|funding for (?:\w+ )*construction (?:\w+ )*capital expenditures(?: on real estate)?"
+    r"|funding for (?:\w+ )*construction (?:\w+ )*capital expenditures(?: on real estate)?"
     r"|(?:\w+ )*(?:development costs|construction costs|capital (?:project )?expenditures(?: development and redevelopment| other)?)"
     r"|drilling and development|capital expenditures of [\w ]+"
     r"|(?:acquisition and )?development of (?:software|intangible assets)"
@@ -1045,9 +1045,13 @@ def _capital_spending(tag, label, known):
     if label != "capital expenditures" and _NON_CAPEX.search(tag.lower()):
         return
     if (match := _CAPEX.fullmatch(label)) and (
-        match.lastgroup != "net_capex" or tag not in _PURCHASES
+        match.lastgroup != "net_capex" or tag not in _PURCHASES or "sale" in label
     ):
         return match.lastgroup
+    if label.endswith(" business") and (
+        tag in _PURCHASES or _SPENDING_PART.fullmatch(tag)
+    ):
+        return "capex:" + label.replace(" ", "")
     if known and known != "construction_in_progress":
         return
     if tag.lower() == "paymentstoacquirepropertyplantandequipmentnet" or (
@@ -1063,7 +1067,7 @@ def _capital_spending(tag, label, known):
     if _SPENDING_PART.fullmatch(tag) or (
         tag == "PaymentsToAcquireOtherProductiveAssets"
         and re.search(
-            "capital expenditures|renewals|equipment|long lived|software", label
+            "^other$|capital expenditures|renewals|equipment|long lived|software", label
         )
     ):
         return "capex:" + tag.lower()
