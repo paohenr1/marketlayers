@@ -268,7 +268,8 @@ _PARTS = {
     "StatementClassOfStockAxis": {"CommonStockMember": "share_class"},
     "ClassesOfShareCapitalAxis": {"OrdinarySharesMember": "common_shares"},
     "CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis": {
-        "AccumulatedDepreciationAmortisationAndImpairmentMember": "intangible_amortization",
+        "AccumulatedDepreciationAmortisationAndImpairmentMember": "accumulated_da",
+        "AccumulatedDepreciationAndAmortisationMember": "accumulated_da",
     },
     "ClassesOfIntangibleAssetsAndGoodwillAxis": {
         "IntangibleAssetsOtherThanGoodwillMember": "intangible_amortization",
@@ -797,8 +798,10 @@ _EXTENSIONS = (
         "OperatingExpense",
     }
 )
+_ASSET_CLASSES = {"PropertyPlantAndEquipment", "RightofuseAssets"}
 _TAGS = dict.fromkeys(
-    _CONTINUING_SECTIONS
+    _ASSET_CLASSES
+    | _CONTINUING_SECTIONS
     | _EXTENSIONS
     | {
         _PRINCIPAL_SCHEDULE,
@@ -1841,6 +1844,7 @@ class _Reader:
         self.texts = {}
         self.headings = {}
         self.da_headings = {}
+        self.asset_charges = defaultdict(dict)
 
     def heading(self, table):
         if table not in self.headings:
@@ -2095,6 +2099,20 @@ class _Reader:
             ):
                 ctx = ctx._replace(member=member + "#" + tag)
                 name, rank, unit = "unclassified_borrowings", 0, "money"
+            elif member == "accumulated_da":
+                if not ctx.start:
+                    continue
+                label = self.caption(node).removesuffix(" note")
+                if name in DEPRECIATION_PARTS or name == "depreciation":
+                    if "depreciation" not in label or "depletion" in label:
+                        continue
+                elif name != "intangible_amortization":
+                    if not _DA_TAG.search(tag) or not re.fullmatch(
+                        DA_LABELS["intangible_amortization"], label
+                    ):
+                        continue
+                    name, rank, unit = "intangible_amortization", 0, "money"
+                ctx = ctx._replace(member="")
             elif member == "other_borrowings":
                 if ctx.start or not tag.startswith("FinancialLiabilitiesAt"):
                     continue
@@ -2737,7 +2755,14 @@ class _Reader:
                 )
                 part = True
             if name in DEPRECIATION_PARTS:
-                classified["depreciation"].setdefault(name, (rank, value))
+                if (
+                    ctx.end in self.split_assets
+                    and tag.removeprefix("Depreciation") in _ASSET_CLASSES
+                    and _in_note(node)
+                ):
+                    self.asset_charges[ctx].setdefault(name, value)
+                else:
+                    classified["depreciation"].setdefault(name, (rank, value))
             elif part:
                 classified[name][tag] = rank, value
             else:
@@ -2757,6 +2782,7 @@ class _Reader:
 
     def amounts(self, doc, contexts, cover, units, period):
         statements = defaultdict(list)
+        assets = defaultdict(set)
         for ctx, node, tag, name, rank, value in self.facts(
             doc, contexts, cover, units, period
         ):
@@ -2780,6 +2806,10 @@ class _Reader:
                 yield ctx, name, (0, value)
                 continue
             table = next(node.iterancestors("{*}table"), None)
+            if tag in _ASSET_CLASSES:
+                if table is not None and not _in_note(node):
+                    assets[ctx, table].add(tag)
+                continue
             if member in _SHARE_COLUMNS:
                 if table is None:
                     continue
@@ -2872,6 +2902,12 @@ class _Reader:
                     yearly = matches[0]
                     columns = {_column_end(r[1]) for r in yearly} - {None}
                     yearly.extend(r for r in rows if _column_end(r[1]) in columns)
+        self.split_assets = {
+            ctx.end
+            for (ctx, table), classes in assets.items()
+            if classes == _ASSET_CLASSES
+            and _BALANCE <= {row[0] for row in statements.get((ctx, table), ())}
+        }
         self.net_periods = {
             ctx
             for (ctx, table), rows in statements.items()
@@ -2904,6 +2940,9 @@ class _Reader:
                 rows = notes
             yield from self.select(ctx, table, rows)
 
+        for ctx, charges in self.asset_charges.items():
+            if "equipment_depreciation" in charges:
+                yield ctx, "depreciation", (2, sum(charges.values()))
         for table, periods in self.pending.items():
             if periods:
                 yield from _activity_costs(

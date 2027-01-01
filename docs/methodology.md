@@ -260,9 +260,13 @@ income statement, then the notes. Stop at the first qualifying amount.
 2. Depreciation, depletion and amortization.
 3. Depreciation, amortization and accretion.
 4. Depreciation, amortization and other charges, such as decommissioning.
-5. Sum non-overlapping components. When one table separates depreciation
-   of owned equipment and right-of-use assets, count each once. A lease
-   charge in another table may already be included in equipment depreciation.
+5. Sum non-overlapping components. Count equipment and right-of-use
+   depreciation once each when a table separates the charges. For charges
+   in separate notes, require distinct asset classes on the same balance
+   sheet and matching depreciation tags for each class. Otherwise the
+   equipment charge may already include lease depreciation. In a schedule
+   of accumulated charges, use only the expense for the period. Exclude
+   opening and closing balances and impairment.
    When depletion is reported together
    with depreciation or amortization, use that pair even if the third
    component is missing. A pair that includes accretion can also qualify.

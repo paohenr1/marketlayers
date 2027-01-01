@@ -9,6 +9,7 @@ from lxml import etree
 
 from .models import EndDatedQuarter, quarter_span, reconciles
 from .reader import (
+    _DA_ROW,
     ACTIVITY_RESULT,
     ASSET_PURCHASE,
     BEFORE_CREDIT_LOSSES,
@@ -845,6 +846,14 @@ def _statement(table, start, end, year, balance_priority, order, declared):
         text, rows = heading, ()
     elif (
         not matches
+        and "equipment" in title[-160:]
+        and re.search(
+            r" (?:impairment|depreciation|amorti[sz]ation) charges?$", row[0][2]
+        )
+    ):
+        kind, priority, lead, text = "charges", _SUPPLEMENT, title, heading
+    elif (
+        not matches
         and heading.endswith(row[0][2] + " reconciliation")
         and _INCOME.fullmatch(row[0][2])
     ):
@@ -945,9 +954,12 @@ def _statement(table, start, end, year, balance_priority, order, declared):
             return
         kind = "income"
         priority = 2
-    fields = {"balance": _BALANCE, "cash": _CASH, "reconciliation": _CASH}.get(
-        kind, _INCOME
-    )
+    fields = {
+        "balance": _BALANCE,
+        "cash": _CASH,
+        "reconciliation": _CASH,
+        "charges": _DA_ROW,
+    }.get(kind, _INCOME)
     scope = lead[-70:]
     if priority == 1 and len(lead) > len(title):
         context = title[: matches[0].start()]
@@ -1283,7 +1295,11 @@ def _statement(table, start, end, year, balance_priority, order, declared):
             label = "payments for tangible assets"
         elif label == "property plant and equipment":
             label = section + " " + label
-        if priority == _SUPPLEMENT:
+        if kind == "charges":
+            label = re.sub(
+                r"(.+) (depreciation|amorti[sz]ation) charges?$", r"\2 of \1", label
+            )
+        elif priority == _SUPPLEMENT:
             if label.startswith(
                 ("add: amortization of intangible assets", "add: depreciation")
             ):
