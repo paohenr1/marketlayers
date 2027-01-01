@@ -607,7 +607,12 @@ CURRENT_LOANS = (
 )
 _COMBINED = re.compile(CURRENT_LOANS)
 CASH_TOTAL = r"(?:total )?cash and (?:cash )?equivalents?"
+CASH_WITH_RESTRICTIONS = rf"(?:cash cash equivalents and restricted cash|{CASH_TOTAL} \(including restricted cash\))"
 _STATEMENT_ROWS = {
+    BALANCE_TAGS["cash_including_restricted"] + "ContinuingOperations": (
+        "cash_including_restricted",
+        CASH_WITH_RESTRICTIONS,
+    ),
     BALANCE_TAGS["cash_including_restricted"]: ("reported_cash_balance", CASH_TOTAL),
     BALANCE_TAGS["cash_including_restricted"]
     + "IncludingDisposalGroupAndDiscontinuedOperations": (
