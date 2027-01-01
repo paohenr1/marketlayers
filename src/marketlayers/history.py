@@ -484,6 +484,10 @@ def _reclassify(periods, p, old, merged):
                 if word != "and"
             } and reconciles(facts[target], *(old[k] for k in removed)):
                 _combine(periods, target, removed)
+    elif facts.get("cost_of_revenue") and "cost_of_revenue" not in old:
+        prior = cost_fields(old)
+        if len(prior) == 1 and (part := prior.pop()).startswith("direct_cost:"):
+            pairs = (*pairs, (part, "cost_of_revenue"))
     removed = {
         k
         for k in old.keys() - facts.keys()
@@ -522,6 +526,8 @@ def _reclassify(periods, p, old, merged):
             if end > p.end or start < p.start and not source.startswith("direct_cost:"):
                 continue
             if source in earlier.facts and target not in earlier.facts:
+                if target == "cost_of_revenue" and len(cost_fields(earlier.facts)) != 1:
+                    continue
                 earlier.facts[target] = earlier.facts.pop(source)
 
 
