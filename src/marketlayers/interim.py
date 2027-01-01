@@ -3,7 +3,7 @@ from calendar import month_abbr, monthrange
 from collections import defaultdict, deque
 from datetime import date, timedelta
 from decimal import Decimal
-from itertools import chain, groupby
+from itertools import chain, groupby, pairwise
 
 from lxml import etree
 
@@ -488,8 +488,75 @@ def _month_end(heads, start, end):
         heads[i] = (*heads[i][:2], f"{day} {month_abbr[end.month].lower()} {year}")
 
 
+def _positioned_rows(title):
+    dates = []
+    spans = []
+    left = label = None
+    values = []
+    for cell in title.itersiblings("div"):
+        pos = re.search(
+            r"left:(\d+(?:\.\d+)?)px;top:(\d+(?:\.\d+)?)px", cell.get("style", "")
+        )
+        if not pos:
+            continue
+        x, y = float(pos[1]), pos[2]
+        text = " ".join("".join(cell.itertext()).lower().split())
+        if not text:
+            continue
+        if left is None:
+            if _MONEY.match(text) and _SCALE.search(text):
+                left, level, units = x, y, text
+            elif text in ("for the quarter ended", "year-to-date"):
+                spans.append(text)
+            else:
+                return
+        elif y == level:
+            if re.fullmatch(r"\d\d?\.\d\d?\.\d\d", text):
+                dates.append((x, text))
+            elif text != "note":
+                return
+        elif x == left:
+            if label is None:
+                if len(dates) < 2:
+                    return
+                if not spans:
+                    spans = [""]
+                if sum(day == dates[0][1] for _, day in dates) != len(spans):
+                    return
+                gap = min(b[0] - a[0] for a, b in pairwise(dates)) / 2
+                periods = []
+                for i, (_, day) in enumerate(dates):
+                    if not i or day == dates[0][1]:
+                        span = spans.pop(0)
+                    periods.append((i + 1, i + 2, f"{span} {day}".strip()))
+                if gap <= 0 or len({p for _, _, p in periods}) != len(dates):
+                    return
+                yield [(0, 1, units), *periods]
+            elif label and len(values) == len(dates):
+                yield [(0, 1, label), *values]
+            if text == "liabilities":
+                yield [(0, 1, text)]
+            label = text
+            values = []
+        elif label and x >= dates[0][0] - gap:
+            if not values:
+                line = y
+            if y == line:
+                k = len(values)
+                if (
+                    k >= len(dates)
+                    or abs(dates[k][0] - x) >= gap
+                    or not (text in DASHES or _NUMBER.fullmatch(text))
+                ):
+                    label = ""
+                else:
+                    values.append((k + 1, k + 2, text))
+    if label and len(values) == len(dates):
+        yield [(0, 1, label), *values]
+
+
 def _table(table, title, previous):
-    rows = _rows(table)
+    rows = _rows(table) if table.tag == "table" else _positioned_rows(table)
     heads = []
     for row in rows:
         if any(re.search("[a-z]", x) for _, _, x in row) and any(
@@ -1449,6 +1516,16 @@ def _tables(document):
             else:
                 recent.append(words)
             if "(" not in words:
+                if (
+                    node.tag == "div"
+                    and _TITLES.fullmatch(words)
+                    and part == node.text
+                    and "comprehensive" not in words
+                    and "position:absolute" in node.get("style", "")
+                ):
+                    scope = " ".join(recent)
+                    if "consolidated financial " in scope and "notes to" not in scope:
+                        yield node, "consolidated " + words
                 continue
             if "consolidated " in words:
                 for page in words.split(" | "):
