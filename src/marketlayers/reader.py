@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from lxml import etree
 
+from .metrics import _CAPEX_PARTS
 from .models import (
     LOAN_PARTS,
     NOTE_FIELDS,
@@ -493,7 +494,16 @@ def _cover(metadata, contexts):
     return cover, interim_cover
 
 
+def preferred(rank, previous):
+    return previous is None or (
+        rank is not None and (previous[0] is None or rank < previous[0])
+    )
+
+
 def select_operating_cash_flow(facts):
+    cash = facts.pop("captioned_operating_cash_flow", None)
+    if cash is not None and "discontinued_operating_cash_flow" not in facts:
+        facts.setdefault("operating_cash_flow", cash)
     if "operating_cash_flow" in facts or not CASH_PARTS <= facts.keys():
         for field in CASH_PARTS:
             facts.pop(field, None)
@@ -521,9 +531,6 @@ def _resolve(candidates):
             result["cash_including_restricted"] = balance
         else:
             result["cash_and_equivalents"] = balance
-    cash = result.pop("captioned_operating_cash_flow", None)
-    if cash is not None and "discontinued_operating_cash_flow" not in result:
-        result.setdefault("operating_cash_flow", cash)
     select_operating_cash_flow(result)
     short = result.pop("short_term_total", None)
     if short is not None and short != result.get("current_maturities"):
@@ -1671,7 +1678,33 @@ def _column_end(node):
     return end
 
 
-def _debt_dashes(node, columns):
+_CASH_ROWS = {
+    *CASH_PARTS,
+    *CAPEX_LABELS,
+    *_CAPEX_PARTS,
+    *DA_LABELS,
+    "operating_cash_flow",
+    "investing_cash_flow",
+    "financing_cash_flow",
+    "free_cash_flow",
+    "exchange_rate_effect",
+    "common_dividends_paid",
+    "dividends_paid",
+    "preferred_dividends_paid",
+}
+_DASH_ROWS = _DEBT_ROWS | _CASH_ROWS
+_DASH_TAGS = {k for k, (name, _, _) in _TAGS.items() if name in _DASH_ROWS}
+_CASH_DATES = _EARNINGS | _OPERATING_TOTALS | _INVESTING_TOTALS
+_DASH_PREFIXES = (
+    "Payments",
+    "Purchase",
+    "Acquisition",
+    "CommercialPaper",
+    "FinanceLease",
+)
+
+
+def _row_dashes(node, columns):
     for cell in next(node.iterancestors("{*}tr"), ()):
         if (
             "".join(cell.itertext()).strip() in DASHES
@@ -1708,7 +1741,7 @@ class _Reader:
         self.leases = defaultdict(dict)
         self.lease_locations = lease_locations
         self.net_tables = set()
-        self.balance_dates = {}
+        self.columns = {}
         self.pending = defaultdict(set)
         self.texts = {}
         self.headings = {}
@@ -1761,20 +1794,20 @@ class _Reader:
                     )
                 ):
                     if (
-                        ctx.start
-                        or member
-                        or not self.balance_dates
+                        member
+                        or not self.columns
                         or not (
-                            _BORROWING_TAG.search(tag)
-                            or tag.startswith(("CommercialPaper", "FinanceLease"))
+                            tag in _DASH_TAGS
+                            or _BORROWING_TAG.search(tag)
+                            or tag.startswith(_DASH_PREFIXES)
                         )
                     ):
                         continue
-                    columns = self.balance_dates.get(
+                    columns = self.columns.get(
                         next(node.iterancestors("{*}table"), None)
                     )
                     if not columns or not (
-                        dash := next(_debt_dashes(node, columns), None)
+                        dash := next(_row_dashes(node, columns), None)
                     ):
                         continue
             namespace = None
@@ -1897,7 +1930,7 @@ class _Reader:
                     investing.add(ctx)
                 elif tag in _INVESTING_TOTALS:
                     investing.discard(ctx)
-                elif ctx in investing and (
+                elif (dash or ctx) in investing and (
                     spending := _capital_spending(tag, self.caption(node), name)
                 ):
                     name, rank, unit = spending, -1, "money"
@@ -2032,8 +2065,15 @@ class _Reader:
                 scale = share_scale(label, self.heading(table))
             if (value := _number(node, scale)) is not None:
                 if dash:
-                    if name in _DEBT_ROWS:
-                        yield dash, node, tag, name, 2, Decimal(0)
+                    if name in _DASH_ROWS or rank == -1:
+                        yield (
+                            dash,
+                            node,
+                            tag,
+                            name,
+                            None if ctx.start else 2,
+                            Decimal(0),
+                        )
                     continue
                 if rank == -1 or name in CAPEX_LABELS or member == "treasury_shares":
                     value = abs(value)
@@ -2125,6 +2165,10 @@ class _Reader:
                 current = tag == "LiabilitiesNoncurrent"
             if tag in _ISSUANCE_COSTS:
                 before_costs = False
+                continue
+            if rank is None:
+                if primary or cash_sections:
+                    yield ctx, name, (None, value)
                 continue
             if rank == -1:
                 if tag in _PURCHASES or not _INVESTING_BOUNDARIES.isdisjoint(tags):
@@ -2558,14 +2602,20 @@ class _Reader:
                 elif table is not None:
                     self.components[ctx, table][name].append((member, value))
                 continue
-            if not ctx.start and table is not None:
-                if tag == "Assets" and (col := _column_end(node)):
-                    self.balance_dates.setdefault(table, {})[col] = ctx
-                elif not period and name in _DEBT_ROWS and table in self.balance_dates:
-                    for target in _debt_dashes(node, self.balance_dates[table]):
+            if table is not None:
+                if (tag == "Assets" or tag in _CASH_DATES) and (
+                    col := _column_end(node)
+                ):
+                    self.columns.setdefault(table, {})[col] = ctx
+                if (
+                    not period
+                    and table in self.columns
+                    and (name in _DASH_ROWS or rank == -1)
+                ):
+                    for target in _row_dashes(node, self.columns[table]):
                         if target != ctx:
                             statements[target, table].append(
-                                (tag, node, name, 2, Decimal(0))
+                                (tag, node, name, None if ctx.start else 2, Decimal(0))
                             )
             if (
                 table is None
@@ -2850,7 +2900,7 @@ def _read(document, annual_report, currency, view="report", *, period=None):
                     raise ValueError("Conflicting stock split ratios")
             else:
                 fields = periods[ctx]
-                if name not in fields or candidate[0] < fields[name][0]:
+                if preferred(candidate[0], fields.get(name)):
                     fields[name] = candidate
         if reader.foreign_revenue:
             summaries.clear()

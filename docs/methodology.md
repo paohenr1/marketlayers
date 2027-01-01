@@ -19,6 +19,12 @@ Unless a metric specifies otherwise, use the first qualifying value in this orde
 5. **Unavailable.** If no meaningful value remains, leave only that result
    missing. A missing amount is distinct from a reported zero.
 
+Prefer explicit numbers. On a debt or cash flow row, treat a dash in a
+dated amount column as zero only when the same row gives a number for
+another date. This includes capital spending and discontinued operations.
+Leave empty cells missing. A percentage or change column cannot supply
+the comparison.
+
 Match the issuer, period, financial scope, units and applicable ownership basis.
 Identify each disclosure from its place in the statement, standard tags and
 dimensions. Use a small shared vocabulary of financial concepts when those
@@ -281,6 +287,9 @@ understate both. If none qualifies, leave D&A missing.
 | `current_ratio` | Current assets divided by current liabilities |
 | `cash_ratio` | Unrestricted cash and equivalents divided by current liabilities |
 
+Use the final operating cash flow total. A subtotal before tax or interest
+payments cannot replace a later net amount or complete split.
+
 If the primary cash flow statement explicitly labels a continuing-operations
 tag as total operating cash flow, use that amount when no conventional total
 or split is reported. Identify the statement by its investing and financing
@@ -304,7 +313,8 @@ investments.
 
 Without a qualifying total, add the magnitudes of available, non-overlapping
 cash spending on productive assets, construction, development and improvements.
-One component is enough, including a reported zero. When the investing
+One component is enough, including a reported zero. Zero purchases in one
+category do not cancel spending reported in another. When the investing
 section splits spending by asset type or consolidated entity, use distinct
 components only in the absence of a qualifying total. Keep separate
 purchases distinct with `capex:<concept>`. Use the lowercase tag for
@@ -379,10 +389,6 @@ On a balance sheet without current liability subtotals, include distinct
 borrowings shown alongside long-term debt. Assign an amount to a maturity
 only when the statement identifies it. Other separate balances contribute
 to total debt as `additional_borrowings`.
-
-Prefer explicit amounts. Treat a dash in a dated debt cell as zero when
-the same row shows a numeric comparison for another date. Leave empty
-cells missing.
 
 Include finance leases only where they are outside the reported borrowing
 amounts. If the same nonzero lease category is shown both inside debt and

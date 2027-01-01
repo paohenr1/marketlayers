@@ -150,8 +150,9 @@ def _da(facts):
         return facts["depreciation_and_depletion"] + (amort or 0)
     if "depletion_and_amortization" in facts:
         return facts["depletion_and_amortization"]
-    if depreciation is None and amort is None:
+    if not depreciation and amort is None:
         return _sum_available(
+            depreciation,
             facts.get("finance_lease_depreciation"),
             facts.get("software_amortization"),
             facts.get("other_amortization"),
@@ -187,23 +188,16 @@ def cash_flows(facts, capex=None):
     if operating is None:
         return None, None
     if capex is None:
-        capex = _first(
-            facts,
-            "productive_asset_purchases",
-            "ppe_purchases",
-            "net_capex",
-            "combined_capex",
-        )
-    if capex is None:
-        parts = [
-            abs(v)
-            for k, v in facts.items()
-            if k in _CAPEX_PARTS or k.startswith("capex:")
-        ]
-        if not parts:
-            return operating, None
-        capex = sum(parts)
-    return operating, operating - abs(capex)
+        purchases = _first(facts, "productive_asset_purchases", "ppe_purchases")
+        capex = purchases or _first(facts, "net_capex", "combined_capex")
+        if capex is None:
+            parts = [
+                abs(v)
+                for k, v in facts.items()
+                if k in _CAPEX_PARTS or k.startswith("capex:")
+            ]
+            capex = sum(parts) if parts else purchases
+    return operating, operating - abs(capex) if capex is not None else None
 
 
 def cash(facts):

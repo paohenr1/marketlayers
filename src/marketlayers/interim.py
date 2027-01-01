@@ -35,6 +35,7 @@ from .reader import (
     borrowing_field,
     combined_debt,
     cost_label,
+    preferred,
     read_report,
     select_operating_cash_flow,
     share_scale,
@@ -58,10 +59,11 @@ _INCOME = _fields(
     continuing_income=r"(?:net )?(?:income|profit|loss) from continuing operations",
     consolidated_net_income=(
         r"(?:consolidated )?net (?:income|loss|earnings|profit)|earnings"
+        r"|total (?:profit|loss) for the period \(continuing and discontinued\)"
         r"|(?:net income|(?:net )?(?:profit|loss)) after (?:income )?tax(?:es)?"
         r"|(?:net )?(?:income and comprehensive income|loss and comprehensive loss|earnings and comprehensive earnings)"
     ),
-    parent_net_income=r"(?:net )?(?:profit|income|loss|earnings) attribut(?:able|ed) to (?!.*(?:non.?controlling|minority|ordinary|common|preferred|other equity|hybrid|perpetual)).+|(?:attributable to )?(?:(?:equity )?owners|equity holders) of (?:the )?(?:parent(?: company)?|company)",
+    parent_net_income=r"(?:net )?(?:profit|income|loss|earnings) attribut(?:able|ed) to (?!.*(?:non.?controlling|minority|ordinary|common|preferred|other equity|hybrid|perpetual)).+|(?:attributable to )?(?:(?:equity )?owners|equity (?:share)?holders) of (?:the )?(?:parent(?: company)?|company)",
     noncontrolling_income=r"(?:(?:net )?(?:income|profit|loss|earnings) attribut(?:able|ed) to )?non.?controlling interests?(?: shareholders)?",
     basic_eps=r"basic (?:earnings|income|loss) per (?:ordinary |common )?share",
     diluted_eps=r"diluted (?:earnings|income|loss) per (?:ordinary |common )?share",
@@ -106,12 +108,13 @@ _CASH = _fields(
     **DA_LABELS,
     **CAPEX_LABELS,
     period_end_cash=r"cash(?: and (?:cash )?equivalents)? (?:[-–—] )?(?:(?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)|ending balance)",
-    dividends_paid="(?:cash )?dividends paid",
+    dividends_paid="(?:cash )?dividends paid(?: to shareholders)?",
+    common_dividends_paid="(?:cash )?dividends paid to (?:common|ordinary) shareholders",
     operating_cash_flow=(
-        r"(?:[a-z][.)] )?(?:total )?(?:net )?cash(?: flows?| (?:in|out)flows?(?:/\(outflows?\))?)? "
+        r"(?:[a-z][.)] )?(?:total )?(?:net )?cash(?: flows?(?: of (?:continuing|discontinued) operations)?| (?:in|out)flows?(?:/\(outflows?\))?)? "
         r"(?:(?:provided (?:\(used\) )?|generated |used )(?:by|from|in)|from(?:/\(used\) in)?) "
         r"(?:(?:continuing|discontinued) )?operating activities"
-        r"(?: (?:of|from) (?:continuing|discontinued) operations)?"
+        r"(?: (?:of|from|[-–—]) (?:continuing|discontinued) operations)?"
         r"|(?:net )?cash provided by operations|(?:net )?operating cash flows?(?: attributable to discontinued operations)?|(?:total )?operating activities"
     ),
     free_cash_flow=r"free cash flow(?: \(non-(?:u\.s\. )?gaap(?: measure)?\))?",
@@ -127,6 +130,7 @@ _MAGNITUDES = {
     "interest_expense",
     "operating_expenses",
     "dividends_paid",
+    "common_dividends_paid",
     "total_liabilities",
     "current_liabilities",
     *_DEBT,
@@ -229,6 +233,11 @@ _MONTH = rf"({'|'.join(_MONTHS)})[a-z]*"
 _DAY = re.compile(rf"\b{_MONTH}\.?\s*(\d{{1,2}})\b|\b(?:at)?(\d{{1,2}})\s*{_MONTH}\b")
 
 
+_OTHER_COLUMN = re.compile(
+    r"%|change|(?<!retrospectively )adjusted|pro forma|segment|constant currency|\bvs\b"
+)
+
+
 def _column(header, start, end, instant, shared_day):
     header = re.sub(
         r"\b(?:three|3)(?:[ -]months?)? (?:and|&) (?:six|nine|6|9)[ -]months?\b",
@@ -242,10 +251,7 @@ def _column(header, start, end, instant, shared_day):
     header = re.sub(r"\b(\d\d?)-([a-z]{3})-(\d\d)\b", r"\1 \2 20\3", header)
     header = re.sub(r"\b(?:20 |2[, ]0)(\d\d)\b", r"20\1", header)
     years = set(re.findall(r"(?<!\d)20\d\d(?!\d)", header))
-    if len(years) != 1 or re.search(
-        r"%|change|(?<!retrospectively )adjusted|pro forma|segment|constant currency|\bvs\b",
-        header,
-    ):
+    if len(years) != 1 or _OTHER_COLUMN.search(header):
         return
     year = int(years.pop())
     weekly = start.day != 1 or end.day != monthrange(end.year, end.month)[1]
@@ -672,7 +678,16 @@ def _statement(table, start, end, year, balance_priority, order):
             continuation or "liabilities" in heading
         ) and not _LIABILITY_GROUP.fullmatch(section):
             section = first
+    panel = (
+        next((x for a, _, x in heads if not a and re.fullmatch(r"20\d\d", x)), "")
+        if kind == "income"
+        else ""
+    )
     for cells in body:
+        if panel and not cells[0][0] and re.fullmatch(r"20\d\d(?: \d+)?", cells[0][2]):
+            panel = cells[0][2][:4]
+            columns.clear()
+            continue
         label_cell = next(
             (
                 cell
@@ -826,11 +841,14 @@ def _statement(table, start, end, year, balance_priority, order):
                     and "working capital" not in prior
                 ):
                     continue
+                net = label.startswith(("net ", "total "))
                 if "continuing" in label:
                     name = "continuing_operating_cash_flow"
                 elif "discontinued" in label:
                     name = "discontinued_operating_cash_flow"
-                rank = priority, not label.startswith(("net ", "total "))
+                elif not net and "discontinued" not in prior:
+                    name = "captioned_operating_cash_flow"
+                rank = priority, not net
             if name == "finance_leases":
                 if not _LIABILITY_GROUP.fullmatch(section):
                     continue
@@ -1010,19 +1028,27 @@ def _statement(table, start, end, year, balance_priority, order):
             millions = name in {"common_shares", "basic_shares"} and raw.endswith("m")
             number = _NUMBER.fullmatch(raw[:-1] if millions else raw)
             if not number and not (
-                kind == "balance"
-                and raw in DASHES
-                and (not field or name in _DEBT)
+                raw in DASHES
+                and (
+                    kind == "cash" or kind == "balance" and (not field or name in _DEBT)
+                )
                 and any(
-                    x < b and y > a and re.search(r"\b20\d\d\b", h)
+                    re.search(
+                        r"\b20\d\d\b",
+                        comparison := " ".join(
+                            h for a, b, h in heads if x < b and y > a
+                        ),
+                    )
+                    and not _OTHER_COLUMN.search(comparison)
                     for x, y, other in cells
                     if _NUMBER.fullmatch(other)
-                    for a, b, h in heads
                 )
             ):
                 continue
             if pos not in columns:
                 header = " ".join(x for a, b, x in heads if a <= pos < b)
+                if panel and header.startswith("total "):
+                    header += " " + panel
                 if kind == "shares" and (
                     "diluted" in header
                     or "preferred" in heading
@@ -1044,11 +1070,11 @@ def _statement(table, start, end, year, balance_priority, order):
                     shared_day,
                 )
             if dates := columns[pos]:
-                if not number:
-                    yield dates, name, Decimal(0), 3
-                    continue
                 if name in {"period_end_cash", "cash", "common_shares"}:
                     dates = None, dates[1]
+                if not number:
+                    yield dates, name, Decimal(0), None
+                    continue
                 value = Decimal(
                     re.sub("[, ]", "", number[1].replace("–", "-").replace("−", "-"))
                 )
@@ -1174,7 +1200,7 @@ def read_interim(document, year, start, end, cover=None):
                         balance_priority = min(priority, balance_priority)
                 ctx = _Context(year.cik, *dates)
                 key = ctx, "income_da" if name == "cash_flow_da" else name
-                if key not in best or priority < best[key][0]:
+                if preferred(priority, best.get(key)):
                     best[key] = priority, name, value
         else:
             for part in (node.text if isinstance(node.tag, str) else None, node.tail):
