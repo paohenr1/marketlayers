@@ -63,7 +63,7 @@ _INCOME = _fields(
     interest_income=r"interest income",
     interest_expense=r"interest expense",
     interest_income_expense_net=r"(?:net interest expense|interest expense (?:net|\(net\)))",
-    pretax_income=r"(?:(?:net|operating) )?(?:profit|earnings|income|loss)(?: from (?:continuing )?operations)? before (?:income (?:and \w+ )?)?tax(?:es|ation)?(?: from continuing operations| and non.?controlling interests?| expense| recovery(?: \(expense\))?)?",
+    pretax_income=r"(?:(?:net|operating) )?(?:profit|earnings|income|loss)(?: from (?:continuing )?operations)? before (?:income (?:and \w+ )?)?tax(?:es|ation)?(?: from continuing operations| and non.?controlling interests?| expense| recovery(?: \(expense\))?| \(expense\) recovery)?",
     income_tax=r"income tax(?:es| expense)?",
     continuing_income=r"(?:net )?(?:income|profit|loss|earnings)(?: after tax| for the period)? from continu(?:ing|ed) operations|continu(?:ed|ing) operations net (?:income|loss)",
     consolidated_net_income=(
@@ -402,7 +402,7 @@ def _align(heads, row):
         i
         for i, (_, _, text) in enumerate(heads)
         if re.fullmatch(
-            r"20\d\d(?: (?:revised|restated|reclassified)(?: \(\d+\))?)?", text
+            r"20\d\d(?: (?:revised|restated|reclassified))?(?: \(\d+\))?", text
         )
     ]
     if not years:

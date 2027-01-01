@@ -784,6 +784,7 @@ _FINANCE_ROW = _fields(**FINANCE_LABELS)
 OPERATING_EXPENSES = r"total operating (?:expenses|\(expenses\))(?: income)?"
 _FINANCE_TAGS = {
     "FinanceCosts",
+    "NetFinancingCharges",
     "FinanceIncomeCost",
     "CostOfDebtNet",
     "InterestFeeAndBondIssueCostAmortizationExpense",
@@ -2669,7 +2670,7 @@ class _Reader:
                     label = caption(node)
                     if not (re.fullmatch(NET_SALES, label) or _only_sales(node, label)):
                         continue
-                    if "Revenues" not in tags:
+                    if "Revenues" not in tags and "Before" not in tag:
                         rank = _TAGS["Revenues"][1]
                 other = caption(node).endswith(WITH_OTHER_INCOME)
                 rank = rank == _ADJUSTED, not main_income, note, other, rank
@@ -3293,12 +3294,19 @@ def _report(cover, periods, currency, splits=()):
     opening = _Context(cover.cik, None, cover.start - timedelta(days=1))
     quarter = _quarter(cover, periods)
     prior = sorted(_prior(cover, periods), reverse=True)
+    starts = {cover.start, *(ctx.start for ctx in prior)}
     prior.extend(
         ctx
         for ctx in periods
         if ctx.start
         and ctx.end < cover.end
-        and quarter_span(ctx.start, ctx.end)
+        and (
+            quarter_span(ctx.start, ctx.end)
+            or ctx.start in starts
+            and any(
+                abs((ctx.end - ctx.start).days + 1 - days) <= 7 for days in (182, 273)
+            )
+        )
         and ctx not in prior
     )
     return Report(
