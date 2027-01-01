@@ -105,7 +105,7 @@ _BALANCE = _fields(
     goodwill="goodwill",
     goodwill_and_intangibles="goodwill and (?:other )?intangible assets",
     other_intangibles="(?:other )?intangible assets(?: net)?",
-    preferred_equity="preferred shares",
+    preferred_equity="(?:preferred|preference) shares",
     parent_equity=r"(?:total )?(?:(?:parent )?company |common )?(?:stock|share)holder(?:s['’]?|['’]s) equity(?: \(deficit\))?|(?:total )?equity attributable to (?!non).+|attributable to (?:the )?(?:shareholders|owners) of .+|controlling interests|net equity|total partners['’]? capital",
     consolidated_equity="(?:total (?:net )?)?equity|total net assets",
     noncontrolling_equity=_NCI + r"|minority interests?",
@@ -153,6 +153,7 @@ _MAGNITUDES = {
 
 _TITLES = re.compile(
     r"(?P<balance>balance sheets?|statements? of financial position)"
+    r"|(?P<equity>statements? of changes in (?:equity|partners['’\x92]? capital))"
     r"|(?P<cash>to free cash flow|cash ?flows? statements?|statements? of cash ?flows?)"
     r"|(?P<income>(?:income|earnings) statements?|statements? of (?:(?:comprehensive|net) )?(?:\(loss\) )?(?:operations?|income|earnings|profit|loss))"
 )
@@ -192,6 +193,7 @@ _SCALE = re.compile(
 _NUMBER = re.compile(
     r"(?:[($€£¥\s]*)([-–−]?\s*(?:\d{1,3}(?:[ ,]\d ?\d ?\d)+|\d+)(?:\.\d+)?)(?: ?\))?"
 )
+_NUMERIC = str.maketrans("–−", "--", ", ")
 _CLOSING_SHARES = re.compile(
     r"(?:period.end basic |total )?(?:number of )?(?:\$\d+(?:\.\d+)? )?(?:common |ordinary )?"
     r"shares (?:(?:issued and )?outstanding|in issue)(?: at end of period| after deducting own shares held)?"
@@ -753,6 +755,43 @@ def _statement_page(text):
         )
 
 
+def _equity_counts(heads, rows, text, scale, start, end):
+    columns = []
+    for a, b, heading in heads:
+        if re.match(r"(?:number of )?(?:common|ordinary) shares ", heading) and (
+            "#" in heading or "number of" in heading
+        ):
+            power = share_scale(heading.replace("# ", ""), "")
+            if power is not None:
+                columns.append(("common_shares", a, b, power))
+        elif heading in {"units", "amount"} and "except unit" in text:
+            groups = {s for p, q, s in heads if p <= a < q}
+            if heading == "units" and "common unitholders" in groups:
+                columns.append(("pooled_common_shares", a, b, 0))
+            if heading == "amount" and "general partner" in groups:
+                columns.append(("general_partner_equity", a, b, scale))
+    if not columns:
+        return
+    for cells in rows:
+        label = cells[0][2]
+        if not label.startswith(("balance", "as at ", "as of ")):
+            continue
+        if not (dates := _column(label, start, end, True, None)):
+            continue
+        values = {}
+        for name, left, right, power in columns:
+            for col, _, raw in cells:
+                if left <= col < right and (n := _NUMBER.fullmatch(raw)):
+                    value = Decimal(n[1].translate(_NUMERIC)).scaleb(power)
+                    values[name] = -value if "(" in raw else value
+        if len(values) == len(columns) and values.keys() in (
+            {"common_shares"},
+            {"pooled_common_shares", "general_partner_equity"},
+        ):
+            for name, value in values.items():
+                yield dates, name, value, 0
+
+
 _SUPPLEMENT = 3
 
 
@@ -819,6 +858,8 @@ def _statement(table, start, end, year, balance_priority, order, declared):
         and "ebitda" not in title[-150:]
         and (
             "basic eps" in heading
+            or "basic" in row[0][2]
+            and "shares" in row[0][2]
             or "weighted average number of" in title
             or re.search(
                 r"basic and diluted (?:common |ordinary )?shares outstanding|"
@@ -956,6 +997,12 @@ def _statement(table, start, end, year, balance_priority, order, declared):
         and re.search(r"\bpesos?\b", text)
         and currency not in {"MXN", "ARS", "CLP", "COP", "PHP", "UYU", "DOP", "CUP"}
     ):
+        return
+    if kind == "equity":
+        if priority == 0 and (money == {currency} or not money and anchored):
+            yield from _equity_counts(
+                heads, chain([row], rows), text, scale, start, end
+            )
         return
     _align(heads, row)
     shared_day = None
@@ -1621,9 +1668,7 @@ def _statement(table, start, end, year, balance_priority, order, declared):
                 if not number:
                     yield dates, name, Decimal(0), None
                     continue
-                value = Decimal(
-                    re.sub("[, ]", "", number[1].replace("–", "-").replace("−", "-"))
-                )
+                value = Decimal(number[1].translate(_NUMERIC))
                 if name == "interest_income_expense_net" or (loss and not reverse):
                     value = -abs(value)
                 elif magnitude:
