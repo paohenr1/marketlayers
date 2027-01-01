@@ -1200,13 +1200,16 @@ _INTEREST_EXPENSE = re.compile(
     r"|financing interest expense(?: on long term borrowings)?"
 )
 _LOAN = (
-    r"(?:(?:interest.bearing|finance|financial|bank|senior|secured|unsecured|convertible|exchangeable|term|government|promissory|revolving) )*"
-    r"(?:loans?|mortgages?|borrowings?|debentures?|bonds(?: mortgages)?|(?:loan )?notes?|debts?|indebtedness(?: to related parties)?|interest.bearing liabilities|credit lines?|(?:operating |credit |debt )?facilit(?:y|ies))"
+    r"(?:(?:interest.bearing|finance|financial|bank|senior|secured|unsecured|convertible|exchangeable"
+    r"|(?:junior )?subordinated|term|government|promissory|revolving) )*"
+    r"(?:loans?|mortgages?|borrowings?|debentures?|(?:[\w-]+ )?(?:convertible debentures?|bonds?(?: mortgages)?)"
+    r"|(?:loan )?notes?|debts?|indebtedness(?: to related parties)?|interest.bearing liabilities|credit lines?|(?:operating |pre-?payment |credit |debt )?facilit(?:y|ies))"
     r"(?: payables?| net| liabilit(?:y|ies)| (?:loan )?facilit(?:y|ies)| - liability component)?"
 )
 LOAN_ROW = re.compile(
     r"(?:(non[- ]?current|current|long.term|short.term) (?:(?:portion|maturities) (?:of|on) )?)?"
-    rf"(?:long.term )?({_LOAN}(?: and (?:{_LOAN}|other (?:long.term )?debt|conversion feature|financing(?: obligations)?))?)"
+    rf"(?:long.term )?({_LOAN}(?: (?:and|&) (?:(?:current portion of )?(?:long.term )?{_LOAN}"
+    r"|other (?:long.term )?debt|conversion feature|financing(?: obligations)?))?)"
     r"(?: (?:- )?(non[- ]?current|current)(?: portion)?| and short.term (?:borrowings|debt))?"
 )
 BORROWING_TOTAL = re.compile(

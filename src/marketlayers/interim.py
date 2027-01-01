@@ -1399,6 +1399,7 @@ def _statement(table, start, end, year, balance_priority, order):
             elif re.fullmatch(
                 r"(?:non-? ?current|long.term)(?: liabilities)?", maturity
             ):
+                part = part or maturity.startswith("long") and "liabilities" in section
                 name = "debt_noncurrent"
             elif maturity == "liabilities" and not part:
                 name = "total_borrowings"
