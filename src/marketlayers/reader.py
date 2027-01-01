@@ -994,15 +994,21 @@ ASSET_PURCHASE = (
     r"|purchases? of (?:\w+ )*equipment and improvements|funding for (?:\w+ )*construction (?:\w+ )*capital expenditures(?: on real estate)?"
     r"|(?:\w+ )*(?:development costs|construction costs|capital (?:project )?expenditures(?: development and redevelopment| other)?)"
     r"|drilling and development|capital expenditures of [\w ]+"
+    r"|(?:acquisition and )?development of (?:software|intangible assets)"
     r"|(?:payments for |other )(?:\w+ )+upgrades(?: .+)?|payments under (?:\w+ )+procurement agreement"
 )
 _SPENDING_LABEL = re.compile(ASSET_PURCHASE)
+CAPITAL_IMPROVEMENTS = re.compile(
+    r"acquisitions? of(?:/| and) additions to (?:vessels|equipment|machinery)"
+    r"|[\w ]+ and other (?:equipment|plant|vessel) related payments(?:[ (].+)?"
+)
 PROJECT_SPENDING = re.compile(
+    r"expenditures? incurred on (?:\w+ )*projects?|"
     r"(?:net )?(?:additions to |expenditures? on |payments? (?:for|on) (?:\w+ )?)?"
     r"(?:exploration and (?:evaluation|development)|e&e)(?: assets| (?:acquisition )?costs| expenditures?)?"
     r"|(?:\w+ )?capitalized (?:production )?(?:stripping|development) costs"
     r"|(?:acquisitions? of |investment in |payments? on )?(?:mineral rights(?: and properties)?(?: acquisition)?"
-    r"|(?=.*\b(?:mineral|stream))(?:(?:mineral|royalt(?:y|ies)|stream(?:ing)?|working|and|other) )+interests?)"
+    r"|(?=.*\b(?:mineral|stream))(?:(?:mineral|royalt(?:y|ies)|streams?|streaming|working|and|other) )+interests?)(?: inclusive of transaction fees)?"
 )
 _SPENDING_PART = re.compile(
     r"Payments(?:ToAcquire\w*Equipment\w*|ToAcquirePropertySubjectTo\w+|ToAcquireProjects|ForExpendituresOn\w+Properties"
@@ -1034,6 +1040,8 @@ def _capital_spending(tag, label, known):
         and "proceeds" not in label
     ):
         return "net_capex"
+    if CAPITAL_IMPROVEMENTS.fullmatch(label):
+        return "capital_improvements"
     if PROJECT_SPENDING.fullmatch(label):
         return "capex:" + label.replace(" ", "")
     if _SPENDING_PART.fullmatch(tag) or (
@@ -1832,6 +1840,7 @@ class _Reader:
         self.pending = defaultdict(set)
         self.texts = {}
         self.headings = {}
+        self.da_headings = {}
 
     def heading(self, table):
         if table not in self.headings:
@@ -2515,9 +2524,9 @@ class _Reader:
                     and table is not None
                     and label in ("", "total", "consolidated")
                 ):
-                    if table not in self.texts:
-                        self.texts[table] = _da_heading(table)
-                    label = self.texts[table] or label
+                    if table not in self.da_headings:
+                        self.da_headings[table] = _da_heading(table)
+                    label = self.da_headings[table] or label
                     if charge := _DA_ROW.fullmatch(label):
                         name = charge.lastgroup
                 if re.search("impairment|exceptional", label):
@@ -2592,6 +2601,15 @@ class _Reader:
                     name = "contract_revenue"
             elif name in CAPEX_LABELS and name != "net_capex":
                 label = caption(node)
+                if _in_note(node):
+                    text = self.prose(node, "{*}table")
+                    if (
+                        "assets acquired" in text
+                        or "liabilities assumed" in text
+                        or label == "total"
+                        and str(ctx.end.year) not in text
+                    ):
+                        continue
                 if re.search(
                     "securities|business acquisition|acquisitions from|noncash|non cash",
                     label,

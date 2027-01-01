@@ -14,6 +14,7 @@ from .reader import (
     BEFORE_CREDIT_LOSSES,
     BORROWING_TOTAL,
     CAPEX_LABELS,
+    CAPITAL_IMPROVEMENTS,
     CASH_PARTS,
     CASH_TOTAL,
     CASH_WITH_RESTRICTIONS,
@@ -1208,6 +1209,10 @@ def _statement(table, start, end, year, balance_priority, order, declared):
                 section = label
             elif label == "total liabilities":
                 section = ""
+        if kind == "cash" and re.match(
+            r"non[- ]?cash (?:investing|financing)", section
+        ):
+            continue
         if (
             kind == "cash"
             and "financing" in section
@@ -1217,12 +1222,18 @@ def _statement(table, start, end, year, balance_priority, order, declared):
         if (
             kind == "cash"
             and "investing" in section
-            and re.fullmatch(r"(?:\w+ )?property plant and equipment", label)
+            and re.fullmatch(
+                r"(?:\w+ )?propert(?:y|ies) plant and equipment|equipment additions"
+                r"|(?:\w+ )?equipment and improvements to (?:\w+ )?assets",
+                label,
+            )
         ):
             cells = [
                 c for c in cells if c[2].startswith(("(", "-", "−")) or c[2] in DASHES
             ]
             label = "purchases of property plant and equipment"
+        elif kind == "cash" and prior == "payments" and label == "tangible assets":
+            label = "payments for tangible assets"
         elif label == "property plant and equipment":
             label = section + " " + label
         if priority == _SUPPLEMENT:
@@ -1451,6 +1462,12 @@ def _statement(table, start, end, year, balance_priority, order, declared):
                 separate_income = True
         elif kind == "income" and sales and "direct_cost:" + label in year.facts:
             name = "direct_cost:" + label
+        elif (
+            kind == "cash"
+            and "investing" in section
+            and CAPITAL_IMPROVEMENTS.fullmatch(label)
+        ):
+            name = "capital_improvements"
         elif kind == "cash" and (
             "investing" in section
             and PROJECT_SPENDING.fullmatch(label)
