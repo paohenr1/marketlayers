@@ -999,6 +999,8 @@ PROJECT_SPENDING = re.compile(
     r"(?:net )?(?:additions to |expenditures? on |payments? (?:for|on) (?:\w+ )?)?"
     r"(?:exploration and (?:evaluation|development)|e&e)(?: assets| (?:acquisition )?costs| expenditures?)?"
     r"|(?:\w+ )?capitalized (?:production )?(?:stripping|development) costs"
+    r"|(?:acquisitions? of |investment in |payments? on )?(?:mineral rights(?: and properties)?(?: acquisition)?"
+    r"|(?=.*\b(?:mineral|stream))(?:(?:mineral|royalt(?:y|ies)|stream(?:ing)?|working|and|other) )+interests?)"
 )
 _SPENDING_PART = re.compile(
     r"Payments(?:ToAcquire\w*Equipment\w*|ToAcquirePropertySubjectTo\w+|ToAcquireProjects|ForExpendituresOn\w+Properties"
@@ -2823,14 +2825,12 @@ class _Reader:
             if (
                 table is not None
                 and ctx.start
-                and ctx.end < cover.start
+                and ctx.end.year < cover.end.year - 1
                 and not cover.annual
-                and ctx.end.month != cover.end.month
-                and len(years := set(re.findall(r"\b20\d\d\b", self.heading(table))))
-                > 1
-                and str(ctx.end.year) not in years
             ):
-                continue
+                years = set(re.findall(r"\b20\d\d\b", self.heading(table)))
+                if len(years) > 1 and str(ctx.end.year) not in years:
+                    continue
             if (
                 table is None
                 and not ctx.start
