@@ -1990,6 +1990,16 @@ class _Reader:
                     and "basic" in self.caption(node)
                 ):
                     name, rank, unit = "basic_shares", 1, "shares"
+                elif not unit and "Affiliate" in tag and tag.startswith("IncomeLoss"):
+                    label = self.caption(node)
+                    if not label.endswith(
+                        ("from affiliates", "from operating affiliates")
+                    ) or _in_note(node):
+                        continue
+                    if "before income tax" in label:
+                        name, rank, unit = "pretax_before_affiliates", 1, "money"
+                    elif "EquityMethod" in tag:
+                        name, rank, unit = "equity_method_income", 1, "money"
                 elif not unit and tag.startswith("RevenueFrom"):
                     name, rank, unit = "revenue", _SALES_COMPONENT, "money"
                 elif (
@@ -2331,7 +2341,7 @@ class _Reader:
                 and "OperatingIncomeLoss" in tags
                 and not tags & _EARNINGS
                 and re.fullmatch(
-                    r"net (?:income|earnings|loss)(?: (?:income|loss))?", caption(node)
+                    r"net(?: (?:income|earnings|loss)){1,2}", caption(node)
                 )
                 and not _in_note(node)
             ):
@@ -2642,8 +2652,11 @@ class _Reader:
             elif name == "equity_method_income":
                 if (
                     not income
-                    or FLOW_TAGS["pretax_before_affiliates"] not in tags
-                    or "equity" not in caption(node)
+                    or tag == FLOW_TAGS["equity_method_income"]
+                    and (
+                        FLOW_TAGS["pretax_before_affiliates"] not in tags
+                        or "equity" not in caption(node)
+                    )
                 ):
                     continue
             elif name in {
