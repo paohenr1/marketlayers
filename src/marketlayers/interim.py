@@ -270,7 +270,7 @@ def _column(header, start, end, instant, shared_day):
         ):
             month = _MONTHS[match[1]]
             dates.add((month, monthrange(year, month)[1]))
-        elif shared_day:
+        elif shared_day and not re.search(r"\b[a-z]{3}[-–][a-z]{3}\b", header):
             dates.add(shared_day)
     prior = (
         end - timedelta(weeks=52)
@@ -645,6 +645,10 @@ def _statement(table, start, end, year, balance_priority, order):
     elif re.search(
         r"\breconciliation of net (?:income|loss|earnings|profit) to (?:adjusted )?ebitda\b",
         title[-150:],
+    ) or (
+        "ebitda" in title[-150:]
+        and (opening := _INCOME.fullmatch(row[0][2]))
+        and opening.lastgroup in {"consolidated_net_income", "parent_net_income"}
     ):
         kind, priority, lead, text = "income", _SUPPLEMENT, title, heading
     elif re.match(r"net cash .*\bcontinuing operating activities\b", row[0][2]):
@@ -687,7 +691,7 @@ def _statement(table, start, end, year, balance_priority, order):
     if not units:
         text = lead[-110:] + text
         units = _SCALE.search(text)
-    if kind == "shares":
+    if kind == "shares" and not units:
         scale = 0
     elif units:
         scale = {"thousand": 3, "crore": 7, "billion": 9}.get(units.lastgroup, 6)
@@ -855,8 +859,8 @@ def _statement(table, start, end, year, balance_priority, order):
         if kind == "income":
             if label.startswith("profits"):
                 label = re.sub(r"^profits\b", "profit", label)
-            if " for the " in label:
-                label = re.sub(r" for the (?:periods?|quarter|year)$", "", label)
+            if " the " in label:
+                label = re.sub(r" (?:for|of) the (?:periods?|quarter|year)$", "", label)
                 if label in {"income", "profit", "loss"}:
                     label = "net " + label
         if label == "profit" and previous == "total taxes":
@@ -1193,7 +1197,7 @@ def _statement(table, start, end, year, balance_priority, order):
                 ):
                     continue
                 codes = currency_codes(header) or money
-                if codes != {currency} and (codes or not anchored):
+                if kind != "shares" and codes != {currency} and (codes or not anchored):
                     columns[pos] = None
                     continue
                 axis = " ".join(
@@ -1387,7 +1391,9 @@ def read_interim(document, year, start, end, cover=None):
         if c.start
         and abs((c.end - end).days) <= 7
         and any(
-            name != "consolidated_net_income" or best[c, name][0] != _SUPPLEMENT
+            name
+            not in {"parent_net_income", "consolidated_net_income", "operating_income"}
+            or best[c, name][0] != _SUPPLEMENT
             for name in p.keys() & _FLOWS
         )
     ]
