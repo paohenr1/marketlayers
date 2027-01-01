@@ -3,8 +3,14 @@ from datetime import date
 from decimal import Decimal
 from typing import NamedTuple
 
-LOAN_PARTS = ("secured_debt", "loans_payable", "drawn_credit", "other_borrowings")
-NOTE_FIELDS = ("notes_payable", "unsecured_notes")
+NOTE_FIELDS = {"notes_payable", "unsecured_notes"}
+LOAN_PARTS = {
+    *NOTE_FIELDS,
+    "secured_debt",
+    "loans_payable",
+    "drawn_credit",
+    "other_borrowings",
+}
 
 
 def currency_code(value):

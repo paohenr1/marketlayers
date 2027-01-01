@@ -269,15 +269,9 @@ def _debt_balances(facts, reported, limit):
         return current, long, reported
     loans = get("total_borrowings")
     if later is None and long is None and loans is None and reported is None:
-        notes = _first(facts, *NOTE_FIELDS)
-        if notes is not None or (
-            term is None and schedule is None and facts.keys() & LOAN_PARTS
-        ):
-            loans = (
-                (notes or 0)
-                + sum(get(k, 0) for k in LOAN_PARTS)
-                + get("short_term_borrowings", 0)
-            )
+        parts = facts.keys() & LOAN_PARTS
+        if parts and (term is None and schedule is None or parts & NOTE_FIELDS):
+            loans = sum(facts[k] for k in parts) + get("short_term_borrowings", 0)
     current_lease, long_lease, leases = _lease_balances(facts)
     if (
         long is not None
