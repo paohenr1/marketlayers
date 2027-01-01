@@ -1797,10 +1797,10 @@ def _row_dashes(node, columns, name):
 
 def share_scale(label, heading):
     if units := re.search(
-        r"(?:\bin |\(\s*)(?:thousands?|millions?|['’‘]?000['’]?s?)\b(?! of (?!shares))",
+        r"(?:\bin |\(\s*)(?:thousands?|millions?|ms|['’‘]?000['’]?s?)\b(?! of (?!shares))",
         label,
     ):
-        return 6 if "million" in units[0] else 3
+        return 6 if "million" in units[0] or units[0].endswith("ms") else 3
     if units := re.search(
         r"(?<!per )\bshares?(?: count| data)? (?:in |\(\s*(?:in )?)(?:thousands?|millions?|['’‘]?000)\b(?! of )|"
         r"\b(?:(?:thousand|million)s?|000['’]?s) (?:of (?:[\w. ]{1,25} and )?)?shares\b",
@@ -1974,6 +1974,16 @@ class _Reader:
                     component := _BANK_COMPONENTS.get(tag.lower().rstrip("0123456789"))
                 ):
                     name, rank, unit = component, 1, "money"
+                elif (
+                    not unit
+                    and actual == "shares"
+                    and re.fullmatch(
+                        r"WeightedAverageNumberOfShares?(?:Outstanding|Issued)Basic",
+                        tag,
+                    )
+                    and "basic" in self.caption(node)
+                ):
+                    name, rank, unit = "basic_shares", 1, "shares"
                 elif not unit and tag.startswith("RevenueFrom"):
                     name, rank, unit = "revenue", _SALES_COMPONENT, "money"
                 elif (
@@ -2178,6 +2188,14 @@ class _Reader:
             ):
                 row = next(node.iterancestors("{*}tr"), ())
                 label = "".join(row[0].itertext()).lower() if len(row) else ""
+                if label.strip() in {"basic", "diluted"}:
+                    above = row.getprevious()
+                    if above is not None and next(_labels(above), "") == "basic":
+                        above = above.getprevious()
+                    if above is not None and "shares" in (
+                        heading := "".join(above.itertext()).lower()
+                    ):
+                        label = heading
                 scale = share_scale(label, self.heading(table))
             if (value := _number(node, scale)) is not None:
                 if dash:

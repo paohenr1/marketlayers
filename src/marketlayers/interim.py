@@ -194,6 +194,7 @@ _CLOSING_SHARES = re.compile(
     r"(?:period.end basic |total )?(?:number of )?(?:\$\d+(?:\.\d+)? )?(?:common |ordinary )?"
     r"shares (?:(?:issued and )?outstanding|in issue)(?: at end of period| after deducting own shares held)?"
     r"(?: \((?:in )?(?:thousands|millions)(?: of shares)?\)(?: [a-z])?| excluding own shares)"
+    r"|number of outstanding (?:common |ordinary )?shares at the end"
 )
 
 
@@ -818,6 +819,7 @@ def _statement(table, start, end, year, balance_priority, order, declared):
             "basic eps" in heading
             or "weighted average number of" in title
             or re.search(
+                r"basic and diluted (?:common |ordinary )?shares outstanding|"
                 r"\b(?:earnings|income|loss|profit)\)? per (?:(?:common|ordinary) )?share\b|\beps\b",
                 title[-140:],
             )
@@ -1146,6 +1148,8 @@ def _statement(table, start, end, year, balance_priority, order, declared):
                 label = re.sub(r"^profits\b", "profit", label)
             if " the " in label:
                 label = re.sub(r" (?:for|of) the (?:periods?|quarter|year)$", "", label)
+                if label == "at the end" and "shares" in previous:
+                    label = previous + " " + label
                 if label in {"income", "profit", "loss"}:
                     label = "net " + label
         if label == "shareholders" and previous == "attributable to":
@@ -1466,16 +1470,19 @@ def _statement(table, start, end, year, balance_priority, order, declared):
             and _CLOSING_SHARES.fullmatch(label)
         ):
             name = "common_shares"
-            exponent = share_scale(label, text)
         elif kind in ("income", "shares"):
-            if label == "basic" and "average" in prior:
+            if label == "basic" and ("average" in prior or "shares" in prior):
                 label = prior + " " + label
             elif label.startswith("basic") and "average" in section:
                 label = section + " " + label
             if (
                 "shares" not in label
                 and "common stock outstanding" not in label
-                or not re.search(r"(?:weighted[ -]average|average number of)", label)
+                or not re.search(
+                    r"weighted[ -](?:average|avg\.)|average number of|shares used in (?:computation|calculation)",
+                    label,
+                )
+                and not (label == "basic shares" and "basic and diluted" in title)
                 or "post dilut" in label
                 or "diluted" in label
                 and "basic" not in label
@@ -1483,12 +1490,6 @@ def _statement(table, start, end, year, balance_priority, order, declared):
             ):
                 continue
             name = "basic_shares"
-            exponent = share_scale(label, text)
-            if exponent is None and re.search(
-                r"except (?:for )?(?:.{0,22} and )?(?:number of |ordinary |common |ads/ordinary )?shares?\b",
-                text,
-            ):
-                exponent = 0
         elif kind == "balance":
             label = re.sub(
                 r" net of (?:unamortized |debt )?(?:discount|issuance|debt issuance|financing) costs?.*",
@@ -1525,6 +1526,13 @@ def _statement(table, start, end, year, balance_priority, order, declared):
                 continue
         else:
             continue
+        if name in {"common_shares", "basic_shares"}:
+            exponent = share_scale(label, text)
+            if exponent is None and re.search(
+                r"except (?:for )?(?:.{0,22} and )?(?:number of |ordinary |common |ads/ordinary )?shares?\b",
+                text,
+            ):
+                exponent = 0
         magnitude = not field or field.lastgroup in _MAGNITUDES
         loss = re.match(r"(?:(?:net|operating|gross) )?loss(?: |$)", label)
         reverse = loss and re.search(r"\((?:income|profit|earnings)\)", label_cell[2])
