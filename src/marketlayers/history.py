@@ -513,17 +513,20 @@ def _reclassify(periods, p, old, merged):
 
 
 def interim_windows(reports, today=None):
-    years = [r.filing for r in reports if is_annual(r.filing)]
+    years = {r.filing.start: r.filing for r in reports if is_annual(r.filing)}
     if not years:
         return {}
-    starts = [(date.fromisoformat(year.start), year) for year in years]
     if today:
-        starts.append(
-            (date.fromisoformat(years[-1].end) + timedelta(days=1), years[-1])
-        )
-    reported = {date.fromisoformat(r.filing.end) for r in reports}
+        latest = next(reversed(years.values()))
+        years[_next(latest.end)] = latest
+    reported = {
+        date.fromisoformat(r.filing.end)
+        for r in reports
+        if today or r.filing.start in years
+    }
     windows = {}
-    for start, year in starts:
+    for first, year in years.items():
+        start = date.fromisoformat(first)
         last = date.fromisoformat(year.end)
         weekly = (last - date.fromisoformat(year.start)).days == 363
         if not weekly and (start.day != 1 or (last + timedelta(days=1)).day != 1):

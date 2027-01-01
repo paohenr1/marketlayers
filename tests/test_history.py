@@ -59,6 +59,10 @@ def test_quarter_preserves_reported_amounts_and_recomputes_ratios():
         (q1.end, 100),
         (q2.end, 120),
     ]
+    history = History((Report(q1), Report(q2), Report(annual, comparatives=(half,))))
+    enriched = history.quarterly[1]
+    assert enriched.facts["revenue"] == 120
+    assert calculate_metrics(enriched)["operating_cash_flow"] == 50
     q3 = filing("2024-07-01", "2024-09-30", revenue=105)
     quarters = History((Report(annual, comparatives=(q1, q2, q3)),)).quarterly
     assert quarters[-1].start == "2024-10-01"
