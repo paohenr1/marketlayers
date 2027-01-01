@@ -718,9 +718,10 @@ def _statement(table, start, end, year, balance_priority, order):
     text = title + " " + heading
     matches = list(_TITLES.finditer(text))
     summary = "reported results" in heading or (
-        row[0][2] in {"revenue", "revenues", "sales", "net sales"}
+        re.fullmatch(r"(?:(?:net|operating) )?(?:revenues?|sales)", row[0][2])
         and (
             heading.startswith(("financial overview ", "financial highlights "))
+            or title.endswith("highlight summary")
             or re.search(
                 r"\b(?:financial(?: and (?:operating|operational))?|(?:operating|operational) and financial) (?:highlights|overview)$",
                 title,
@@ -971,7 +972,19 @@ def _statement(table, start, end, year, balance_priority, order):
         if kind == "income"
         else ""
     )
-    for cells in body:
+    operating = (
+        kind == "cash"
+        and section.endswith("operating activities")
+        and not re.search(r"\b(?:continuing|discontinued)\b", section)
+    )
+    for cells, following in pairwise(chain(body, [()])):
+        ends_operations = (
+            operating
+            and len(following) == 1
+            and re.search(r"\b(?:investing|financing) activities:?$", following[0][2])
+        )
+        if ends_operations:
+            operating = False
         if panel and not cells[0][0] and re.fullmatch(r"20\d\d(?: \d+)?", cells[0][2]):
             panel = cells[0][2][:4]
             columns.clear()
@@ -987,8 +1000,10 @@ def _statement(table, start, end, year, balance_priority, order):
         if not label_cell:
             if sales_before_costs and not sales and SALES_LINE.fullmatch(previous):
                 section = "revenue"
-            if kind == "cash" and previous.endswith(
-                "discontinued operating activities"
+            if (
+                ends_operations
+                or kind == "cash"
+                and previous.endswith("discontinued operating activities")
             ):
                 section = "net cash from operating activities"
             if (
@@ -1087,7 +1102,16 @@ def _statement(table, start, end, year, balance_priority, order):
             and label in {"dividends", "cash dividends"}
         ):
             label = "dividends paid"
-        if label == "property plant and equipment":
+        if (
+            kind == "cash"
+            and "investing" in section
+            and re.fullmatch(r"(?:\w+ )?property plant and equipment", label)
+        ):
+            cells = [
+                c for c in cells if c[2].startswith(("(", "-", "−")) or c[2] in DASHES
+            ]
+            label = "purchases of property plant and equipment"
+        elif label == "property plant and equipment":
             label = section + " " + label
         if label == "other amortization" and "intangible_amortization" in year.facts:
             label = "amortization"

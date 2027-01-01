@@ -951,7 +951,7 @@ _GRANTS = r"(?: net of (?:\w+ )*grants?)?"
 CAPEX_LABELS = {
     "productive_asset_purchases": r"(?:total )?(?:(?:(?:cash|construction) )?capital (?:expenditures?|project and maintenance expenditures?|investments?)|purchases? of fixed assets|fixed asset additions|cash payments? for capital assets(?: excluding .+)?)",
     "ppe_purchases": (
-        rf"{_ADD} (?:{_PPE}|tangible (?:fixed )?assets){_GRANTS}|{_PPE} (?:expenditures?|additions)"
+        rf"{_ADD} (?:{_PPE}|tangible (?:fixed )?assets|capital assets){_GRANTS}|{_PPE} (?:expenditures?|additions)"
         rf"|capital expenditures? (?:for|on|[-–] purchase of) {_PPE}"
         rf"|payments? on {_PPE} acquisitions?"
     ),
