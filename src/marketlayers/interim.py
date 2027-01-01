@@ -44,7 +44,7 @@ from .reader import (
 _INCOME = _fields(
     **DA_LABELS,
     **FINANCE_LABELS,
-    revenue=rf"{NET_SALES}|(?:total )?operating (?:revenues?|sales)|gross revenues?|(?:total|operating) revenues? and (?:other )?income|revenues? from (?:sales|products and services|(?:\w+ )?operations)|sales and other operating revenues|sales revenues?|turnover",
+    revenue=rf"{NET_SALES}|(?:total )?operating (?:revenues?|sales)|gross revenues?|(?:total|operating) revenues? and (?:other )?income|revenues? from (?:(?:product )?sales|products and services|(?:\w+ )?operations)|sales and other operating revenues|sales revenues?|turnover",
     **COST_LABELS,
     gross_profit=r"(?:total )?gross (?:profit|loss)(?: from continuing operations)?",
     operating_income=r"(?:net )?operating (?:profit|income|loss|earnings)(?: from continuing operations| \(ebit\))?|(?:income|profit|loss|earnings|results?) from operat(?:ions|ing activities)"
@@ -63,7 +63,7 @@ _INCOME = _fields(
         r"|(?:net income|(?:net )?(?:profit|loss)) after (?:income )?tax(?:es)?"
         r"|(?:net )?(?:income and comprehensive income|loss and comprehensive loss|earnings and comprehensive earnings)"
     ),
-    parent_net_income=r"(?:net )?(?:profit|income|loss|earnings) attribut(?:able|ed) to (?!.*(?:non.?controlling|minority|ordinary|common|preferred|other equity|hybrid|perpetual)).+|(?:attributable to )?(?:(?:equity )?owners|equity (?:share)?holders) of (?:the )?(?:parent(?: company)?|company)",
+    parent_net_income=r"shareholders['’] net income|(?:net )?(?:profit|income|loss|earnings) attribut(?:able|ed) to (?!.*(?:non.?controlling|minority|ordinary|common|preferred|other equity|hybrid|perpetual)).+|(?:attributable to )?(?:(?:equity )?owners|equity (?:share)?holders) of (?:the )?(?:parent(?: company)?|company)",
     noncontrolling_income=r"(?:(?:net )?(?:income|profit|loss|earnings) attribut(?:able|ed) to )?non.?controlling interests?(?: shareholders)?",
     basic_eps=r"basic (?:earnings|income|loss) per (?:ordinary |common )?share",
     diluted_eps=r"diluted (?:earnings|income|loss) per (?:ordinary |common )?share",
@@ -258,8 +258,14 @@ def _column(header, start, end, instant, shared_day):
     dates = {(_MONTHS[a or d], int(b or c)) for a, b, c, d in _DAY.findall(header)}
     for a, b in re.findall(r"\b(\d{1,2})[./-](\d{1,2})\b", header):
         dates.update(((int(a), int(b)), (int(b), int(a))))
-    if not dates and shared_day:
-        dates.add(shared_day)
+    if not dates:
+        if not weekly and (
+            match := re.search(rf"\bended {_MONTH}\.? {year}\b", header)
+        ):
+            month = _MONTHS[match[1]]
+            dates.add((month, monthrange(year, month)[1]))
+        elif shared_day:
+            dates.add(shared_day)
     prior = (
         end - timedelta(weeks=52)
         if weekly
@@ -337,7 +343,7 @@ def _column(header, start, end, instant, shared_day):
         return fiscal, day
 
 
-def _align(heads):
+def _align(heads, row):
     years = [
         i
         for i, (_, _, text) in enumerate(heads)
@@ -346,7 +352,22 @@ def _align(heads):
         )
     ]
     if not years:
-        return
+        years = [
+            i
+            for i, (_, _, x) in enumerate(heads)
+            if _DAY.search(x) and re.search(r"\b20\d\d\b", x)
+        ]
+        if len(years) != 2:
+            return
+        values = [b for _, b, x in row if _NUMBER.fullmatch(x)]
+        if len(values) != 2 or values[0] <= heads[years[0]][1]:
+            return
+        shift = values[0] - heads[years[0]][1]
+        if values[1] - heads[years[1]][1] != shift:
+            return
+        for i in years:
+            a, b, x = heads[i]
+            heads[i] = a + shift, b + shift, x
     days = [
         (a, b)
         for a, b, text in heads
@@ -460,7 +481,6 @@ def _table(table, title, previous):
             return
     else:
         return
-    _align(heads)
     heading = " ".join(x for _, _, x in heads)
     continuation = (
         previous
@@ -595,6 +615,7 @@ def _statement(table, start, end, year, balance_priority, order):
         and currency not in {"MXN", "ARS", "CLP", "COP", "PHP", "UYU", "DOP", "CUP"}
     ):
         return
+    _align(heads, row)
     shared_day = None
     duration = ""
     before, _, after = title.rpartition("ended ")

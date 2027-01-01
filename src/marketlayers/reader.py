@@ -945,13 +945,13 @@ CAPEX_LABELS = {
         rf"(?:net )?{_ADD} (?:{_PPE} (?:and )?{_RELATED}{_GRANTS}(?: net)?"
         rf"|{_RELATED} (?:and|or) {_PPE}|(?:\w+ )?properties (?:and property )?plant and equipment)"
         rf"|{_RELATED} and {_PPE} additions|(?:\w+ )?interests (?:and )?{_PPE}"
-        rf"|(?:net )?additions to (?:\w+ )?(?:property )?interests and {_PPE}|capital and exploration expenditures?"
+        rf"|(?:net )?additions to (?:\w+ )?(?:property )?interests and {_PPE}|capital and exploration expenditures?|capital expenditures? on tangible and intangible assets"
     ),
     "net_capex": (
         r"capital expenditures? net|net capital (?:expenditures?|additions)(?: property and equipment)?"
         rf"|net {_ADD} {_PPE}|{_ADD} {_PPE} net(?: (?:\([a-z]\)|[a-z]|of (?:proceeds from )?sales))?|{_PPE} purchases net"
         rf"|net cash flows? from (?:the )?purchase and sale of {_PPE}"
-        rf"|net sale purchase of {_PPE}(?: (?:and )?{_RELATED})?"
+        rf"|net (?:sale purchase|\(purchase\) sale) of {_PPE}(?: (?:and )?{_RELATED})?"
     ),
 }
 _CAPEX = _fields(**CAPEX_LABELS)
