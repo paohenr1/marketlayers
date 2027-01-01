@@ -480,6 +480,15 @@ def _income_amounts(facts, capex=None, *, allow_pretax=False):
     }
 
 
+_MARGINS = {
+    "gross_margin": "gross_profit",
+    "operating_margin": "operating_income",
+    "net_margin": "parent_net_income",
+    "ebitda_margin": "ebitda",
+    "free_cash_flow_margin": "free_cash_flow",
+}
+
+
 def calculate_metrics(facts, *, capex=None, closing_price=None):
     annual = False
     if isinstance(facts, (Filing, Period)):
@@ -506,11 +515,7 @@ def calculate_metrics(facts, *, capex=None, closing_price=None):
         dividend_payout_ratio=_payout(facts, amounts["parent_net_income"]),
     )
     ratios = {
-        "gross_margin": (amounts["gross_profit"], sales),
-        "operating_margin": (amounts["operating_income"], sales),
-        "net_margin": (amounts["parent_net_income"], sales),
-        "ebitda_margin": (ebitda, sales),
-        "free_cash_flow_margin": (amounts["free_cash_flow"], sales),
+        **{k: (amounts[key], sales) for k, key in _MARGINS.items()},
         "current_ratio": (assets, due),
         "cash_ratio": (funds, due),
         "debt_to_equity": (total, equity),

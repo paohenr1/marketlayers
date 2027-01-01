@@ -81,15 +81,28 @@ def test_quarter_preserves_reported_amounts_and_recomputes_ratios():
 
 
 def test_trailing_recast_requires_compatible_annual_per_metric():
-    prior = filing("2023-01-01", "2023-06-30", revenue=30000, operating_cash_flow=100)
+    prior = filing(
+        "2023-01-01",
+        "2023-06-30",
+        revenue=30000,
+        operating_cash_flow=100,
+        pretax_income=10,
+    )
     annual = filing(
         "2023-01-01",
         "2023-12-31",
         revenue=67954,
         operating_cash_flow=240,
+        pretax_income=32,
         **{"direct_cost:products": 9000},
     )
-    current = filing("2024-01-01", "2024-06-30", revenue=18048, operating_cash_flow=130)
+    current = filing(
+        "2024-01-01",
+        "2024-06-30",
+        revenue=18048,
+        operating_cash_flow=130,
+        pretax_income=12,
+    )
     rounded = filing(prior.start, prior.end, revenue=30500)
     close = History(
         (Report(prior), Report(annual), Report(current, comparatives=(rounded,)))
@@ -104,7 +117,11 @@ def test_trailing_recast_requires_compatible_annual_per_metric():
         filing("2024-01-01", "2024-12-31"),
         comparatives=(
             filing(
-                annual.start, annual.end, revenue=35348, **{"direct_cost:goods": 9000}
+                annual.start,
+                annual.end,
+                revenue=35348,
+                pretax_income=22,
+                **{"direct_cost:goods": 9000},
             ),
         ),
     )
@@ -113,8 +130,23 @@ def test_trailing_recast_requires_compatible_annual_per_metric():
     assert calculate_metrics(history.annual[0])["gross_profit"] == 26348
     stale = Report(current, comparatives=(prior,))
     interim = History((Report(prior), Report(annual), stale, updated)).trailing[-2]
-    assert interim.facts == {"operating_cash_flow": 270, "revenue": 56002}
+    assert interim.facts["revenue"] == 56002
+    assert interim.facts["operating_cash_flow"] == 270
     assert "revenue" in interim.calculated
+    paired = updated._replace(
+        comparatives=(
+            *updated.comparatives,
+            recast,
+            filing(current.start, current.end, revenue=18048),
+        )
+    )
+    period = History((Report(prior), Report(annual), Report(current), paired)).trailing[
+        -2
+    ]
+    metrics = calculate_metrics(period)
+    assert metrics["revenue"] == 36805
+    assert metrics["ebit"] == 34
+    assert metrics["operating_margin"] == D(34) / 56002
     with pytest.raises(ValueError):
         trailing_year(prior, annual, current._replace(start="2024-01-02"))
 

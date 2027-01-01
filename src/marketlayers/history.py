@@ -9,6 +9,7 @@ from statistics import median
 from .metrics import (
     _CAPEX_PARTS,
     _COST_PARTS,
+    _MARGINS,
     _da,
     _decimal_facts,
     _gross,
@@ -87,6 +88,13 @@ _FLOWS = (FLOW_FIELDS - _SPLIT_FIELDS - {"statutory_tax_rate", "stock_split_rati
 }
 _QUARTER_FLOWS = _FLOWS | _EPS
 _CONTINUING_OPERATIONS = {
+    "continuing_income",
+    "ebit",
+    "ebitda",
+    "interest_expense",
+    "interest_income",
+    "interest_income_expense_net",
+    *FINANCE_LABELS,
     "revenue",
     "cost_of_revenue",
     "gross_profit",
@@ -563,6 +571,18 @@ def interim_windows(reports, today=None):
     return windows
 
 
+def _discontinued(facts):
+    return (
+        "continuing_income" in facts
+        and "consolidated_net_income" in facts
+        and facts["continuing_income"] != facts["consolidated_net_income"]
+    )
+
+
+def _continuing(keys):
+    return _CONTINUING_OPERATIONS.intersection(keys) | cost_fields(keys)
+
+
 class History:
     def __init__(self, reports: tuple[Report, ...]):
         self.reports = reports
@@ -584,6 +604,9 @@ class History:
                 *report.comparatives,
             )
             basis = filing[1:3]
+            annual = is_annual(filing)
+            if annual:
+                recast = set()
             for event, ratio in report.splits:
                 if event in applied:
                     continue
@@ -627,10 +650,23 @@ class History:
                             prior - value
                         ) < Decimal(1).scaleb(scale):
                             merged[k] = prior
-                        elif not reconciles(value, prior):
+                        elif k not in _BALANCES and not reconciles(value, prior):
                             changes[k] = basis
                 else:
                     merged = p.facts.copy()
+                if "revenue" in changes and _discontinued(p.facts):
+                    changes.update(dict.fromkeys(_continuing(merged), basis))
+                    superseded = cost_fields(old) | {"cost_of_revenue"}
+                    if (
+                        "operating_income" in p.facts
+                        or pretax_income(p.facts) is not None
+                    ):
+                        superseded |= _continuing(old) - {
+                            "gross_profit",
+                            "operating_income",
+                        }
+                    for k in superseded - p.facts.keys():
+                        merged.pop(k, None)
                 if report.splits:
                     merged.pop("stock_split_ratio", None)
                 if p.end < filing.end:
@@ -638,28 +674,41 @@ class History:
                     if changed_balances := p.facts.keys() & _BALANCES:
                         restated[p.end].update(dict.fromkeys(changed_balances, dates))
                 periods[dates] = Period(*p[:3], merged, adjusted.difference(p.facts))
-                if (
-                    year
-                    and year.start <= p.start <= p.end < year.end
-                    and "continuing_income" in p.facts
-                    and "consolidated_net_income" in p.facts
-                    and p.facts["continuing_income"]
-                    != p.facts["consolidated_net_income"]
-                ):
-                    if "continuing_income" not in year.facts:
-                        added = p.facts.keys() - old.keys()
-                        for k in (added & _CONTINUING_OPERATIONS) | cost_fields(added):
-                            changes[k] = basis
-                    elif (
-                        "continuing_income" not in old
-                        and "consolidated_net_income" in year.facts
-                        and year.facts["continuing_income"]
-                        != year.facts["consolidated_net_income"]
+                if _discontinued(p.facts):
+                    if (
+                        annual
+                        and changes
+                        and _next(p.end) == filing.start
+                        and is_annual(p)
+                        and _discontinued(filing.facts)
                     ):
-                        for k in (
-                            changes.keys() & _CONTINUING_OPERATIONS
-                        ) | cost_fields(changes):
-                            self.confirmed[year[1:3]][k] = filing.end
+                        recast = _continuing(changes)
+                        prior_report = reports[index - 1].filing if index else None
+                        if (
+                            prior_report
+                            and prior_report.start == filing.start
+                            and not _discontinued(prior_report.facts)
+                        ):
+                            self.revised[basis].update(dict.fromkeys(recast, basis))
+                    elif (
+                        not annual
+                        and year
+                        and year.start <= p.start <= p.end < year.end
+                    ):
+                        if "continuing_income" not in year.facts:
+                            added = _continuing(p.facts.keys() - old.keys())
+                            changes.update(dict.fromkeys(added, basis))
+                        elif _discontinued(year.facts):
+                            matched = _continuing(changes)
+                            if "continuing_income" in old:
+                                matched &= recast
+                                if "revenue" in changes and _discontinued(old):
+                                    self.revised[year[1:3]].update(
+                                        dict.fromkeys(matched, year[1:3])
+                                    )
+                            self.confirmed[year[1:3]].update(
+                                dict.fromkeys(matched, filing.end)
+                            )
                 if (
                     p.start < filing.start
                     and "exchange_rate_effect" not in old
@@ -687,7 +736,7 @@ class History:
                 if changes:
                     self.revised[dates].update(changes)
                     self._recasts[index].add(p.end)
-            if is_annual(filing):
+            if annual:
                 year = filing
         for dates, p in periods.items():
             for k, source in restated.get(p.end, {}).items():
@@ -708,6 +757,14 @@ class History:
         for key, updates in events.items():
             latest = max(updates)[0]
             basis = min(event for event in updates if event[0] == latest)
+            if (
+                len(dates) == 3
+                and dates[2][0] == basis[0]
+                and dates[2][1] < basis[1]
+                and self.confirmed.get(dates[1], {}).get(key, dates[1][1]) >= basis[1]
+                and key not in self.revised.get(dates[1], {})
+            ):
+                continue
             if any(self.confirmed.get(d, {}).get(key, d[1]) < basis[1] for d in dates):
                 blocked[key] = basis
                 if first.facts[key] and (key in _SPENDING or key.startswith("capex:")):
@@ -752,6 +809,10 @@ class History:
 
     def _earlier_quarter(self, current, previous, quarter, blocked):
         missing = _missing_quarter_fields(blocked, quarter.facts)
+        if "revenue" in quarter.facts and _discontinued(quarter.facts):
+            missing -= cost_fields(missing) | {"cost_of_revenue"}
+            if "income_tax" in quarter.facts:
+                missing.discard("pretax_income")
         if not missing:
             return quarter
         revisions = self.revised.get(current[1:3], {})
@@ -852,7 +913,16 @@ class History:
                 if not _quarter_span(start, current.end):
                     continue
                 reported = self.periods.get((start, current.end))
-                previous, blocked = self._compatible(previous, current)
+                if (
+                    reported
+                    and _discontinued(reported.facts)
+                    and (change := self.revised.get(reported[1:3], {}).get("revenue"))
+                    and self.confirmed.get(current[1:3], {}).get("revenue", current.end)
+                    < change[1]
+                ):
+                    previous, blocked = self._compatible(previous, current, reported)
+                else:
+                    previous, blocked = self._compatible(previous, current)
                 break
             else:
                 previous = None
@@ -871,9 +941,28 @@ class History:
                 result.append(quarter)
         return tuple(result)
 
-    def _trailing(self, ends=None):
+    def _trailing(self, ends=None, revisions=None):
         by_start, reported, years, periods = self._calendar
-        quarters = self.quarterly if len(periods) >= 4 else ()
+        quarters = self.quarterly if periods else ()
+        split_year = years.get(self.annual[0].start) if self.annual else None
+        if split_year and not _discontinued(split_year.facts):
+            split_year = None
+        if quarters and (year := years.get(quarters[0].start)):
+            earlier = {
+                q.end: q
+                for q in reported.values()
+                if q and year.start < q.start <= year.end
+            }
+            end = earlier.get(year.end)
+            if not revisions and (not end or not _continuing(end.facts)):
+                for p in by_start[year.start]:
+                    if _quarter_span(_next(p.end), year.end) and _discontinued(
+                        year.facts
+                    ) == _discontinued(p.facts):
+                        prior, _ = self._compatible(p, year)
+                        earlier[year.end] = standalone_quarter(year, prior, end)
+                        break
+            quarters = (*(earlier[k] for k in sorted(earlier)), *quarters)
         stops = {q.end: i for i, q in enumerate(quarters, 1) if i >= 4}
         amounts = {}
         for current in periods:
@@ -890,6 +979,23 @@ class History:
                 for prior in by_start[year.start]:
                     if 364 <= _days(prior.end, current.end) - 1 <= 371:
                         compatible, conflict = self._compatible(prior, year, current)
+                        if (
+                            revisions
+                            and year is split_year
+                            and not _discontinued(prior.facts)
+                            and not _discontinued(current.facts)
+                        ):
+                            changed = (
+                                revisions.get(current[1:3], {}).keys()
+                                - revisions.get(year[1:3], {}).keys()
+                            )
+                            compatible = compatible._replace(
+                                facts=compatible.facts.copy()
+                            )
+                            for key in _continuing(changed).intersection(
+                                compatible.facts
+                            ):
+                                del compatible.facts[key]
                         baseline = trailing_year(compatible, year, current)
                         comparison = compatible, year, current
                         break
@@ -899,6 +1005,24 @@ class History:
                     not baseline or baseline.start == four[0].start
                 ):
                     first, blocked = self._compatible(*four)
+                    if (
+                        blocked
+                        and not revisions
+                        and year
+                        and _discontinued(year.facts)
+                        and all(_discontinued(q.facts) for q in four)
+                    ):
+                        for k in _continuing(blocked):
+                            basis = self.revised.get(year[1:3], {}).get(k, current[1:3])
+                            if not all(
+                                self.confirmed.get(q[1:3], {}).get(k, "") >= basis[0]
+                                or k in q.calculated
+                                and k not in self.revised.get(q[1:3], {})
+                                for q in four
+                            ):
+                                continue
+                            first.facts[k] = four[0].facts[k]
+                            del blocked[k]
                     conflict = conflict or blocked
                     summed = _trailing_amounts(
                         (first, *four[1:]), first.start, baseline
@@ -945,16 +1069,34 @@ class History:
             if not relevant:
                 continue
             previous = History(self.reports[:index])
-            for period, _ in previous._trailing(relevant):
+            for period, _ in previous._trailing(relevant, self.revised):
                 i, gaps, amounts = missing[period.end]
                 latest = result[i]
                 if period.start != latest.start:
                     continue
                 values = _income_amounts(period.facts)
                 added = {k: values[k] for k in gaps if values[k] is not None}
+                gaps.difference_update(added)
+                if (
+                    "ebit" in gaps
+                    and "ebit" not in latest.facts
+                    and pretax_income(latest.facts) is None
+                    and (fallback := pretax_income(period.facts)) is not None
+                ):
+                    added["ebit"] = added["operating_income"] = fallback
+                    if (
+                        "ebitda" in gaps
+                        and (da := values["depreciation_and_amortization"]) is not None
+                    ):
+                        added["ebitda"] = fallback + da
                 if not added:
                     continue
-                gaps.difference_update(added)
+                sales = revenue(latest.facts)
+                if sales is not None and values["revenue"]:
+                    revised = not reconciles(sales, values["revenue"])
+                    for margin, key in _MARGINS.items():
+                        if key in added and (revised or margin in latest.calculated):
+                            added[margin] = added[key] / values["revenue"]
                 current = _income_amounts(latest.facts | added)
                 for key, value in amounts.items():
                     if value is not None and value != current[key]:

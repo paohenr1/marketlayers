@@ -3028,8 +3028,11 @@ class _Reader:
 
 
 _QUARTER_FIELDS = {
-    "total revenues": "revenue",
     "total revenues and other income": "revenue",
+    "net income (loss)": "consolidated_net_income",
+    "interest expense, net": "interest_income_expense_net",
+    "income tax benefit": "income_tax",
+    "income from continuing operations": "continuing_income",
     "total revenue, net of interest expense": "revenue",
     "net interest income": "net_interest_income",
     "noninterest income": "noninterest_income",
@@ -3067,14 +3070,21 @@ def _quarter_table(table, cover):
         rows.pop(0)
     if len(rows) < 4:
         return {}
+    if rows[0][1:2] == ["first quarter"]:
+        rows.insert(0, ["quarter"])
     years, (unit, *order) = rows[:2]
     if not re.fullmatch(
-        r"\(?(?:in )?millions(?: of dollars)?, except per[ -](?:common )?share (?:information|amounts|data)\)?",
+        r"\(?(?:in )?millions(?: of dollars)?,? except per[ -](?:common )?share (?:information|amounts|data)\)?",
         unit,
     ):
         return {}
     year = cover.end.year
-    forward = order == ["first", "second", "third", "fourth"]
+    forward = [q.removesuffix(" quarter") for q in order] == [
+        "first",
+        "second",
+        "third",
+        "fourth",
+    ]
     if forward:
         if years != ["quarter"] or rows[2][0].split("(")[0] != str(year):
             return {}
@@ -3089,10 +3099,21 @@ def _quarter_table(table, cover):
         if not any(order == labels * len(years) for labels in reverse):
             return {}
     data = {}
+    offset = 0
     for i, (label, *cells) in enumerate(rows):
-        if not (key := _QUARTER_FIELDS.get(label)):
+        if forward and not cells and label == str(year - 1):
+            offset = 4
             continue
-        if key in data or len(cells) != len(order):
+        key = (
+            "revenue" if re.fullmatch(NET_SALES, label) else _QUARTER_FIELDS.get(label)
+        )
+        if key == "parent_net_income" and any(
+            "noncontrolling interests" in row[0] for row in rows
+        ):
+            key = "consolidated_net_income"
+        if not key or (offset and key not in data):
+            continue
+        if len(data.get(key, ())) != offset or len(cells) != len(order):
             return {}
         eps = key.endswith("_eps")
         if eps and rows[i - 1][0] != (
@@ -3106,26 +3127,35 @@ def _quarter_table(table, cover):
             if not re.fullmatch(pattern, text):
                 return {}
             values.append(Decimal(text.replace(",", "")).scaleb(0 if eps else 6))
-        data[key] = values
+        if label == "income tax benefit":
+            values = [-v for v in values]
+        elif key == "income_tax" and "pretax_income" not in data:
+            values = [abs(v) for v in values]
+        data.setdefault(key, []).extend(values)
     return data if "revenue" in data else {}
 
 
 def _quarter_summary(doc, cover, contexts):
     headings = doc.xpath(
         "//text()[contains(., 'Quarterly')]/parent::*"
-        "[normalize-space(text())='Quarterly Results' or normalize-space(text())='Quarterly Financial Data'"
-        " or normalize-space(text())='Selected Quarterly Financial Data'"
-        " or normalize-space(text())='Selected Quarterly Financial Data (Unaudited)']"
         "[not(ancestor-or-self::*[local-name()='a'])]"
     )
     result = {}
     for heading in headings:
+        if not re.fullmatch(
+            r"Quarterly Results|(?:(?:Selected|Supplemental) )?Quarterly Financial Data(?: \(Unaudited\))?",
+            " ".join((heading.text or "").split()),
+            re.IGNORECASE,
+        ):
+            continue
         tables = heading.xpath(
             "ancestor::*[local-name()='table'][1] | following::*[local-name()='table' and normalize-space()][1]"
         )
         if not tables:
             continue
         table = tables[0]
+        if len(tables) > 1 and len(table.findall(".//{*}tr")) <= 2:
+            table = tables[1]
         data = _quarter_table(table, cover)
         if not data:
             continue
@@ -3146,7 +3176,7 @@ def _quarter_summary(doc, cover, contexts):
                     q = _Context(
                         q.cik, q.start.replace(year=year), q.end.replace(year=year)
                     )
-                values = {k: v[j] for k, v in data.items()}
+                values = {k: v[j] for k, v in data.items() if j < len(v)}
                 if q in result:
                     return {}
                 result[q] = values

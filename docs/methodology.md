@@ -712,7 +712,9 @@ Use the full year at fiscal year-end. Otherwise add current year-to-date
 results to the preceding fiscal year and subtract the comparable prior
 year-to-date amount. For each missing additive measure, sum four consecutive
 standalone quarters unless a material incompatibility is already known.
-No further proof of compatibility is required. Keep closing balances,
+Comparative quarters in the supplied reports can complete the first
+trailing year even if they precede the requested dates. No further
+proof of compatibility is required. Keep closing balances,
 calculate missing ratios from trailing amounts and exclude EPS and
 weighted-average shares from sums.
 
@@ -721,6 +723,10 @@ complete calculation for the same dates on a comparable basis. Use only
 the reports already available. Never combine a revised annual figure with
 incompatible interim figures. Keep other measures on their latest available
 basis. The recovered amount can differ from later restatements.
+When calculating a margin from a recovered profit or cash flow, use the
+revenue from that calculation if a revision materially changed sales.
+This keeps the numerator and denominator on the same basis while the
+revenue series retains the latest comparable value.
 
 When neither flow calculation is available, keep the closing balances
 at a confirmed regular quarter-end. Use the preceding twelve months or

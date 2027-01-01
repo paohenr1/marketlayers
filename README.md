@@ -172,6 +172,9 @@ When a nine-month figure is missing, the library can calculate an additive
 Q4 amount from the full year and three compatible standalone quarters.
 If a revision breaks a trailing calculation, the library keeps the last
 compatible result for that measure when the supplied history supports it.
+For example, after a divestiture, a trailing gross margin can use the
+earlier gross profit and sales together. Dividing that profit by the
+latest restated sales can give a different percentage.
 
 See the [field reference](docs/methodology.md#available-fields) for input names
 and date selection, and [financial methodology](docs/methodology.md)

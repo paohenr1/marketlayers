@@ -1218,6 +1218,8 @@ def _statement(table, start, end, year, balance_priority, order, declared):
             label_cell = (0, 1, section)
             section = ""
         left, right, label = label_cell
+        if kind == "income" and "gain" in label:
+            label = re.sub(r"\( *loss *\) gain|gain \( *loss *\)", "income", label)
         label = (
             re.sub(
                 r"\s*\( *(?:notes? )?(?:(?!000)\d[^)]*|[ivx]+)\)+|(?:/\s*)?\((?:loss|income|profit|used in)\)(?:\s*/)?|,",
