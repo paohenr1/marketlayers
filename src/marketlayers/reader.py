@@ -739,6 +739,8 @@ DA_LABELS = {
     "cash_flow_da": (
         r"(?:depletion )?depreciation (?:depletion )?(?:(?:and|&) )?(?:other )?amorti[sz]ation"
         rf"(?: expenses?| cost| and (?:(?:asset retirement obligation (?:liability )?)?accretion|decommissioning|other charges)| of (?:{_PPE} (?:and )?)?{_INTANGIBLES}(?: and {_LEASE_ASSETS})?)?"
+        rf"|depreciation of (?:fixed assets|{_PPE}) and amorti[sz]ation of {_INTANGIBLES}"
+        r"|depreciation and amorti[sz]ation included in costs? of (?:revenues?|sales) and operating expenses"
         r"|amorti[sz]ation (?:(?:and|&) )?depreciation"
     ),
 }

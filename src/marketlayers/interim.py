@@ -735,6 +735,8 @@ def _statement(table, start, end, year, balance_priority, order):
     title, heads, heading, row, rows, continuation = table
     text = title + " " + heading
     matches = list(_TITLES.finditer(text))
+    issuer = title[-180:].rpartition(" reconciliations of non-gaap")[0]
+    has_total = "total" in heading and any(x == "total" for _, _, x in heads)
     summary = "reported results" in heading or (
         re.fullmatch(
             r"(?:(?:net|operating|total) )?(?:revenues?|sales)[¹²]?", row[0][2]
@@ -812,13 +814,17 @@ def _statement(table, start, end, year, balance_priority, order):
             if kind != "balance":
                 return
             priority = 2
-    elif re.search(
-        r"\breconciliation of (?:net |reported )?(?:income|loss|earnings|profit)(?: before tax)? to (?:adjusted )?ebitda\b",
-        title[-150:],
-    ) or (
-        "ebitda" in title[-150:]
-        and (opening := _INCOME.fullmatch(row[0][2]))
-        and opening.lastgroup in {"consolidated_net_income", "parent_net_income"}
+    elif (
+        issuer
+        or re.search(
+            r"\breconciliation of (?:gaap and non-gaap|(?:net |reported )?(?:income|loss|earnings|profit)(?: before tax)? to (?:adjusted )?ebitda)\b",
+            title[-150:],
+        )
+        or (
+            "ebitda" in title[-150:]
+            and (opening := _INCOME.fullmatch(row[0][2]))
+            and opening.lastgroup in {"consolidated_net_income", "parent_net_income"}
+        )
     ):
         kind, priority, lead, text = "income", _SUPPLEMENT, title, heading
     elif re.search(r"\bcash flows? from investing activities$", heading) or re.match(
@@ -826,7 +832,8 @@ def _statement(table, start, end, year, balance_priority, order):
     ):
         kind, priority, lead, text = "cash", 1, title, heading
     elif "free cash flow" in title[-150:] and re.match(
-        r"net cash .*\boperating activities\b", row[0][2]
+        r"net cash .*\boperating activities\b|change in cash and cash equivalents",
+        row[0][2],
     ):
         kind, priority, lead, text = "reconciliation", 2, title, heading
     elif (
@@ -847,6 +854,8 @@ def _statement(table, start, end, year, balance_priority, order):
             or summary
             or "selected financial information" in title[-150:]
             and row[0][2] in {"total revenue", "total revenues"}
+            or has_total
+            and "elimination" in heading
             or re.match(r"(?:q[1-3] |quarter ended |financial summary )", heading)
             and re.search(r"\b(?:q[1-3] fy|reported f)\d\d\b", heading)
             or "figures in" in heading
@@ -1004,9 +1013,18 @@ def _statement(table, start, end, year, balance_priority, order):
         if kind == "income"
         else ""
     )
-    total_column = (
-        kind == "income" and any(x == "total" for _, _, x in heads) and not panel
-    )
+    total_column = "total" if has_total and kind == "income" and not panel else None
+    if kind == "cash" and "excl." in heading:
+        issuer = lead.rstrip().removesuffix(" consolidated").removesuffix(" condensed")
+    if issuer:
+        labels = defaultdict(list)
+        for a, b, x in heads:
+            labels[a, b].append(x)
+        names = (" ".join(words) for words in labels.values())
+        group = {name for name in names if issuer.endswith(" " + name)}
+        if len(group) != 1:
+            return
+        total_column = group.pop()
     operating = (
         kind == "cash"
         and section.endswith("operating activities")
@@ -1158,6 +1176,15 @@ def _statement(table, start, end, year, balance_priority, order):
             label = "purchases of property plant and equipment"
         elif label == "property plant and equipment":
             label = section + " " + label
+        if priority == _SUPPLEMENT:
+            if label.startswith(
+                ("add: amortization of intangible assets", "add: depreciation")
+            ):
+                label = label.removeprefix("add: ")
+                if label.endswith("acquisitions"):
+                    label = label.partition(" resulting from ")[0]
+            elif label == "non-gaap ebitda":
+                label = "adjusted ebitda"
         if label == "other amortization" and "intangible_amortization" in year.facts:
             label = "amortization"
         if label == "depreciation" and re.search(
@@ -1232,6 +1259,13 @@ def _statement(table, start, end, year, balance_priority, order):
         if field:
             name = field.lastgroup
             if kind == "reconciliation" and name != "free_cash_flow":
+                continue
+            if total_column == "total" and (
+                name == "noncontrolling_income"
+                and label.startswith("non")
+                or name in CAPEX_LABELS
+                and "cash" not in label
+            ):
                 continue
             if name == "income_tax" and separate_income and priority != _SUPPLEMENT:
                 continue
@@ -1328,7 +1362,11 @@ def _statement(table, start, end, year, balance_priority, order):
             if name in DA_LABELS:
                 rank = _da_quality(label), kind != "cash", priority
                 if name == "cash_flow_da" and kind != "cash":
-                    name = "income_da"
+                    name = (
+                        "da_excluding_intangible_amortization"
+                        if priority == _SUPPLEMENT and "other amortization" in label
+                        else "income_da"
+                    )
             if name in {
                 "parent_net_income",
                 "common_income",
@@ -1468,7 +1506,7 @@ def _statement(table, start, end, year, balance_priority, order):
                 continue
             if pos not in columns:
                 header = " ".join(x for a, b, x in heads if a <= pos < b)
-                if total_column and "total" not in header:
+                if total_column and total_column not in header:
                     columns[pos] = None
                     continue
                 if panel and header.startswith("total "):
