@@ -352,7 +352,9 @@ def debt(facts):
         if total is None and result:
             total = sum(result.values())
         total = _sum_available(
-            total, get("other_secured_financings"), get("additional_borrowings")
+            total,
+            get("other_secured_financings"),
+            None if "total_borrowings" in facts else get("additional_borrowings"),
         )
     if total is not None and 0 <= total <= liabilities:
         result["total_debt"] = total

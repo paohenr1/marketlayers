@@ -365,6 +365,8 @@ def _member(part):
     ):
         return "basic_shares"
     if axis == "LegalEntityAxis":
+        if tag.startswith("Consolidated") and tag.endswith("FundsMember"):
+            return "entity:funds"
         if re.fullmatch(
             r"[Cc]onsolidated(?:[A-Z][a-z]+)?(?:Entity|Group|Company)Member", tag
         ):
@@ -1652,8 +1654,32 @@ def _components(ctx, groups, amounts):
         ):
             continue
         axes = {m.rpartition(":")[0] for m in values}
-        if len(axes) == 1 and next(iter(axes)).startswith("segment:"):
+        if axes == {"entity"}:
+            if field == "cash_and_equivalents":
+                entities = values
+                field = "reported_cash_balance"
+            else:
+                entities = {
+                    m.partition("#")[0]
+                    for key, batch in groups.items()
+                    if key != "cash_and_equivalents"
+                    for m, _ in batch
+                    if m.startswith("entity:")
+                }
+                if field == "unclassified_borrowings":
+                    field = (
+                        "additional_borrowings"
+                        if groups.keys() & _SPLIT_DEBT
+                        else "total_borrowings"
+                    )
+            if len(entities) < 2 or any(
+                re.search("elimination|subtotal|:total|:consolidated$", m)
+                for m in entities
+            ):
+                continue
+        elif len(axes) == 1 and next(iter(axes)).startswith("segment:"):
             if len(values) == 1 and field not in {
+                "long_term_borrowings",
                 "short_term_borrowings",
                 "notes_payable",
             }:
@@ -1672,7 +1698,11 @@ def _components(ctx, groups, amounts):
                 continue
         else:
             continue
-        yield ctx, field, (float("inf"), sum(values.values()))
+        yield (
+            ctx,
+            field,
+            (float("inf") if len(values) > 1 else None, sum(values.values())),
+        )
 
 
 def _column_end(node):
@@ -1980,6 +2010,17 @@ class _Reader:
                     )
                 ):
                     continue
+            elif (
+                member.startswith("entity:")
+                and not unit
+                and tag.endswith(("LoanObligations", "Borrowings"))
+                and re.fullmatch(
+                    r"(?:\w+ )?(?:loan obligations|borrowings)(?: at fair value)?",
+                    self.caption(node),
+                )
+            ):
+                ctx = ctx._replace(member=member + "#" + tag)
+                name, rank, unit = "unclassified_borrowings", 0, "money"
             elif member == "other_borrowings":
                 if ctx.start or not tag.startswith("FinancialLiabilitiesAt"):
                     continue
@@ -2064,9 +2105,17 @@ class _Reader:
                     if unit != "shares" or ctx.start or ctx.end != cover.end:
                         continue
                 elif member.startswith("entity:"):
-                    if name not in {"long_term_borrowings", "unclassified_borrowings"}:
+                    if name == "long_term_borrowings":
+                        name = (
+                            "debt_noncurrent"
+                            if self.caption(node) == "long term debt"
+                            else "unclassified_borrowings"
+                        )
+                    elif name not in _SPLIT_DEBT and name not in {
+                        "cash_and_equivalents",
+                        "unclassified_borrowings",
+                    }:
                         continue
-                    name = "unclassified_borrowings"
                 elif member.startswith(_DEBT_MEMBERS):
                     if ctx.start:
                         if name != "interest_expense" or not member.startswith(

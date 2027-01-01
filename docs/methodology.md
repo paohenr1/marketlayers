@@ -406,12 +406,13 @@ available borrowing amounts by maturity and add the lease only to total debt.
 For example, 100 current and 900 long term plus 50 of unallocated leases
 gives 100 current, 900 long term and 1,050 total.
 
-When the consolidated balance sheet divides a debt category among business
-divisions, add the non-overlapping amounts for that category. The presentation
-can establish coverage without reconciliation to a second total. Include a
-short-term borrowing shown for just one division when it is the only amount
-presented for that category. Skip overlapping subtotals and unresolved
-intercompany eliminations.
+When the consolidated balance sheet divides a debt category among divisions
+or consolidated entities, add the non-overlapping amounts for that category.
+The presentation can establish coverage without reconciliation to a second
+total. Include a borrowing shown for just one division when it is the only
+amount presented for that category. Skip overlapping subtotals and unresolved
+intercompany eliminations. Never add these balances to a reported consolidated
+borrowing total.
 
 | Metric | Calculation |
 | --- | --- |
