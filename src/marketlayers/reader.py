@@ -1284,7 +1284,7 @@ def _includes_leases(label):
         "lease" in label
         and "operating" not in label
         and re.search(
-            r"\b(?:lease (?:liabilities|obligations)|(?:borrowings|debt) and leases)\b",
+            r"\b(?:lease (?:liabilities|obligations)|(?:borrowings|debt) and leases|including (?:obligations under )?(?:finance |capital )?leases?)\b",
             label,
         )
         and _LOAN_WORD.search(label)
@@ -1616,7 +1616,7 @@ def _debt_field(name, label, value, table, balance):
         if any(reconciles(value, due, x) for x in (term, combined)):
             return "total_borrowings"
         return None
-    if name in _NONCURRENT and reconciles(later, value, due):
+    if name in _NONCURRENT and reconciles(later, value, due) and later >= value:
         return "debt_noncurrent"
     return name
 
@@ -2475,6 +2475,12 @@ class _Reader:
                     and "AmortizationOfIntangibleAssets" not in tags
                 ):
                     continue
+            elif name in {
+                "goodwill_and_intangibles",
+                "goodwill",
+                "other_intangibles",
+            } and caption(node).partition(" ")[0] in {"cost", "gross"}:
+                continue
             elif name in {"cash", "cash_equivalents"}:
                 if not balance or caption(node) not in {"", name.replace("_", " ")}:
                     continue
