@@ -147,7 +147,7 @@ _MAGNITUDES = {
 _TITLES = re.compile(
     r"(?P<balance>balance shee ?ts?|statements? of financial position)"
     r"|(?P<cash>to free cash flow|cash flows? statements?|statements? of cash flows?)"
-    r"|(?P<income>(?:income|earnings) statements?|statements? of (?:(?:comprehensive|net|\(loss\)) )?(?:operations?|income|earnings|profit|loss))"
+    r"|(?P<income>(?:income|earnings) statements?|statements? of (?:(?:comprehensive|net) )?(?:\(loss\) )?(?:operations?|income|earnings|profit|loss))"
 )
 _CURRENCIES = {
     "hk$": "HKD",
@@ -672,6 +672,12 @@ def _statement(table, start, end, year, balance_priority, order):
         summary = True
     if (
         not matches
+        and heading.endswith(row[0][2] + " reconciliation")
+        and _INCOME.fullmatch(row[0][2])
+    ):
+        kind, priority, lead, text = "income", _SUPPLEMENT, title, heading
+    elif (
+        not matches
         or "reconciliation of basic" in title[-140:]
         or "basic diluted" in heading
     ) and (
@@ -936,6 +942,7 @@ def _statement(table, start, end, year, balance_priority, order):
         if kind == "cash":
             label = re.sub(r"^\((purchases?|acquisitions?)\) ", r"\1 ", label)
         if kind == "income":
+            label = label.replace("and other comprehensive ", "and comprehensive ")
             if label.startswith("profits"):
                 label = re.sub(r"^profits\b", "profit", label)
             if " the " in label:
@@ -958,6 +965,8 @@ def _statement(table, start, end, year, balance_priority, order):
             section = prior if label == "attributable to" else label
             if label == "current" and prior in {"assets", "liabilities"}:
                 section = "current " + prior
+            if priority == _SUPPLEMENT and ("eps" in label or "per share" in label):
+                kind = "shares"
             if kind == "balance" and label in {
                 "liabilities",
                 "equity and liabilities",
