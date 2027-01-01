@@ -116,7 +116,7 @@ _CASH = _fields(
     **DA_LABELS,
     **CAPEX_LABELS,
     cash_including_restricted=rf"{CASH_WITH_RESTRICTIONS} (?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)",
-    period_end_cash=r"(?:[a-z][.)] )?(?:total )?cash(?: and (?:cash )?equivalents)? (?:[-–—] )?(?:(?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)|ending balance)",
+    period_end_cash=r"(?:[a-z][.)] )?(?:(?:total|net) )?cash(?: and (?:cash )?equivalents)? (?:[-–—] )?(?:(?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)|ending balance)",
     dividends_paid=r"(?:(?:cash )?dividends? paid|payments? (?:of|for) dividends|dividend payments)(?: to (?:share|stock)holders| on common and preferred shares)?",
     common_dividends_paid=r"(?:cash )?dividends? (?:paid to (?:common|ordinary) shareholders|(?:(?:paid )?on|paid to holders of) (?:common|ordinary) shares)",
     preferred_dividends_paid=r"(?:cash )?dividends? (?:paid )?on (?:preferred|preference) shares",
@@ -580,6 +580,7 @@ def _table(table, title, previous):
         and (
             "equity and liabilities" in heading
             or "liabilities and equity" in heading
+            or _LIABILITY_GROUP.fullmatch(heading.rstrip(":"))
             or title.endswith("current liabilities")
             or "total assets" in title
             and ("liabilities" in heading or title.endswith("liabilities and equity"))
@@ -1066,7 +1067,11 @@ def _statement(table, start, end, year, balance_priority, order):
             .strip(" :*¹²³⁰⁴⁵⁶⁷⁸⁹⁾")
             .lstrip("-–—\x96\x97 ")
         )
-        label = re.sub(r"\s+\d+(?:,\d+)*$", "", " ".join(label.rstrip("-+").split()))
+        label = re.sub(
+            r"\s+(?:\d+(?:,\d+)*\)?|\[\s*\d+\])$",
+            "",
+            " ".join(label.rstrip("-+").split()),
+        )
         if label == "total" and re.fullmatch("total non[- ]?current assets", previous):
             label = "total assets"
         if kind == "cash":
@@ -1089,7 +1094,9 @@ def _statement(table, start, end, year, balance_priority, order):
         if kind == "shares" and "months ended" in label:
             break
         if len(cells) == 1 and cells[0] == label_cell:
-            if (section == "liabilities" or section in groups) and not re.fullmatch(
+            if (
+                section == "liabilities" or _LIABILITY_GROUP.fullmatch(section)
+            ) and not re.fullmatch(
                 r"(?:non[- ]?)?current(?: liabilities)?|.*(?:assets|liabilities|equity)",
                 label,
             ):
