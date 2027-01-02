@@ -64,7 +64,10 @@ def test_local_and_ticker_results_share_one_cached_filing(tmp_path, monkeypatch)
     )
     monkeypatch.setenv("SEC_CONTACT_EMAIL", "test@example.org")
     monkeypatch.setattr("urllib.request.urlopen", serve)
-    local = Company([ANNUAL])
+    path = tmp_path / "annual.htm"
+    path.write_bytes(ANNUAL)
+    local = Company(path)
+    assert Company(tmp_path.glob("*.htm")).annual() == Company([ANNUAL]).annual()
     company = Company("EX", cache_dir=tmp_path)
     assert local.gross_margin() == Decimal("0.40")
     assert not requests

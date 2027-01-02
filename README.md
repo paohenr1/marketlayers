@@ -27,13 +27,26 @@ In PowerShell, run `$env:SEC_CONTACT_EMAIL = "you@example.com"`. In Bash, run
 from marketlayers import Company
 
 apple = Company("AAPL")
+annual = apple.annual()
+quarters = apple.quarterly()
+trailing = apple.trailing()
+
+for quarter in quarters:
+    print(quarter.end, quarter.facts.get("revenue"))
+```
+
+Each method returns a tuple of periods, oldest first. An empty tuple means
+no periods were available. Reuse the same company to share loaded reports.
+If you only need an annual metric, call it directly.
+
+```python
 print(apple.free_cash_flow())
 print(apple.gross_margin())
 print(apple.revenue_cagr(years=3))
 print(apple.roic(), apple.roe(), apple.roa())
 ```
 
-Creating a company makes no requests. The first two calls share the latest
+Creating a company makes no requests. Free cash flow and gross margin share the latest
 annual filing and any linked statements. Free cash flow is in USD by default. Gross margin
 and growth are fractions. Revenue growth uses reported revenue at the two
 endpoints, even if the company changed its business mix. It uses a matching comparative
@@ -156,9 +169,10 @@ six months. Missing fields are omitted.
 
 ## Read one company's history
 
-Supply one original Inline XBRL filing per reporting date. When an annual
+Pass a `pathlib.Path`, filing bytes, or an iterable of either. Strings
+are tickers. Supply one original Inline XBRL filing per reporting date. When an annual
 report or 6-K has a separate tagged financial statement exhibit, pass the
-pair together, for example `Company([(cover_bytes, exhibit_bytes)])`.
+pair together, for example `Company([(cover_path, exhibit_path)])`.
 The local reader makes no network requests. Untagged 6-K tables require
 ticker lookup to establish the issuer through the SEC filing record.
 
@@ -167,18 +181,16 @@ from pathlib import Path
 
 from marketlayers import Company, calculate_metrics
 
-company = Company(path.read_bytes() for path in Path("filings").glob("*.htm"))
+company = Company(Path("filings").glob("*.htm"))
 for quarter in company.quarterly():
     print(quarter.end, quarter.facts.get("revenue"))
 
-latest = company.annual()[-1]
-print(calculate_metrics(latest).get("free_cash_flow"))
+if annual := company.annual():
+    print(calculate_metrics(annual[-1]).get("free_cash_flow"))
 ```
 
-The generator reads one filing at a time. Reuse the same `Company` for
-additional queries. The example assumes at least one annual filing.
-Use `company.trailing()` for twelve-month periods. Each series runs from
-oldest to newest. For the latest earnings, look back from the newest
+Local files are read one filing at a time. Use `company.trailing()` for
+twelve-month periods. For the latest earnings, look back from the newest
 period until `calculate_metrics(period)` contains `parent_net_income`.
 A later filing's comparative figures can fill missing
 interim dates within the fiscal years you requested.
