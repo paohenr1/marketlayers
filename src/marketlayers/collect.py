@@ -15,7 +15,7 @@ from urllib.error import HTTPError
 from lxml import etree
 
 from .models import currency_code
-from .sec import Filings, _before_request, _search
+from .sec import _ANNUAL, Filings, _before_request, _search
 
 _ACCESSION = re.compile(r"(?:^|_)([0-9]{10}-[0-9]{2}-[0-9]{6})(?=$|[_.])")
 
@@ -45,6 +45,19 @@ class _Capture:
 
 def _archive(root, name, originals):
     target = root / name
+
+    def check_existing():
+        if target.is_dir() and not target.is_symlink():
+            files = list(target.iterdir())
+            if (
+                all(f.is_file() and not f.is_symlink() for f in files)
+                and {f.name: f.read_bytes() for f in files} == originals
+            ):
+                return False
+        raise ValueError(f"Existing archive differs: {target.name}")
+
+    if target.exists() or target.is_symlink():
+        return check_existing()
     with TemporaryDirectory(dir=root) as temp:
         bundle = Path(temp) / "filing"
         bundle.mkdir()
@@ -55,9 +68,7 @@ def _archive(root, name, originals):
         except OSError as error:
             if error.errno not in {errno.EEXIST, errno.ENOTEMPTY}:
                 raise
-            if {f.name: f.read_bytes() for f in target.iterdir()} != originals:
-                raise
-            return False
+            return check_existing()
     return True
 
 
@@ -71,6 +82,13 @@ def _updates(source, since, known):
         )
         if number not in known and date.fromisoformat(filed) >= since
     }
+    undated = [
+        number
+        for form, end, number in zip(
+            recent["form"], recent["reportDate"], recent["accessionNumber"], strict=True
+        )
+        if number in pending and (form in _ANNUAL or form == "10-Q") and not end
+    ]
     for entry in source.rows:
         end, form, number, _ = entry
         if number in pending and number not in known:
@@ -95,6 +113,24 @@ def _updates(source, since, known):
                     else f"filed-{date.fromisoformat(hits[0]['_source']['file_date'])}"
                 )
                 yield end, "6-K", number, capture
+    if undated:
+        raise ValueError(f"Missing SEC reportDate: {', '.join(undated)}")
+
+
+def _has_original(path):
+    def original(file):
+        return (
+            file.suffix.lower() in {".htm", ".html"}
+            and not file.is_symlink()
+            and file.is_file()
+            and file.stat().st_size > 0
+        )
+
+    if path.is_symlink():
+        return False
+    if path.is_dir():
+        return any(original(file) for file in path.iterdir())
+    return original(path)
 
 
 def _roster(parser):
@@ -169,8 +205,7 @@ def _collect(args, roster, db):
     known = {
         match[1]
         for path in args.archive.iterdir()
-        if (match := _ACCESSION.search(path.name))
-        and (path.is_dir() or path.suffix in {".htm", ".html"})
+        if (match := _ACCESSION.search(path.name)) and _has_original(path)
     }
     added = incomplete = 0
     paused = None

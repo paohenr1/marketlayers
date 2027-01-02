@@ -235,7 +235,10 @@ If the reader cannot extract financial data, the collector keeps the
 originals and records the affected filenames and reasons in `extraction.txt`.
 For a 6-K without a usable period, `filed-YYYY-MM-DD` identifies the filing
 date in place of the period end. These notices describe the initial read.
-Later runs skip archived accessions, including those with notices.
+Later runs skip archived accessions with nonempty HTML originals, including
+those with notices. Empty or notice-only folders do not count as originals.
+A recent periodic filing without a reporting date is reported as a failed
+issuer; valid filings already collected are preserved.
 
 ### Resume a collection
 
@@ -290,8 +293,13 @@ The CIK, accession, local filename and content digest are object metadata.
 For uploads, install `python -m pip install -e ".[r2]"`, set
 `CLOUDFLARE_ACCOUNT_ID` and configure bucket-scoped R2 S3 credentials
 through the AWS SDK. Add `--upload` to the preview command to write objects.
-Matching objects are skipped. A conflicting object stops the upload without
-overwriting it. Local files stay in place.
+Matching objects are skipped. When a short key already belongs to another
+accession for the same issuer, the new document uses its accession suffix.
+Previously stored accession-suffixed keys are reused even if the local
+selection changes. The offline preview cannot account for remote objects.
+Existing-object conflicts are checked before uploads begin. Conditional
+writes still protect against concurrent conflicts during upload. Local files
+stay in place; no existing objects are renamed or overwritten.
 
 ## Development
 
