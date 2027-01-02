@@ -153,10 +153,14 @@ def _search(root, cik, start, today):
                     raw = gzip.decompress(raw)
                 page = json.loads(raw)["hits"]
                 rows = page["hits"]
-                if not split or page.get("total", {}).get("value", len(rows)) <= len(
-                    rows
+                total = page.get("total", {})
+                if (
+                    total.get("value", len(rows)) <= len(rows)
+                    and total.get("relation") != "gte"
                 ):
                     return rows
+                if first == last:
+                    raise ValueError(f"Incomplete SEC search for {cik} on {first}")
                 break
             except HTTPError as exc:
                 if exc.code != 500 or attempt == 2 and not split:
@@ -168,6 +172,7 @@ def _search(root, cik, start, today):
         root,
         url(start, today),
         3600,
+        page={"complete_search": 1},
         fetch=lambda: json.dumps(collect(start, today)).encode(),
     ) as raw:
         return json.loads(raw)

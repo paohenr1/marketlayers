@@ -90,26 +90,65 @@ def _documents(root, tickers):
                     yield cik, end, form, path.stem, linked, "exhibit"
 
 
-def _upload(client, key, path, cik, number):
-    raw = path.read_bytes()
-    metadata = {
-        "cik": cik,
-        "accession": number,
-        "filename": path.name,
-        "sha256": sha256(raw).hexdigest(),
-    }
-
-    def check_existing():
-        stored = client.head_object(Bucket=_BUCKET, Key=key)["Metadata"]
-        if any(stored.get(k) != metadata[k] for k in ("cik", "accession", "sha256")):
-            raise ValueError(f"Existing object differs: {key}")
-
+def _existing(client, key):
     try:
-        check_existing()
-        return False
+        return client.head_object(Bucket=_BUCKET, Key=key)["Metadata"]
     except client.exceptions.ClientError as error:
         if error.response["ResponseMetadata"]["HTTPStatusCode"] != 404:
             raise
+        return None
+
+
+def _metadata(path, cik, number):
+    return {
+        "cik": cik,
+        "accession": number,
+        "filename": path.name,
+        "sha256": sha256(path.read_bytes()).hexdigest(),
+    }
+
+
+def _check_existing(key, stored, metadata):
+    if stored is None or any(
+        stored.get(k) != metadata[k] for k in ("cik", "accession", "sha256")
+    ):
+        raise ValueError(f"Existing object differs: {key}")
+
+
+def _resolve_key(client, keys, stem, number, metadata):
+    short = stem + ".htm.gz"
+    suffix = f"{stem}_{number}.htm.gz"
+    if client is None:
+        return (suffix if short in keys else short), False
+
+    stored = _existing(client, short)
+    same_accession = stored is not None and stored.get("accession") == number
+    if stored is not None:
+        if (
+            stored.get("cik") != metadata["cik"]
+            or not re.fullmatch(_NUMBER, stored.get("accession", ""))
+            or not re.fullmatch(r"[0-9a-f]{64}", stored.get("sha256", ""))
+        ):
+            raise ValueError(f"Existing object differs: {short}")
+        if (
+            same_accession
+            and short not in keys
+            and stored["sha256"] == metadata["sha256"]
+        ):
+            return short, True
+    alternate = _existing(client, suffix)
+    if alternate is not None:
+        _check_existing(suffix, alternate, metadata)
+        return suffix, True
+    if same_accession and short not in keys:
+        _check_existing(short, stored, metadata)
+    return (suffix if stored is not None or short in keys else short), False
+
+
+def _upload(client, key, path, metadata):
+    raw = path.read_bytes()
+    if sha256(raw).hexdigest() != metadata["sha256"]:
+        raise ValueError(f"Local original changed: {path}")
     try:
         client.put_object(
             Bucket=_BUCKET,
@@ -122,7 +161,7 @@ def _upload(client, key, path, cik, number):
     except client.exceptions.ClientError as error:
         if error.response["ResponseMetadata"]["HTTPStatusCode"] != 412:
             raise
-        check_existing()
+        _check_existing(key, _existing(client, key), metadata)
         return False
     return True
 
@@ -136,6 +175,7 @@ def main():
     tickers = {r["cik"]: r["ticker"] for r in roster}
     if len(set(tickers.values())) != len(tickers):
         parser.error("Each ticker must identify one issuer")
+    client = None
     if args.upload:
         import boto3
 
@@ -149,23 +189,23 @@ def main():
         )
     keys = set()
     counts = Counter()
-    uploaded = 0
+    plan = []
     for cik, end, form, number, path, extra in _documents(args.archive, tickers):
         category = _CATEGORIES[form]
         stem = f"{tickers[cik]}/{category}/{end}_{form}"
         if extra:
             stem += "_" + extra
-        key = stem + ".htm.gz"
-        if key in keys:
-            key = f"{stem}_{number}.htm.gz"
+        metadata = _metadata(path, cik, number) if client is not None else None
+        key, exists = _resolve_key(client, keys, stem, number, metadata)
         if key in keys:
             raise ValueError(f"Duplicate filing key: {key}")
         keys.add(key)
         counts[category] += 1
-        if args.upload:
-            uploaded += _upload(client, key, path, cik, number)
-        elif args.ticker:
+        if client is not None and not exists:
+            plan.append((key, path, metadata))
+        elif client is None and args.ticker:
             print(key)
+    uploaded = sum(_upload(client, key, path, metadata) for key, path, metadata in plan)
     print(f"{len(keys)} documents, {uploaded} uploaded", dict(counts))
 
 
