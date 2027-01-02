@@ -1,12 +1,24 @@
 from datetime import date, timedelta
 from functools import cached_property
 from itertools import pairwise
+from pathlib import Path
 
 from .history import History, compound_growth, returns
 from .metrics import cash_flows, margin, revenue
-from .models import EndDatedQuarter, currency_code, is_annual
+from .models import EndDatedQuarter, Period, currency_code, is_annual
 from .reader import read_report
 from .sec import Filings
+
+
+def _local_reports(source, currency):
+    if isinstance(source, (bytes, Path)):
+        source = (source,)
+    for item in source:
+        documents = item if isinstance(item, tuple) else (item,)
+        yield read_report(
+            *(doc.read_bytes() if isinstance(doc, Path) else doc for doc in documents),
+            currency=currency,
+        )
 
 
 def _ordered(reports):
@@ -53,15 +65,7 @@ class Company:
         if isinstance(source, str):
             self._sec = Filings(source, cache_dir, self.currency)
         else:
-            if isinstance(source, bytes):
-                source = [source]
-            self._local = _ordered(
-                read_report(
-                    *(item if isinstance(item, tuple) else (item,)),
-                    currency=self.currency,
-                )
-                for item in source
-            )
+            self._local = _ordered(_local_reports(source, self.currency))
             if len({r.filing.cik for r in self._local}) != 1:
                 raise ValueError("Supply filings for one issuer")
 
@@ -100,13 +104,13 @@ class Company:
             return History(reports)
         return self._merged
 
-    def annual(self):
+    def annual(self) -> tuple[Period, ...]:
         return _snapshot(self._annual_history.annual)
 
-    def quarterly(self):
+    def quarterly(self) -> tuple[Period, ...]:
         return _snapshot(self._history.quarterly)
 
-    def trailing(self):
+    def trailing(self) -> tuple[Period, ...]:
         return _snapshot(self._history.trailing)
 
     @cached_property
