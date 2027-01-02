@@ -2037,6 +2037,10 @@ def read_offering(document, cik, issuer, currency, filed, periodic, domestic):
     }
 
 
+class InterimMismatch(reader.FilingMismatch):
+    pass
+
+
 def read_interim(document, cik, currency, end, cover=None, *, start=None, year=None):
     def matches(day):
         lag = (end - day).days
@@ -2051,7 +2055,9 @@ def read_interim(document, cik, currency, end, cover=None, *, start=None, year=N
             return
         filing = report.filing
         actual = date.fromisoformat(filing.end)
-        if filing.cik != cik or not matches(actual) or not filing.facts.keys() & _FLOWS:
+        if filing.cik != cik or not matches(actual):
+            raise InterimMismatch("Interim does not match issuer or filing window")
+        if not filing.facts.keys() & _FLOWS:
             return
         first = date.fromisoformat(filing.start)
         if (

@@ -7,6 +7,7 @@ import urllib.request
 import zlib
 from collections import defaultdict
 from contextlib import contextmanager, nullcontext, suppress
+from contextvars import ContextVar
 from datetime import date, timedelta
 from functools import cached_property
 from hashlib import sha256
@@ -21,6 +22,7 @@ from lxml import etree
 from .history import interim_windows
 from .interim import (
     DISCOVERY_DAYS,
+    InterimMismatch,
     complete_interim,
     currency_codes,
     needs_cover,
@@ -28,7 +30,7 @@ from .interim import (
     read_offering,
 )
 from .models import is_annual
-from .reader import read_report
+from .reader import FilingMismatch, read_report
 
 _SEC = "https://www.sec.gov"
 _INDEX = "https://data.sec.gov/submissions"
@@ -37,6 +39,7 @@ _ANNUAL = {"10-K", "20-F", "40-F"}
 _WEEK = 7 * 86400
 _lock = Lock()
 _last = 0.0
+_before_request = ContextVar("before_sec_request", default=None)
 
 
 def _download(url):
@@ -49,6 +52,8 @@ def _download(url):
         headers={"User-Agent": f"MarketLayers {contact}", "Accept-Encoding": "gzip"},
     )
     with _lock:
+        if check := _before_request.get():
+            check()
         time.sleep(max(0, _last + 0.2 - time.monotonic()))
         _last = time.monotonic()
         with urllib.request.urlopen(request, timeout=30) as response:
@@ -296,18 +301,22 @@ class Filings:
                 return reports
         return {}
 
+    def recent(self):
+        cik = self.cik
+        with _cached(self.root, f"{_INDEX}/CIK{cik}.json", 3600) as raw:
+            company = json.loads(raw)
+            if str(company["cik"]).zfill(10) != cik:
+                raise ValueError("SEC submissions do not match ticker")
+            self.issuer = company.get("name", "")
+            return company["filings"]
+
     def reports(self, years, *, annual_only=False, endpoints=False):
         cik = self.cik
         if self.files is None:
-            with _cached(self.root, f"{_INDEX}/CIK{cik}.json", 3600) as raw:
-                company = json.loads(raw)
-                if str(company["cik"]).zfill(10) != cik:
-                    raise ValueError("SEC submissions do not match ticker")
-                self.issuer = company.get("name", "")
-                filings = company["filings"]
-                self._extend(filings["recent"])
-                self.files = list(reversed(filings["files"]))
-                self.files.sort(key=lambda page: page.get("filingTo", ""))
+            filings = self.recent()
+            self._extend(filings["recent"])
+            self.files = list(reversed(filings["files"]))
+            self.files.sort(key=lambda page: page.get("filingTo", ""))
         needed = years if annual_only else years + 1
         while True:
             ends = sorted({end for end, form, _, _ in self.rows if form in _ANNUAL})
@@ -361,13 +370,16 @@ class Filings:
         since = min(windows) if windows else date(today.year - years, today.month, 1)
         hits = _search(self.root, self.cik, since, today)
         seen = {r.filing.end for r in reports}
+        yield from self._select_interims(hits, windows, seen)
+
+    def _select_interims(self, hits, windows, seen, capture=None):
         for end, choices in _candidates(
             hits, self.cik, windows, self.currency, self.interims
         ).items():
             start, year = windows.get(end, (None, None))
             paired_cover = None
             selected = accession = None
-            for _, filed, primary, number, name in sorted(choices)[:2]:
+            for (other, *_), filed, primary, number, name in sorted(choices)[:2]:
                 if selected and number != accession:
                     break
                 if paired_cover == (number, name):
@@ -381,6 +393,7 @@ class Filings:
                     else:
                         source = nullcontext(None)
                     with source as cover:
+                        issue = None
                         try:
                             row = read_interim(
                                 document,
@@ -391,10 +404,24 @@ class Filings:
                                 start=start,
                                 year=year,
                             )
-                        except (ValueError, etree.XMLSyntaxError):
-                            if selected:
+                        except InterimMismatch:
+                            if capture is not None:
+                                raise
+                            continue
+                        except (ValueError, etree.XMLSyntaxError) as error:
+                            if capture is not None and not isinstance(
+                                error, FilingMismatch
+                            ):
+                                issue = str(error)
+                                row = None
+                            elif selected:
                                 break
-                            raise
+                            else:
+                                raise
+                        if capture is not None and (row or not other):
+                            if not row and not issue:
+                                issue = "No usable interim period"
+                            capture(name, document, primary, cover, issue)
                 if not row or row.filing.end in seen:
                     continue
                 if selected:
@@ -407,7 +434,7 @@ class Filings:
                 seen.add(selected.filing.end)
                 yield selected
 
-    def _report(self, entry):
+    def _report(self, entry, capture=None):
         if entry in self.loaded:
             return self.loaded[entry]
         root, cik = self.root, self.cik
@@ -429,8 +456,24 @@ class Filings:
             with (
                 _cached(root, base + linked) if linked else nullcontext(None) as report
             ):
-                row = read_report(document, report, currency=self.currency)
+                try:
+                    row = read_report(document, report, currency=self.currency)
+                except FilingMismatch:
+                    raise
+                except (ValueError, etree.XMLSyntaxError) as error:
+                    if capture is None:
+                        raise
+                    capture(name, document, linked, report, str(error))
+                    return
                 if row.filing.cik != cik or row.filing.end != end.isoformat():
                     raise ValueError("Filing does not match SEC issuer and report date")
+        if capture is not None:
+            capture(
+                name,
+                document,
+                linked,
+                report,
+                None if row.filing.facts else "No extracted facts",
+            )
         self.loaded[entry] = row
         return row
