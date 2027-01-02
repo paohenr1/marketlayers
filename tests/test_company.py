@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from marketlayers import Company, calculate_metrics
+from marketlayers.collect import main
 
 ANNUAL = b"""
 <html xmlns:x="http://www.xbrl.org/2003/instance"
@@ -29,6 +30,108 @@ ANNUAL = b"""
 <ix:nonFraction name="g:StockholdersEquity" contextRef="close" unitRef="usd">80</ix:nonFraction>
 <ix:nonFraction name="g:DebtCurrent" contextRef="close" unitRef="usd">20</ix:nonFraction>
 </html>"""
+
+
+def test_collection_retries_failed_filings_and_skips_archived_ones(
+    tmp_path, monkeypatch
+):
+    roster = tmp_path / "roster.csv"
+    roster.write_text("ticker,cik,currency\nEX,0000000123,USD\n")
+    archive = tmp_path / "history"
+    archive.mkdir()
+    old = archive / "0000000123-25-000001.htm"
+    old.write_bytes(b"existing original")
+    recent = {
+        "form": ["10-K", "10-Q", "10-K"],
+        "filingDate": ["2026-02-01", "2025-11-01", "2025-02-01"],
+        "reportDate": ["2025-12-31", "2025-09-30", "2024-12-31"],
+        "accessionNumber": [
+            "0000000123-26-000001",
+            "0000000123-25-000002",
+            "0000000123-25-000001",
+        ],
+        "primaryDocument": ["annual.htm", "quarter.htm", "older.htm"],
+    }
+    index = dumps({"cik": 123, "filings": {"recent": recent}}).encode()
+    responses = {
+        "CIK0000000123.json": index,
+        "annual.htm": ANNUAL.replace(b">123<", b">999<"),
+    }
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(
+        "marketlayers.sec._download", lambda url: responses.pop(url.split("/")[-1])
+    )
+    monkeypatch.setattr(
+        "sys.argv", ["collect", str(roster), str(archive), "--since", "2025-01-01"]
+    )
+    assert main() == 1
+    assert list(archive.glob("*.htm")) == [old]
+    assert not list(archive.glob("*/annual.htm"))
+    original = b"<html><body>Unaudited quarterly results</body></html>"
+    responses["quarter.htm"] = original
+    responses["annual.htm"] = ANNUAL
+    assert main() == 0
+    (quarter,) = archive.glob("*/quarter.htm")
+    assert quarter.read_bytes() == original
+    assert "quarter.htm" in (quarter.parent / "extraction.txt").read_text()
+    (saved,) = archive.glob("*/annual.htm")
+    assert saved.read_bytes() == ANNUAL
+    assert Company(saved).gross_margin() == Decimal("0.40")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "fresh"))
+    responses["CIK0000000123.json"] = index
+    assert main() == 0
+    assert old.read_bytes() == b"existing original"
+
+
+def test_collection_resumes_mid_issuer_without_rechecking_completed_issuers(
+    tmp_path, monkeypatch
+):
+    roster = tmp_path / "roster.csv"
+    roster.write_text("ticker,cik,currency\nAA,0000000122,USD\nEX,0000000123,USD\n")
+    archive = tmp_path / "history"
+    recent = {
+        "form": ["10-K"],
+        "filingDate": ["2026-02-01"],
+        "reportDate": ["2025-12-31"],
+        "accessionNumber": ["0000000123-26-000001"],
+        "primaryDocument": ["annual.htm"],
+    }
+    empty = {key: [] for key in recent}
+    index = dumps({"cik": 123, "filings": {"recent": recent}}).encode()
+    responses = {
+        "CIK0000000122.json": dumps(
+            {"cik": 122, "filings": {"recent": empty}}
+        ).encode(),
+        "CIK0000000123.json": index,
+        "annual.htm": ANNUAL,
+    }
+
+    def serve(request, timeout):
+        return BytesIO(responses.pop(request.full_url.split("/")[-1]))
+
+    monkeypatch.setattr("urllib.request.urlopen", serve)
+    monkeypatch.setenv("SEC_CONTACT_EMAIL", "test@example.org")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    command = [
+        "collect",
+        str(roster),
+        str(archive),
+        "--since",
+        "2026-01-01",
+        "--max-requests",
+        "2",
+    ]
+    monkeypatch.setattr("sys.argv", command)
+    assert main() == 3
+    assert list(responses) == ["annual.htm"]
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "cold"))
+    responses["CIK0000000123.json"] = index
+    command[-1] = "1"
+    assert main() == 3
+    assert list(responses) == ["annual.htm"]
+    assert main() == 0
+    (saved,) = archive.glob("*/annual.htm")
+    assert saved.read_bytes() == ANNUAL
 
 
 def test_local_and_ticker_results_share_one_cached_filing(tmp_path, monkeypatch):

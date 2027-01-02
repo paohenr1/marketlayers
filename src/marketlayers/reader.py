@@ -488,6 +488,10 @@ def _cover_date(node):
     raise ValueError("Unrecognized filing end date")
 
 
+class FilingMismatch(ValueError):
+    pass
+
+
 class _MissingFilingPeriod(ValueError):
     pass
 
@@ -508,7 +512,7 @@ def _cover(metadata, contexts):
                 issuers.add("".join(node.itertext()).strip().zfill(10))
             elif ctx.start and name == "DocumentPeriodEndDate":
                 if ctx.end != _cover_date(node) or ctx.start > ctx.end:
-                    raise ValueError("Inconsistent filing period")
+                    raise FilingMismatch("Inconsistent filing period")
                 covers.add(ctx)
             elif ctx.start and ctx.start <= ctx.end:
                 fiscal_periods.add(ctx)
@@ -517,7 +521,7 @@ def _cover(metadata, contexts):
         raise _MissingFilingPeriod("Missing or ambiguous filing period")
     cover = covers.pop()
     if issuers - {cover.cik}:
-        raise ValueError("Inconsistent filing issuer")
+        raise FilingMismatch("Inconsistent filing issuer")
     return cover, interim_cover
 
 
@@ -2843,7 +2847,7 @@ def _read(document, annual_report, currency, view="report", *, period=None):
         root, attachment = documents
         interim = (cover.end - cover.start).days < 350
         if interim and not interim_cover:
-            raise ValueError("Unexpected linked interim report")
+            raise FilingMismatch("Unexpected linked interim report")
         title = root.findtext(".//{*}title", "").strip()
         linked = attachment.findtext(".//{*}title", "").strip()
         paired = (
@@ -2858,9 +2862,9 @@ def _read(document, annual_report, currency, view="report", *, period=None):
             suffix = r"[0-9]{8}" if interim else cover.end.strftime("%Y%m%d")
             shared = set(root.nsmap.values()).intersection(attachment.nsmap.values())
             if not any(re.search(f"/{suffix}$", uri) for uri in shared):
-                raise ValueError("Unmatched financial report")
+                raise FilingMismatch("Unmatched financial report")
         if issuers[1] - {cover.cik}:
-            raise ValueError("Conflicting financial report context")
+            raise FilingMismatch("Conflicting financial report context")
 
     if period and (period.cik != cover.cik or period.start > period.end):
         raise ValueError("Invalid issuer or reporting period")

@@ -206,6 +206,93 @@ See the [field reference](docs/methodology.md#available-fields) for input names
 and date selection, and [financial methodology](docs/methodology.md)
 for formulas and planned calculations.
 
+## Collect new filings locally
+
+Set `SEC_CONTACT_EMAIL` as above. Create a CSV with one issuer per row.
+The ten-digit CIK identifies the issuer. A blank currency defaults to USD.
+
+```csv
+ticker,cik,currency
+AAPL,0000320193,USD
+```
+
+```sh
+python -m marketlayers.collect data/roster.csv data/history --since 2026-12-01 --ticker AAPL
+```
+
+Omit `--ticker` to process the whole roster. The inclusive date refers to
+the SEC filing date. Choose overlapping dates on repeat runs so delayed
+submissions can appear. The command checks the recent submissions list
+for each issuer and skips accessions already in the archive. It collects
+10-K, 10-Q, 20-F and 40-F reports and qualifying 6-K statements. It skips
+amendments, registrations and older submissions pages.
+
+Each new filing gets a directory named `CIK_period-end_form_accession`.
+Linked files stay together under their original SEC names. A conflict
+with the expected issuer or reporting date prevents collection.
+
+If the reader cannot extract financial data, the collector keeps the
+originals and records the affected filenames and reasons in `extraction.txt`.
+For a 6-K without a usable period, `filed-YYYY-MM-DD` identifies the filing
+date in place of the period end. These notices describe the initial read.
+Later runs skip archived accessions, including those with notices.
+
+### Resume a collection
+
+The collector saves progress after each issuer in `.collection.sqlite3`
+inside the archive. Only one collector can write to that archive at a time.
+After an interruption, rerun with the same archive, start date and issuer
+selection. Completed issuers are skipped. Unchecked issuers run before
+retries. A successful run clears its progress so the next invocation checks
+for new filings again.
+
+The default limit is 1,500 SEC download attempts per invocation. Cached
+responses are free, and failed requests and search retries count. Adjust
+the limit with `--max-requests` without losing progress. If the same
+linked filing repeatedly hits the limit, increase it to allow the entire
+filing to download in one run.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | All issuers checked. Extraction notices are counted separately. |
+| 1 | An issuer failed or progress could not be saved. Check the error and retry. |
+| 3 | Request limit reached or SEC returned HTTP 403 or 429. Wait after an SEC refusal before resuming. |
+| 130 | Interrupted with Ctrl+C. Rerun to resume. |
+
+The archive is separate from the temporary ticker cache. Pass local
+files to `Company` as shown above to read archived tagged filings.
+
+## Organize originals in R2
+
+Preview the names for a ticker without connecting to Cloudflare.
+
+```sh
+python -m marketlayers.archive data/roster.csv data/history --ticker AAPL
+```
+
+The archive uses two folder levels in the `marketlayers-filings` bucket.
+For example, `AAPL/Annual/2025-09-27_10-K.htm.gz` contains the compressed
+original. The preview shows counts by category when no ticker is selected.
+
+| Folder | Forms |
+| --- | --- |
+| Annual | 10-K, 20-F, 40-F |
+| Quarterly | 10-Q, interim 6-K, including releases with statements |
+| Earnings | 8-K earnings releases |
+| Registration | S-1, F-1, 424B4 |
+
+The archive command organizes existing documents. It does not expand the
+forms collected from the SEC. A `filed-` prefix marks a filing date instead
+of a period end. Related documents have suffixes, and an accession number
+distinguishes otherwise identical names. Only filing documents are uploaded.
+The CIK, accession, local filename and content digest are object metadata.
+
+For uploads, install `python -m pip install -e ".[r2]"`, set
+`CLOUDFLARE_ACCOUNT_ID` and configure bucket-scoped R2 S3 credentials
+through the AWS SDK. Add `--upload` to the preview command to write objects.
+Matching objects are skipped. A conflicting object stops the upload without
+overwriting it. Local files stay in place.
+
 ## Development
 
 Install the development tools with pip 25.1 or later. The tests run offline.
