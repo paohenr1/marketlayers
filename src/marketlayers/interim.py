@@ -15,13 +15,14 @@ from .reader import (
     ACTIVITY_RESULT,
     ASSET_PURCHASE,
     BEFORE_CREDIT_LOSSES,
-    BORROWING_TOTAL,
     CAPEX_LABELS,
     CAPITAL_IMPROVEMENTS,
+    CASH_BALANCE,
     CASH_PARTS,
-    CASH_TOTAL,
     CASH_WITH_RESTRICTIONS,
     COST_LABELS,
+    CURRENT_ASSETS,
+    CURRENT_LIABILITIES,
     CURRENT_LOANS,
     DA_LABELS,
     DASHES,
@@ -29,8 +30,11 @@ from .reader import (
     EXCLUDED_SPENDING,
     EXPENSE_LINE,
     FINANCE_LABELS,
-    LOAN_ROW,
+    INTEREST_EXPENSE,
+    INTEREST_INCOME,
     NET_SALES,
+    NONCURRENT_TERM,
+    NONINTEREST_INCOME,
     OPERATING_EXPENSES,
     PROJECT_SPENDING,
     SALES_LINE,
@@ -40,9 +44,8 @@ from .reader import (
     _fields,
     _MissingFilingPeriod,
     _report,
-    borrowing_field,
-    combined_debt,
     cost_label,
+    debt_row,
     preferred,
     read_report,
     select_operating_cash_flow,
@@ -61,9 +64,7 @@ _INCOME = _fields(
     r"|(?:income|profit|earnings|loss) before (?:net )?financ(?:e|ial|ing) (?:costs?|items?|income|expenses?)(?: \(expenses?\))?(?: results of equity-accounted investments)? and (?:income )?tax(?:es)?(?: \(ebit\))?",
     operating_expenses=OPERATING_EXPENSES,
     net_interest_income="net interest income|net interest similar income and expenses",
-    noninterest_income="non.?interest income",
-    interest_income=r"interest income",
-    interest_expense=r"interest expense",
+    **dict((NONINTEREST_INCOME, INTEREST_INCOME, INTEREST_EXPENSE)),
     interest_income_expense_net=r"(?:net interest expense|interest expense (?:net|\(net\)))",
     pretax_income=r"(?:(?:net|operating) )?(?:profit|earnings|income|loss)(?: from (?:continuing )?operations)? before (?:income (?:and \w+ )?)?tax(?:es|ation)?(?: from continuing operations| and non.?controlling interests?| expense| recovery(?: \(expense\))?| \(expense\) recovery)?",
     income_tax=r"income tax(?:es| expense)?",
@@ -82,7 +83,9 @@ _INCOME = _fields(
     declared_dividend_per_share=r"dividends? per (?:common|ordinary) share declared",
 )
 
-_LIABILITY_GROUP = re.compile(r"(?:total )?((?:non-? ?)?current liabilities)")
+_LIABILITY_GROUP = re.compile(
+    rf"(?:total )?((?:{NONCURRENT_TERM}|current) liabilities)"
+)
 _NCI = r"(?:attributable to )?non.?controlling (?:interests?|shareholders['’]?)"
 _DEBT = {
     "short_term_borrowings": r"short.term (?:bank )?(?:borrowings?|loans?|debts?)|bank indebtedness",
@@ -98,11 +101,9 @@ _DEBT = {
 }
 _BALANCE = _fields(
     total_assets="total assets",
-    current_assets="(?:total )?current assets",
+    **dict((CURRENT_ASSETS, CURRENT_LIABILITIES, CASH_BALANCE)),
     total_liabilities="(?:total |current and non[- ]?current )?liabilities",
-    current_liabilities="(?:total )?current liabilities",
     working_capital="working capital",
-    cash_and_equivalents=CASH_TOTAL,
     cash_including_restricted=CASH_WITH_RESTRICTIONS,
     cash="cash",
     cash_equivalents="cash equivalents",
@@ -873,6 +874,38 @@ def _statement_page(text):
         return "consolidated " + match[0], heads, scale, next(body), body, False
 
 
+_AVERAGE_SHARES = re.compile(
+    r"weighted[ -](?:average|avg\.)|average number of|shares used in (?:computation|calculation)"
+)
+
+
+def _share_row(kind, label, section, prior, title):
+    if (
+        kind != "shares"
+        and "average" not in section
+        and _CLOSING_SHARES.fullmatch(label)
+    ):
+        return "common_shares", label
+    if kind == "balance":
+        return
+    if label == "basic" and ("average" in prior or "shares" in prior):
+        label = prior + " basic"
+    elif label.startswith("basic") and "average" in section:
+        label = section + " " + label
+    if "shares" not in label and "common stock outstanding" not in label:
+        return
+    if "post dilut" in label or (
+        "diluted" in label and not ("basic" in label or "weighted and diluted" in label)
+    ):
+        return
+    if (
+        _AVERAGE_SHARES.search(label)
+        or label == "basic shares"
+        and "basic and diluted" in title
+    ):
+        return "basic_shares", label
+
+
 def _equity_counts(heads, rows, text, scale, start, end):
     columns = []
     for a, b, heading in heads:
@@ -912,6 +945,7 @@ def _equity_counts(heads, rows, text, scale, start, end):
 
 _SUPPLEMENT = 3
 _STATEMENT_FIELDS = {
+    "shares": None,
     "balance": _BALANCE,
     "cash": _CASH,
     "reconciliation": _CASH,
@@ -1424,7 +1458,7 @@ def _statement(
             if label == "current" and prior in {"assets", "liabilities"}:
                 section = "current " + prior
             if priority == _SUPPLEMENT and ("eps" in label or "per share" in label):
-                kind = "shares"
+                kind, classify = "shares", None
             if kind == "balance" and label in {
                 "liabilities",
                 "equity and liabilities",
@@ -1457,24 +1491,16 @@ def _statement(
                 section = label
             elif label == "total liabilities":
                 section = ""
-        if kind == "cash" and re.match(
-            r"non[- ]?cash (?:investing|financing)", section
-        ):
-            continue
-        if (
-            kind == "cash"
-            and "financing" in section
-            and label in {"dividends", "cash dividends"}
-        ):
-            label = "dividends paid"
-        if (
-            kind == "cash"
-            and "investing" in section
-            and re.fullmatch(
-                r"(?:\w+ )?propert(?:y|ies) plant and equipment|equipment additions"
-                r"|(?:\w+ )?equipment and improvements to (?:\w+ )?assets",
-                label,
-            )
+        investing = kind == "cash" and "investing" in section
+        if kind == "cash":
+            if re.match(r"non[- ]?cash (?:investing|financing)", section):
+                continue
+            if "financing" in section and label in {"dividends", "cash dividends"}:
+                label = "dividends paid"
+        if investing and re.fullmatch(
+            r"(?:\w+ )?propert(?:y|ies) plant and equipment|equipment additions"
+            r"|(?:\w+ )?equipment and improvements to (?:\w+ )?assets",
+            label,
         ):
             cells = [
                 c for c in cells if c[2].startswith(("(", "-", "−")) or c[2] in DASHES
@@ -1551,7 +1577,7 @@ def _statement(
         if sales_before_costs and EXPENSE_LINE.search(label):
             sales_before_costs = False
         combined = sales_before_costs and label == "total operating income"
-        field = classify("revenue" if combined else label) if kind != "shares" else None
+        field = classify("revenue" if combined else label) if classify else None
         if (
             not field
             and sales_before_costs
@@ -1667,7 +1693,7 @@ def _statement(
                 sales = False
             elif name == "productive_asset_purchases":
                 explicit = "cash capital expenditure" in label
-                rank = priority, not (explicit and "investing" in section)
+                rank = priority, not (explicit and investing)
             elif name == "asset_purchase":
                 if EXCLUDED_SPENDING.search(label):
                     continue
@@ -1714,82 +1740,31 @@ def _statement(
                 separate_income = True
         elif kind == "income" and sales and "direct_cost:" + label in annual:
             name = "direct_cost:" + label
-        elif (
-            kind == "cash"
-            and "investing" in section
-            and CAPITAL_IMPROVEMENTS.fullmatch(label)
-        ):
+        elif investing and CAPITAL_IMPROVEMENTS.fullmatch(label):
             name = "capital_improvements"
-        elif kind == "cash" and (
-            "investing" in section
+        elif (
+            investing
             and PROJECT_SPENDING.fullmatch(label)
-            or "expenditures" in section
+            or kind == "cash"
+            and "expenditures" in section
             and (
                 label.endswith(" project")
                 or "capex:" + label.replace(" ", "") in annual
             )
         ):
             name = "capex:" + label.replace(" ", "")
-        elif (
-            kind in {"balance", "income"}
-            and "shares" in label
-            and "average" not in section
-            and _CLOSING_SHARES.fullmatch(label)
+        elif kind in {"income", "shares", "balance"} and (
+            count := _share_row(kind, label, section, prior, title)
         ):
-            name = "common_shares"
-        elif kind in ("income", "shares"):
-            if label == "basic" and ("average" in prior or "shares" in prior):
-                label = prior + " " + label
-            elif label.startswith("basic") and "average" in section:
-                label = section + " " + label
-            if (
-                "shares" not in label
-                and "common stock outstanding" not in label
-                or not re.search(
-                    r"weighted[ -](?:average|avg\.)|average number of|shares used in (?:computation|calculation)",
-                    label,
-                )
-                and not (label == "basic shares" and "basic and diluted" in title)
-                or "post dilut" in label
-                or "diluted" in label
-                and "basic" not in label
-                and "weighted and diluted" not in label
-            ):
-                continue
-            name = "basic_shares"
+            name, label = count
         elif kind == "balance":
             label = re.sub(
                 r" net of (?:unamortized |debt )?(?:discount|issuance|debt issuance|financing) costs?.*",
                 "",
                 label,
             )
-            loan = LOAN_ROW.fullmatch(label)
-            maturity = (loan[3] or loan[1] or section) if loan else ""
-            part = not loan or not BORROWING_TOTAL.fullmatch(loan[2])
-            if section == "current liabilities" and maturity.startswith("long"):
-                name = "current_maturities"
-            elif re.fullmatch(r"current(?: liabilities)?|short.term", maturity):
-                part = part or "portion" in label or "maturities" in label
-                name = "current_maturities" if part else "debt_current"
-            elif re.fullmatch(
-                r"(?:non-? ?current|long.term)(?: liabilities)?", maturity
-            ):
-                part = part or maturity.startswith("long") and "liabilities" in section
-                name = "debt_noncurrent"
-            elif maturity == "liabilities":
-                name = "additional_borrowings" if part else "total_borrowings"
-            elif maturity.startswith("financial liabilities"):
-                name = "other_borrowings"
-                part = True
-            elif "liabilities" in section and (borrowing := borrowing_field(label)):
-                name = borrowing
-                if name == "borrowings_with_leases":
-                    current = (
-                        section.startswith("current") if "current" in section else None
-                    )
-                    name = combined_debt(label, current)
-                    part = False
-            else:
+            name, part = debt_row(label, section)
+            if not name:
                 continue
         else:
             continue

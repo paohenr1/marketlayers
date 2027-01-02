@@ -629,7 +629,13 @@ CURRENT_LOANS = (
 _COMBINED = re.compile(CURRENT_LOANS)
 CASH_TOTAL = r"(?:total )?cash and (?:cash )?equivalents?"
 CASH_WITH_RESTRICTIONS = rf"(?:cash cash equivalents and restricted cash|{CASH_TOTAL} \(including restricted cash\))"
-_STATEMENT_ROWS = {
+CURRENT_ASSETS = ("current_assets", "(?:total )?current assets")
+CURRENT_LIABILITIES = ("current_liabilities", "(?:total )?current liabilities")
+CASH_BALANCE = ("cash_and_equivalents", CASH_TOTAL)
+INTEREST_INCOME = ("interest_income", "interest income")
+INTEREST_EXPENSE = ("interest_expense", "interest expense")
+NONINTEREST_INCOME = ("noninterest_income", "non[ -]?interest income")
+_BALANCE_ROWS = {
     BALANCE_TAGS["cash_including_restricted"] + "ContinuingOperations": (
         "cash_including_restricted",
         CASH_WITH_RESTRICTIONS,
@@ -640,49 +646,22 @@ _STATEMENT_ROWS = {
         "reported_cash_balance",
         CASH_TOTAL,
     ),
-    "CurrentAssetsIncludingAssetsOrDisposalGroupsClassifiedAsHeldForSaleOrAsHeldForDistributionToOwners": (
-        "current_assets",
-        None,
-    ),
-    "CurrentAssetsOtherThanAssetsOrDisposalGroupsClassifiedAsHeldForSaleOrAsHeldForDistributionToOwners": (
-        "current_assets",
-        "(?:total )?current assets",
-    ),
-    "CurrentLiabilitiesOtherThanLiabilitiesIncludedInDisposalGroupsClassifiedAsHeldForSale": (
-        "current_liabilities",
-        "(?:total )?current liabilities",
-    ),
-    "ShortTermDebtAndLongTermDebtCurrentMaturities": ("debt_current", None),
-    "NotesAndLoansPayable": ("short_term_borrowings", None),
-    "LineOfCreditAndCommercialPaper": ("drawn_credit", None),
-    "RevolvingCreditFacilityAndCommercialPaper": ("drawn_credit", None),
-    "PaymentForPropertyImprovements": ("property_improvements", None),
-    "PaymentsToRealEstateAndOtherDevelopment": ("real_estate_development", None),
-    "LongTermDebtAndFinanceLeasesCurrent": ("combined_current", None),
-    "LongTermDebtAndFinanceLeasesNoncurrent": ("noncurrent_debt_with_leases", None),
-    "SecuritizedLongTermDebtExcludingCurrentMaturities": (
-        "additional_noncurrent_debt",
-        None,
-    ),
-    "SecuritizedLongTermDebtCurrentMaturities": ("additional_current_debt", None),
-    "UnsecuredShortTermBorrowingsIncludingCurrentPortionOfUnsecuredLongTermBorrowings": (
-        "debt_current",
-        None,
-    ),
-    "UnsecuredLongTermDebt": ("classified_loan", None),
-    "PlantAndEquipmentExpendituresUtility": ("utility_plant", None),
-    "PlantAndEquipmentExpendituresNonUtility": ("nonutility_plant", None),
+    "CurrentAssetsIncludingAssetsOrDisposalGroupsClassifiedAsHeldForSaleOrAsHeldForDistributionToOwners": "current_assets",
+    "CurrentAssetsOtherThanAssetsOrDisposalGroupsClassifiedAsHeldForSaleOrAsHeldForDistributionToOwners": CURRENT_ASSETS,
+    "CurrentLiabilitiesOtherThanLiabilitiesIncludedInDisposalGroupsClassifiedAsHeldForSale": CURRENT_LIABILITIES,
+    "ShortTermDebtAndLongTermDebtCurrentMaturities": "debt_current",
+    "NotesAndLoansPayable": "short_term_borrowings",
+    "LineOfCreditAndCommercialPaper": "drawn_credit",
+    "RevolvingCreditFacilityAndCommercialPaper": "drawn_credit",
+    "LongTermDebtAndFinanceLeasesCurrent": "combined_current",
+    "LongTermDebtAndFinanceLeasesNoncurrent": "noncurrent_debt_with_leases",
+    "SecuritizedLongTermDebtExcludingCurrentMaturities": "additional_noncurrent_debt",
+    "SecuritizedLongTermDebtCurrentMaturities": "additional_current_debt",
+    "UnsecuredShortTermBorrowingsIncludingCurrentPortionOfUnsecuredLongTermBorrowings": "debt_current",
+    "UnsecuredLongTermDebt": "classified_loan",
     "OtherSecuredFinancings": (
         "other_secured_financings",
         "(?:other secured financings?)?",
-    ),
-    "PaymentsForCapitalImprovements": (
-        "property_improvements",
-        "improvements to real estate(?: including leasing costs)?",
-    ),
-    "DepreciationNonproduction": (
-        "da_excluding_intangible_amortization",
-        "depreciation and amortization of premises and equipment",
     ),
     **dict.fromkeys(
         (
@@ -692,13 +671,27 @@ _STATEMENT_ROWS = {
             "CashAndCashEquivalentsExcludingTimeDeposits",
             "CashAndCashEquivalentsExcludingDisposalGroupHeldForSale",
         ),
-        ("cash_and_equivalents", CASH_TOTAL),
+        CASH_BALANCE,
+    ),
+}
+_CASH_FLOW_ROWS = {
+    "PaymentForPropertyImprovements": "property_improvements",
+    "PaymentsToRealEstateAndOtherDevelopment": "real_estate_development",
+    "PlantAndEquipmentExpendituresUtility": "utility_plant",
+    "PlantAndEquipmentExpendituresNonUtility": "nonutility_plant",
+    "PaymentsForCapitalImprovements": (
+        "property_improvements",
+        "improvements to real estate(?: including leasing costs)?",
+    ),
+    "DepreciationNonproduction": (
+        "da_excluding_intangible_amortization",
+        "depreciation and amortization of premises and equipment",
     ),
 }
 BEFORE_CREDIT_LOSSES = r"net operating income before .*(?:credit losses|impairment).*"
 _BANK_TOTALS = {
-    "InterestRevenueExpense": ("net_interest_income", None),
-    "RevenueAndOperatingIncome": ("revenue", None),
+    "InterestRevenueExpense": "net_interest_income",
+    "RevenueAndOperatingIncome": "revenue",
 }
 _INCOME_ROWS = {
     "RevenueAndOperatingIncome": (
@@ -706,8 +699,8 @@ _INCOME_ROWS = {
         rf"{BEFORE_CREDIT_LOSSES}|total revenues? and (?:other )?income|sales and other operating revenues",
     ),
     "NetInterestIncomeAndNetNonInterestIncome": ("revenue", "total income"),
-    "NoninterestIncomeExpense": ("noninterest_income", "non ?interest income"),
-    "TotalNoninterestIncome": ("noninterest_income", "total non ?interest income"),
+    "NoninterestIncomeExpense": NONINTEREST_INCOME,
+    "TotalNoninterestIncome": ("noninterest_income", "total " + NONINTEREST_INCOME[1]),
     **dict.fromkeys(
         (
             "IncomeLossAttributableToParent",
@@ -725,9 +718,9 @@ _INCOME_ROWS = {
             ),
         ),
     ),
-    "InterestExpenseAggregateExpenses": ("interest_expense", "interest expense"),
-    "InterestIncomeOther": ("interest_income", "interest income"),
-    "InterestExpenseBorrowings": ("interest_expense", "interest expense"),
+    "InterestExpenseAggregateExpenses": INTEREST_EXPENSE,
+    "InterestIncomeOther": INTEREST_INCOME,
+    "InterestExpenseBorrowings": INTEREST_EXPENSE,
     "InterestExpenseOther": (
         "interest_expense",
         r"interest expense (?:on company debt )?excluding (?:financial (?:products|services)|[a-z ]+ credit)",
@@ -814,7 +807,8 @@ FLOW_FIELDS = FLOW_TAGS.keys() | {
     "da_excluding_intangible_amortization",
 }
 _EXTENSIONS = (
-    _STATEMENT_ROWS.keys()
+    _BALANCE_ROWS.keys()
+    | _CASH_FLOW_ROWS.keys()
     | _INCOME_ROWS.keys()
     | _FINANCE_TAGS
     | {
@@ -1307,7 +1301,15 @@ def _includes_leases(label):
     )
 
 
-def combined_debt(label, current):
+def _loan_field(current, part):
+    if current is None:
+        return "additional_borrowings" if part else "total_borrowings"
+    if current:
+        return "current_maturities" if part else "debt_current"
+    return "debt_noncurrent"
+
+
+def _combined_debt(label, current):
     if current is None:
         if re.match(r"(?:current|short.term) ", label):
             return "combined_current"
@@ -1316,7 +1318,41 @@ def combined_debt(label, current):
     return "combined_current" if current else "combined_noncurrent"
 
 
-def borrowing_field(label, tag=""):
+NONCURRENT_TERM = r"non-? ?current"
+
+
+def _maturity(term):
+    if re.fullmatch(r"current(?: liabilities)?|short.term", term):
+        return True
+    if re.fullmatch(rf"(?:{NONCURRENT_TERM}|long.term)(?: liabilities)?", term):
+        return False
+
+
+def debt_row(label, section):
+    liabilities = "liabilities" in section
+    if loan := LOAN_ROW.fullmatch(label):
+        term = loan[3] or loan[1] or section
+        part = not BORROWING_TOTAL.fullmatch(loan[2])
+        if term.startswith("long") and section == "current liabilities":
+            return "current_maturities", part
+        if term.startswith("financial liabilities"):
+            return "other_borrowings", True
+        current = _maturity(term)
+        if current is not None or term == "liabilities":
+            if current:
+                part = part or "portion" in label or "maturities" in label
+            elif liabilities and term.startswith("long"):
+                part = True
+            return _loan_field(current, part), part
+    if liabilities and (name := _borrowing_field(label)):
+        if name == "borrowings_with_leases":
+            current = section.startswith("current") if "current" in section else None
+            return _combined_debt(label, current), False
+        return name, True
+    return None, False
+
+
+def _borrowing_field(label, tag=""):
     if _includes_leases(label):
         if "Excl" in tag and "Current" not in tag:
             return "classified_loan"
@@ -1482,15 +1518,13 @@ def _loan_part(name, tag, tags, current, label):
         if name in {"other_borrowings", "other_secured_financings"}:
             return name
         current = re.search(r"ShortTerm|(?<!Non)(?<!NetOf)Current", tag)
-    if not current:
-        return "debt_noncurrent"
-    if tags & _DUE_TAGS or "OtherShortTermBorrowings" in tags:
+    if current and (tags & _DUE_TAGS or "OtherShortTermBorrowings" in tags):
         return (
             "other_short_term_borrowings"
             if "CommercialPaper" in tags
             else "short_term_borrowings"
         )
-    return "debt_current" if tag.startswith("ShortTerm") else "current_maturities"
+    return _loan_field(bool(current), not tag.startswith("ShortTerm"))
 
 
 def _balance_debt(name, label, tags, current):
@@ -1892,12 +1926,9 @@ _LOAN_ROWS = {
     "classified_loan",
     "other_short_term_borrowings",
 }
-_LOAN_CAPTIONS = LOAN_PARTS | {
-    "unclassified_borrowings",
-    "combined_current",
-    "captioned_loan",
-}
-_BORROWINGS = _DEBT_ROWS | _LOAN_ROWS | _LOAN_CAPTIONS
+_LOAN_CAPTIONS = LOAN_PARTS | {"captioned_loan"}
+_COMBINED_ROWS = _LOAN_CAPTIONS | {"combined_current", "unclassified_borrowings"}
+_BORROWINGS = _DEBT_ROWS | _LOAN_ROWS | _COMBINED_ROWS
 _LEASE_LABEL = re.compile("(?:finance|capital) lease")
 
 
@@ -2002,6 +2033,13 @@ class _Reader:
                 return field, _ADJUSTED, "money"
         return None, 0, None
 
+    def statement_field(self, fields, tag, node):
+        if rule := fields.get(tag):
+            if isinstance(rule, str):
+                return rule
+            if re.fullmatch(rule[1], self.caption(node)):
+                return rule[0]
+
     def balances(self, ctx, table, rows, amounts):
         tags = amounts.keys()
         primary = _BALANCE <= tags
@@ -2032,12 +2070,9 @@ class _Reader:
             if tag in _ISSUANCE_COSTS:
                 before_costs = False
                 continue
-            rule = _STATEMENT_ROWS.get(tag) if balance else None
-            override = rule and (
-                not rule[1] or re.fullmatch(rule[1], self.caption(node))
-            )
+            override = balance and self.statement_field(_BALANCE_ROWS, tag, node)
             if override:
-                name, rank = rule[0], 0
+                name, rank = override, 0
             elif name in _INTANGIBLE_BALANCES:
                 if self.caption(node).partition(" ")[0] in {"cost", "gross"}:
                     continue
@@ -2093,7 +2128,7 @@ class _Reader:
             if name == "borrowings_with_leases":
                 if not (balance and liabilities):
                     continue
-                name = combined_debt(label, current)
+                name = _combined_debt(label, current)
             if name == "captioned_loan" and current and label.startswith("long term "):
                 name = "classified_loan"
             part = name in _LOAN_ROWS or current is not None and name in LOAN_PARTS
@@ -2106,15 +2141,14 @@ class _Reader:
                 if not name:
                     continue
                 rank = 1
+            elif balance and name in _COMBINED_ROWS and _COMBINED.fullmatch(label):
+                name, rank = "debt_current", -1
             elif name in _LOAN_CAPTIONS:
-                if balance and _COMBINED.fullmatch(label):
-                    name, rank = "debt_current", -1
-                elif name in LOAN_PARTS or name == "captioned_loan":
-                    if balance and (field := _BORROWING_LABELS.get(label)):
-                        name = field
-                        rank = 1 if field == "short_term_borrowings" else -1
-                    elif name == "captioned_loan" or not (balance and liabilities):
-                        continue
+                if balance and (field := _BORROWING_LABELS.get(label)):
+                    name = field
+                    rank = 1 if field == "short_term_borrowings" else -1
+                elif name == "captioned_loan" or not (balance and liabilities):
+                    continue
             if balance and name in _IN_DEBT:
                 inclusive, lease = _IN_DEBT[name]
                 locations = self.leases.get((ctx, lease), {})
@@ -2184,7 +2218,7 @@ class _Reader:
         costs = bool(tags & _COST_TOTALS)
         if (income or sales) and not costs and not _in_note(table):
             self.pending[table].add(ctx)
-        fields = _STATEMENT_ROWS if cash else _INCOME_ROWS if income else {}
+        fields = _CASH_FLOW_ROWS if cash else _INCOME_ROWS if income else {}
         if table is None and _has_statement_tags(rows, _BANK_TOTALS.keys()):
             fields = _BANK_TOTALS
         caption = self.caption
@@ -2274,10 +2308,8 @@ class _Reader:
                 name = _FINANCE_ROW(caption(node).removesuffix(" note"))
                 if tag == "FinanceIncomeCost":
                     value = -value
-            elif (rule := fields.get(tag)) and (
-                not rule[1] or re.fullmatch(rule[1], caption(node))
-            ):
-                name, rank = rule[0], 0
+            elif override := self.statement_field(fields, tag, node):
+                name, rank = override, 0
                 if tag == "InterestExpenseNet":
                     value = -value
                 if (
@@ -2712,7 +2744,7 @@ class _Reader:
                 elif _SECURED_FUNDING.fullmatch(tag):
                     name = "other_secured_financings"
                 else:
-                    name = borrowing_field(caption(node), tag)
+                    name = _borrowing_field(caption(node), tag)
                 if name:
                     rank, unit = 0, "money"
                     if name == "other_borrowings":
