@@ -67,6 +67,26 @@ def test_duration_balance_and_signed_amounts():
     assert prior.start == "2024-04-01" and prior.facts == {"revenue": 400000}
 
 
+def test_current_maturities_are_separate_from_noncurrent_notes():
+    document = _document(
+        _context("close", None, "2025-06-30")
+        + """
+        <table>
+          <tr><td>Assets</td><td><ix:nonFraction name="us-gaap:Assets" contextRef="close" unitRef="u">200</ix:nonFraction></td></tr>
+          <tr><td>Current maturities</td><td><ix:nonFraction name="us-gaap:LongTermDebtCurrent" contextRef="close" unitRef="u">10</ix:nonFraction></td></tr>
+          <tr><td>Total current liabilities</td><td><ix:nonFraction name="us-gaap:LiabilitiesCurrent" contextRef="close" unitRef="u">30</ix:nonFraction></td></tr>
+          <tr><td>Notes payable</td><td><ix:nonFraction name="us-gaap:LongTermDebt" contextRef="close" unitRef="u">90</ix:nonFraction></td></tr>
+        </table>"""
+    )
+    split = calculate_metrics(read_filing(document))
+    assert split["long_term_debt"] == 90
+    assert split["total_debt"] == 100
+    total = document.replace(b"Notes payable", b"Total debt")
+    combined = calculate_metrics(read_filing(total))
+    assert combined["total_debt"] == 90
+    assert "long_term_debt" not in combined
+
+
 def test_wrong_units_and_segments_are_ignored_and_first_equal_rank_wins():
     document = _document("""
       <ix:nonFraction name="us-gaap:NetIncomeLoss" contextRef="part" unitRef="u">7</ix:nonFraction>

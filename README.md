@@ -57,12 +57,23 @@ leases with no maturity split. Partial debt, D&A and estimated share counts
 can affect ratios. Review the methodology before comparing issuers.
 
 Use `Company("AAPL", years=3)` for up to three fiscal years of history.
-`annual()` loads 10-K, 20-F and 40-F annual reports. `quarterly()` and
-`trailing()` also load 10-Q filings, including newer quarters. For gaps,
+`annual()` loads 10-K, 20-F and 40-F annual reports. If none exist,
+ticker lookup checks the latest 424B4 final prospectus, then the latest
+S-1 or F-1 registrations and amendments for historical consolidated
+statements. These filings can supply several years of reported results.
+The reader skips pro forma figures and tables attributed to other companies.
+For S-1 registrations and matching final prospectuses, a bare dollar sign
+can establish USD. Explicit currency labels take priority.
+
+`quarterly()` and `trailing()` also load 10-Q filings, including newer
+quarters. For gaps,
 MarketLayers searches the issuer's 6-K filings for interim statements
 and results tables. It can also read complete rows from text embedded
 in statement images when the filing identifies the columns and units.
-It checks up to two candidates per missing date.
+It checks up to two candidates per missing date. When no annual report is
+available, ticker lookup checks up to two candidates per calendar quarter
+of filing. Untagged tables must establish the currency, units, month-end
+date and duration. A six-month total alone cannot supply quarterly revenue.
 Some tagged exhibits also need the filing cover for dates and units.
 If a summary lacks a balance sheet, a second exhibit in the same filing
 can supply fuller statements. Standalone quarters in the summary still
@@ -70,7 +81,7 @@ count when the statements omit them.
 A half-year report can support a trailing year even when quarterly flows
 are unavailable. A quarter or trailing year can contain only closing
 balances when the filing confirms a regular quarter-end. A series can be empty.
-The default is one fiscal year. Ticker lookups skip amendments.
+The default is one fiscal year. Ticker lookups skip amendments to periodic reports.
 Lookup errors surface when you request data.
 
 Repeat lookups reuse compressed files in `%LOCALAPPDATA%\marketlayers\sec`
@@ -146,7 +157,7 @@ Supply one original Inline XBRL filing per reporting date. When an annual
 report or 6-K has a separate tagged financial statement exhibit, pass the
 pair together, for example `Company([(cover_bytes, exhibit_bytes)])`.
 The local reader makes no network requests. Untagged 6-K tables require
-ticker lookup to establish the issuer and fiscal calendar.
+ticker lookup to establish the issuer through the SEC filing record.
 
 ```python
 from pathlib import Path
