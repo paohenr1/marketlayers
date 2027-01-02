@@ -110,6 +110,7 @@ identify every company-defined measure or extract untagged amounts reliably.
 | Borrowing components | `secured_debt`, `unsecured_notes`, `notes_payable`, `loans_payable`, `drawn_credit`, `other_borrowings`, `other_secured_financings`, `additional_borrowings` |
 | Debt including leases | `total_debt`, `unclassified_borrowings`, `debt_and_leases`, `current_maturities_with_leases`, `noncurrent_debt_with_leases`, `combined_current`, `combined_noncurrent` |
 | Finance leases | `finance_leases`, `current_finance_leases`, `noncurrent_finance_leases`, `other_current_leases`, `other_noncurrent_leases` |
+| IFRS lease liabilities of unspecified type | `ifrs_leases`, `ifrs_current_leases`, `ifrs_noncurrent_leases` |
 | Cash flow | `operating_cash_flow`, `continuing_operating_cash_flow`, `discontinued_operating_cash_flow`, `investing_cash_flow`, `financing_cash_flow`, `exchange_rate_effect`, `ppe_purchases`, `productive_asset_purchases` |
 | Capital spending components | `utility_plant`, `nonutility_plant`, `property_purchases`, `capital_improvements`, `construction_in_progress`, `capex:<concept>`, `net_capex`, `combined_capex` |
 | Real estate spending | `real_estate_development`, `tenant_improvements_and_commissions`, `property_improvements` |
@@ -356,6 +357,11 @@ cash flow is valid.
 If the total assets row is unavailable, use the reported consolidated
 total of liabilities and equity for that date. Do not sum individual items.
 
+Prefer the reported current liabilities subtotal. If the consolidated
+balance sheet shows only a current liabilities section and every liability
+component in it is tagged current, use its printed total liabilities.
+Leave unclassified balance sheets and mixed maturities out of this fallback.
+
 Prefer a reported total for unrestricted cash and equivalents. If the
 consolidated balance sheet splits the amount by business division, add
 the non-overlapping balances once. When the balance sheet lists cash
@@ -393,6 +399,11 @@ type, use the reported amount once. Do not add separate lease amounts
 already covered by that row. This can materially increase reported debt
 for companies with substantial leases. Exclude rows that explicitly
 include operating leases.
+
+If no borrowing or finance lease balance qualifies for the period, use
+standalone IFRS lease liabilities of unspecified type as a debt estimate.
+Respect the reported current and noncurrent split. Never add these amounts
+to another debt figure or use explicitly identified operating leases.
 
 Use the company's short-term and long-term classifications when the balance
 sheet presents them separately, even without current liability subtotals.
@@ -435,12 +446,16 @@ borrowing total.
 | `debt_to_ebitda` | Closing debt divided by positive full-year or trailing twelve-month EBITDA |
 
 Count an explicitly reported borrowing or finance lease even when it is the
-only component disclosed. A separate notes balance is unnecessary. A note
-that repeats the current maturity as its short-term total adds nothing to
-that maturity. Use current or noncurrent debt alone when only one is available. A partial
-balance can understate leverage. Leave total debt missing when neither a
-reported total nor a borrowing amount is available. Negative net debt means
-net cash.
+only component disclosed. This includes a zero balance on one facility or
+lease category. Accept “no” or “none” tagged as zero for that balance.
+If it is the only qualifying amount, total debt is zero. This partial
+estimate can understate leverage and does not establish that the company
+is debt-free. Leave total debt missing when no amount qualifies.
+
+Use current or noncurrent debt alone when only one is available. A separate
+notes balance is unnecessary. A note that repeats the current maturity as
+its short-term total adds nothing to that maturity. Negative net debt
+means net cash.
 
 ### Returns
 

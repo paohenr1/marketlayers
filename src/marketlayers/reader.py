@@ -9,6 +9,7 @@ from typing import NamedTuple
 
 from lxml import etree
 
+from . import debt
 from .metrics import _CAPEX_PARTS
 from .models import (
     LOAN_PARTS,
@@ -122,28 +123,7 @@ BALANCE_TAGS = {
     "parent_equity": "StockholdersEquity",
     "partners_capital": "PartnersCapital",
     "consolidated_equity": "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest PartnersCapitalIncludingPortionAttributableToNoncontrollingInterest",
-    "secured_debt": "SecuredDebt",
-    "unsecured_notes": "UnsecuredDebt",
-    "drawn_credit": "LineOfCredit",
-    "notes_payable": "NotesPayable SeniorNotes",
-    "loans_payable": "LoansPayable",
-    "other_borrowings": "OtherBorrowings",
-    "debt_current": "DebtCurrent",
-    "short_term_borrowings": "ShortTermBorrowings CommercialPaperAndBankLoans",
-    "other_short_term_borrowings": "OtherShortTermBorrowings",
-    "commercial_paper": "CommercialPaper",
-    "current_maturities": "LongTermDebtCurrent",
-    "debt_noncurrent": "LongTermDebtNoncurrent",
-    "long_term_borrowings": "LongTermDebt",
-    "debt_and_leases": "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities",
-    "combined_current": "ShortTermDebtAndLongTermDebtCurrentMaturities",
-    "total_debt": "DebtAndCapitalLeaseObligations",
-    "unclassified_borrowings": "DebtLongtermAndShorttermCombinedAmount",
-    "current_maturities_with_leases": "LongTermDebtAndCapitalLeaseObligationsCurrent LongTermDebtAndFinanceLeaseObligationsCurrent",
-    "noncurrent_debt_with_leases": "LongTermDebtAndCapitalLeaseObligations LongTermDebtAndCapitalLeaseObligationsNoncurrent LongTermDebtAndFinanceLeaseObligationsNoncurrent",
-    "finance_leases": "FinanceLeaseLiability",
-    "current_finance_leases": "FinanceLeaseLiabilityCurrent",
-    "noncurrent_finance_leases": "FinanceLeaseLiabilityNoncurrent",
+    **debt.TAGS,
 }
 
 
@@ -223,17 +203,18 @@ _NUMERALS = "zero one two three four five six seven eight nine ten"
 _WORDS = {word: str(i) for i, word in enumerate(_NUMERALS.split())}
 
 
-def _number(node, scale=None):
+def _number(node, scale=None, field=None):
     sign = node.get("sign", "")
     if sign not in {"", "-"} or node.get(_NIL, "false") not in {"false", "0"}:
         return None
     fmt = node.get("format", "").split(":")[-1].replace("-", "").lower()
     text = "".join(node.itertext()).strip()
-    if fmt == "numwordsen":
-        text = text.lower()
-        if text in {"no", "none"}:
+    if fmt in {"numwordsen", "fixedzero"} and text.lower() in {"no", "none"}:
+        if fmt == "numwordsen" or field in debt.AMOUNTS:
             return Decimal(0)
-        text = _WORDS.get(text, "")
+        return None
+    if fmt == "numwordsen":
+        text = _WORDS.get(text.lower(), "")
     elif fmt in {"fixedzero", "zerodash", "numdash"}:
         return Decimal(0) if re.fullmatch(r"[—–‐‑−-]+|0(?:\.0+)?", text) else None
     elif fmt == "numcommadecimal":
@@ -344,6 +325,14 @@ def _member(part):
         ):
             return "capex:"
         return
+    if axis in {"CreditFacilityAxis", "ShortTermDebtTypeAxis", "LongtermDebtTypeAxis"}:
+        if (
+            tag.endswith(("CreditFacilityMember", "LineOfCreditMember"))
+            and part.nsmap.get(prefix, "").startswith(_GAAP)
+            and part.nsmap.get(source)
+        ):
+            return "facility"
+        return
     if axis not in _PARTS:
         if (
             axis in {"BusinessGroupAxis", "BusinessSegmentAxis", "DivisionAxis"}
@@ -419,12 +408,17 @@ def _context(node):
     segment = entity.find(_X + "segment")
     member = ""
     if segment is not None:
-        if len(segment) == 1:
-            member = _member(segment[0])
+        members = tuple(map(_member, segment))
+        if "facility" in members and all(
+            m == "facility" or (m and m.startswith("instrument:")) for m in members
+        ):
+            member = "facility"
+        elif len(segment) == 1:
+            member = members[0]
             if member in {None, "operating_segments", "regulated", "unregulated"}:
                 return
         elif len(segment) == 2:
-            a, b = map(_member, segment)
+            a, b = members
             if a == b == "capex:":
                 member = a
             elif a in {"regulated", "unregulated"} or b in {"regulated", "unregulated"}:
@@ -620,13 +614,7 @@ _ISSUANCE_COSTS = {
     "UnamortizedDebtIssuanceExpense",
     "DebtInstrumentUnamortizedDiscount",
 }
-_PRINCIPAL_SCHEDULE = "LongTermDebtMaturitiesRepaymentsOfPrincipalInNextTwelveMonths"
 _TAX_EQUIVALENT = "InterestIncomeExpenseNetTaxableEquivalentBasis"
-CURRENT_LOANS = (
-    r"(?:short.term (?:borrowings|loans?|debts?)|lines? of credit) (?:and|including) "
-    r"(?:the )?current (?:portion|maturities) of (?:long.term (?:debts?|loans?|borrowings)|term loans)"
-)
-_COMBINED = re.compile(CURRENT_LOANS)
 CASH_TOTAL = r"(?:total )?cash and (?:cash )?equivalents?"
 CASH_WITH_RESTRICTIONS = rf"(?:cash cash equivalents and restricted cash|{CASH_TOTAL} \(including restricted cash\))"
 CURRENT_ASSETS = ("current_assets", "(?:total )?current assets")
@@ -826,7 +814,7 @@ _TAGS = dict.fromkeys(
     | _CONTINUING_SECTIONS
     | _EXTENSIONS
     | {
-        _PRINCIPAL_SCHEDULE,
+        debt.PRINCIPAL_SCHEDULE,
         *_ISSUANCE_COSTS,
         "LiabilitiesNoncurrent",
         "NonoperatingIncomeExpense",
@@ -939,10 +927,6 @@ _COST_TAGS = set(FLOW_TAGS["cost_of_revenue"].split())
 _COST_TOTALS = _COST_TAGS | {FLOW_TAGS["gross_profit"]}
 _SHARE_COLUMNS = {"common_shares", "treasury_shares"}
 _ISSUED = {"SharesIssued", BALANCE_TAGS["issued_shares"]}
-_LEASES = {
-    "current_finance_leases": "other_current_leases",
-    "noncurrent_finance_leases": "other_noncurrent_leases",
-}
 _INPUT_TAGS = _COST_TAGS | {
     FLOW_TAGS["other_cost_of_revenue"],
     "CostDirectMaterial",
@@ -1025,11 +1009,11 @@ ASSET_PURCHASE = (
     r"|(?:payments for |other )(?:\w+ )+upgrades(?: .+)?|payments under (?:\w+ )+procurement agreement"
 )
 _SPENDING_LABEL = re.compile(ASSET_PURCHASE)
-CAPITAL_IMPROVEMENTS = re.compile(
+_CAPITAL_IMPROVEMENTS = re.compile(
     r"acquisitions? of(?:/| and) additions to (?:vessels|equipment|machinery)"
     r"|[\w ]+ and other (?:equipment|plant|vessel) related payments(?:[ (].+)?"
 )
-PROJECT_SPENDING = re.compile(
+_PROJECT_SPENDING = re.compile(
     r"expenditures? incurred on (?:\w+ )*projects?|"
     r"(?:net )?(?:additions to |expenditures? on |payments? (?:for|on) (?:\w+ )?)?"
     r"(?:exploration and (?:evaluation|development)|e&e)(?: assets| (?:acquisition )?costs| expenditures?)?"
@@ -1043,7 +1027,7 @@ _SPENDING_PART = re.compile(
     r"|\w*ConstructionExpenditures|ToAcquire\w+UnderConstruction)|CapitalExpenditures(?:For|To)\w+"
     r"|AdditionsTo\w*Refurbishment|PurchaseOfExplorationAndEvaluationAssets|(?:PaymentsFor|CashFlowsFromUsedIn)Exploration\w+InvestingActivities"
 )
-EXCLUDED_SPENDING = re.compile(
+_EXCLUDED_SPENDING = re.compile(
     "deposit|deferred|accrued|exploration|financing|other investing|non cash|noncash|unpaid|proceeds|refund|receipt|advances"
 )
 _NON_CAPEX = re.compile(
@@ -1051,9 +1035,26 @@ _NON_CAPEX = re.compile(
 )
 
 
+def capex_key(label):
+    return "capex:" + label.replace(" ", "")
+
+
+def asset_purchase(label):
+    if not _EXCLUDED_SPENDING.search(label):
+        return capex_key(label)
+
+
+def project_spending(label):
+    if _CAPITAL_IMPROVEMENTS.fullmatch(label):
+        return "capital_improvements"
+    if _PROJECT_SPENDING.fullmatch(label):
+        return capex_key(label)
+
+
 def _capital_spending(tag, label, known):
     label = label.removesuffix(" note")
-    if label != "capital expenditures" and _NON_CAPEX.search(tag.lower()):
+    lower = tag.lower()
+    if label != "capital expenditures" and _NON_CAPEX.search(lower):
         return
     if (field := _CAPEX(label)) and (
         field != "net_capex" or tag not in _PURCHASES or "sale" in label
@@ -1062,30 +1063,28 @@ def _capital_spending(tag, label, known):
     if label.endswith(" business") and (
         tag in _PURCHASES or _SPENDING_PART.fullmatch(tag)
     ):
-        return "capex:" + label.replace(" ", "")
+        return capex_key(label)
     if known and known != "construction_in_progress":
         return
-    if tag.lower() == "paymentstoacquirepropertyplantandequipmentnet" or (
+    if lower == "paymentstoacquirepropertyplantandequipmentnet" or (
         tag == "PaymentsForProceedsFromProductiveAssets"
         and "equipment" in label
         and "proceeds" not in label
     ):
         return "net_capex"
-    if CAPITAL_IMPROVEMENTS.fullmatch(label):
-        return "capital_improvements"
-    if PROJECT_SPENDING.fullmatch(label):
-        return "capex:" + label.replace(" ", "")
+    if project := project_spending(label):
+        return project
     if _SPENDING_PART.fullmatch(tag) or (
         tag == "PaymentsToAcquireOtherProductiveAssets"
         and re.search(
             "^other$|capital expenditures|renewals|equipment|long lived|software", label
         )
     ):
-        return "capex:" + tag.lower()
-    if _SPENDING_LABEL.fullmatch(label) and not EXCLUDED_SPENDING.search(label):
-        return "capex:" + label.replace(" ", "")
+        return "capex:" + lower
+    if _SPENDING_LABEL.fullmatch(label) and (purchase := asset_purchase(label)):
+        return purchase
     if tag == "PaymentsForDevelopmentProjectExpenditure" and "develop" in label:
-        return "capex:" + tag.lower()
+        return "capex:" + lower
 
 
 def cost_label(label):
@@ -1210,14 +1209,6 @@ def _activity_costs(table, contexts, units, caption, eligible):
             yield ctx, field, (0 if member else 1, value)
 
 
-_IN_DEBT = {
-    "current_maturities": ("current_maturities_with_leases", "current_finance_leases"),
-    "short_term_borrowings": ("combined_current", "current_finance_leases"),
-    "debt_current": ("combined_current", "current_finance_leases"),
-    "debt_noncurrent": ("noncurrent_debt_with_leases", "noncurrent_finance_leases"),
-}
-
-
 def _labels(row):
     for cell in row:
         if next(cell.iter(_IX + "nonFraction"), None) is None:
@@ -1257,154 +1248,9 @@ _INTEREST_EXPENSE = re.compile(
     r"interest (?:and debt )?expense(?: net(?: of amounts capitalized)?| and amortization of debt discount)?"
     r"|financing interest expense(?: on long term borrowings)?"
 )
-_LOAN = (
-    r"(?:(?:interest.bearing|finance|financial|bank|senior|secured|unsecured|convertible|exchangeable"
-    r"|(?:junior )?subordinated|term|government|promissory|revolving) )*"
-    r"(?:loans?|mortgages?|borrowings?|borrowed money|debentures?|(?:[\w-]+ )?(?:convertible debentures?|bonds?(?: mortgages)?)"
-    r"|(?:loan )?notes?|debts?|indebtedness(?: to related parties)?|interest.bearing liabilities|credit lines?|(?:operating |pre-?payment |credit |debt )?facilit(?:y|ies))"
-    r"(?: payables?| net| liabilit(?:y|ies)| (?:loan )?facilit(?:y|ies)| - liability component)?"
-)
-LOAN_ROW = re.compile(
-    r"(?:(non[- ]?current|current|long.term|short.term) (?:(?:portion|maturities) (?:of|on) )?)?"
-    rf"(?:long.term )?({_LOAN}(?: (?:and|&) (?:(?:current portion of )?(?:long.term )?{_LOAN}"
-    r"|other (?:long.term )?debt|conversion feature|financing(?: obligations)?))?)"
-    r"(?: (?:- )?(non[- ]?current|current)(?: portion)?| and short.term (?:borrowings|debt))?"
-)
-BORROWING_TOTAL = re.compile(
-    r"(?:(?:finance )?debt|borrowings|interest.bearing liabilities|loans and borrowings?|debt and financing(?: obligations)?)(?: net)?"
-)
-_BORROWING = re.compile(
-    r"(?:(?:corporate and )?subordinated (?:debt(?: securities)?|debentures?|liabilities|indebtedness)"
-    r"|(?:core )?(?:structural|operational) borrowings(?: of .+)?"
-    r"|(?:convertible |exchangeable |secured |unsecured |senior )+(?:borrowings|debts?|debentures?|loans?|(?:loan )?notes?)"
-    r"|debentures?|term loan|(?:loans?|mortgages?|notes?) payable|bonds and (?:notes issued|subordinated debt)"
-    r"|(?:notes|bonds) issued by .+|debt (?:securities (?:in issue|issued)|issued (?:measured|designated))|(?:securiti[sz]ed debt|debt (?:issued by|of) (?:consolidated )?(?:securiti[sz]ation vehicles|variable interest entities))"
-    r"|(?:obligations related to )?(?:(?:securities|assets) sold|payables?) under (?:agreements to repurchase|repurchase agreements)"
-    r"|repurchase agreements(?: and other similar secured borrowings?|(?: [-–])? non[ -]trading)?)"
-    r"(?: net| payable| at amorti[sz]ed cost| at fair value)?"
-)
-
-
-_LOAN_WORD = re.compile("debt|notes|loans|bonds|borrowings|credit")
-_MATURITY_TAG = re.compile("Current|Noncurrent|LongtermPortion|^(?:Long|Short)Term")
-
-
-def _includes_leases(label):
-    return (
-        "lease" in label
-        and "operating" not in label
-        and re.search(
-            r"\b(?:lease (?:liabilities|obligations)|(?:borrowings|debt) and leases|including (?:obligations under )?(?:finance |capital )?leases?)\b",
-            label,
-        )
-        and _LOAN_WORD.search(label)
-    )
-
-
-def _loan_field(current, part):
-    if current is None:
-        return "additional_borrowings" if part else "total_borrowings"
-    if current:
-        return "current_maturities" if part else "debt_current"
-    return "debt_noncurrent"
-
-
-def _combined_debt(label, current):
-    if current is None:
-        if re.match(r"(?:current|short.term) ", label):
-            return "combined_current"
-        if not re.match(r"(?:non[- ]?current|long.term) ", label):
-            return "unclassified_borrowings"
-    return "combined_current" if current else "combined_noncurrent"
-
-
-NONCURRENT_TERM = r"non-? ?current"
-
-
-def _maturity(term):
-    if re.fullmatch(r"current(?: liabilities)?|short.term", term):
-        return True
-    if re.fullmatch(rf"(?:{NONCURRENT_TERM}|long.term)(?: liabilities)?", term):
-        return False
-
-
-def debt_row(label, section):
-    liabilities = "liabilities" in section
-    if loan := LOAN_ROW.fullmatch(label):
-        term = loan[3] or loan[1] or section
-        part = not BORROWING_TOTAL.fullmatch(loan[2])
-        if term.startswith("long") and section == "current liabilities":
-            return "current_maturities", part
-        if term.startswith("financial liabilities"):
-            return "other_borrowings", True
-        current = _maturity(term)
-        if current is not None or term == "liabilities":
-            if current:
-                part = part or "portion" in label or "maturities" in label
-            elif liabilities and term.startswith("long"):
-                part = True
-            return _loan_field(current, part), part
-    if liabilities and (name := _borrowing_field(label)):
-        if name == "borrowings_with_leases":
-            current = section.startswith("current") if "current" in section else None
-            return _combined_debt(label, current), False
-        return name, True
-    return None, False
-
-
-def _borrowing_field(label, tag=""):
-    if _includes_leases(label):
-        if "Excl" in tag and "Current" not in tag:
-            return "classified_loan"
-        return "borrowings_with_leases"
-    if tag:
-        label = label.removesuffix(" note")
-        if "related part" in label:
-            label = re.sub(
-                r" (?:(?:to|from) (?:a )?)?related part(?:y|ies)\b", "", label
-            )
-        if note := _NOTES.fullmatch(tag):
-            if label != "other liabilities":
-                return "notes_payable" if note["senior"] else "other_borrowings"
-            return
-        if _COMBINED.fullmatch(label):
-            return "captioned_loan"
-        if re.fullmatch(r"total (?:other )?short term borrowings", label):
-            return "short_term_borrowings"
-        if (
-            " to " in label
-            and _MATURITY_TAG.search(tag)
-            and (field := _BORROWING_LABELS.get(label.partition(" to ")[0]))
-        ):
-            return field
-        if _CLASSIFIED_LOAN.fullmatch(tag):
-            if "accounts payable" in label or (
-                tag.startswith("Other") and not _LOAN_WORD.search(label)
-            ):
-                return
-            return "classified_loan"
-        if label in _BORROWING_LABELS and "Excluding" not in tag:
-            return "captioned_loan"
-        if (
-            "CurrentAndNon" not in tag
-            and _MATURITY_TAG.search(tag)
-            and LOAN_ROW.fullmatch(label)
-        ):
-            return "classified_loan"
-    if re.fullmatch(
-        r"(?:revolving )?(?:credit facilit(?:y|ies)|lines? of credit)", label
-    ):
-        return "drawn_credit"
-    if _BORROWING.fullmatch(label):
-        return (
-            "other_secured_financings" if "repurchase" in label else "other_borrowings"
-        )
-
-
 _BORROWING_TAG = re.compile(
     "Debt|Indebtedness|Debenture|Borrow|Note|Loan|Bond|Liabilities|Payable|Repurchase|Lines?OfCredit|CreditFacilit|CreditLine|AdvancesFrom|DueToRelated"
 )
-_ISSUED_DEBT = {"DebtSecurities", "SubordinatedLiabilities"}
 _SECURED_FUNDING = re.compile(
     r"(?:ObligationsRelatedTo)?SecuritiesSoldUnder(?:AgreementsToRepurchase|RepurchaseAgreements)"
 )
@@ -1413,261 +1259,26 @@ _DEBT_AT_COST_OR_FAIR_VALUE = re.compile(
 )
 _LIABILITY_TOTALS = {"LiabilitiesCurrent", "LiabilitiesNoncurrent"}
 _LIABILITIES = _LIABILITY_TOTALS | {"Liabilities"}
-_NOTES = re.compile(
-    r"(?:(?P<senior>Senior)|Junior|(?:Junior)?Subordinated)(?:Notes|Debentures)(?:AndOtherDebt)?"
-)
-_CLASSIFIED_LOAN = re.compile(
-    r"(?:Convertible|Senior|Secured|Other|JuniorSubordinated)?"
-    r"(?:LongTerm(?:Notes(?:Payable|AndLoans)?|Loans(?:Payable|FromBank)|LineOfCredit)"
-    r"|(?:LongTerm)?(?:Debt|Notes(?:AndLoansPayable)?|(?:Notes|Loans)Payable(?:ToBank)?|Lines?OfCredit)(?:Noncurrent|Current))"
-    r"|ShortTerm(?:Debt|BankLoansAndNotesPayable|BorrowingsAndLongTermDebtCurrent)"
-    r"|Lines?OfCreditAndTermLoans(?:Noncurrent|Current)Maturities"
-)
-_SHORT_LOANS = {
-    "ShortTermBorrowings",
-    "OtherShortTermBorrowings",
-    "CurrentNotesAndDebenturesIssuedAndCurrentPortionOfNoncurrentNotesAndDebenturesIssued",
-    "ShortTermDebt",
-    "ShortTermBankLoansAndNotesPayable",
-}
-_NONCURRENT = {
-    "long_term_borrowings": "debt_noncurrent",
-    "debt_and_leases": "noncurrent_debt_with_leases",
-}
 _DEBT_MEMBERS = ("segment:", "excluding", "related_debt", "unrelated_debt")
-_SPLIT_DEBT = {
-    *_IN_DEBT,
-    *_LEASES,
-    "total_debt",
-    "long_term_borrowings",
-    "notes_payable",
-    "current_maturities_with_leases",
-    "noncurrent_debt_with_leases",
-}
-_DEBT_BALANCES = {
-    "current_maturities",
-    "debt_noncurrent",
-    "noncurrent_debt_with_leases",
-}
-_DEBT_FIELDS = (
-    _NONCURRENT.keys()
-    | _IN_DEBT.keys()
-    | {"current_maturities_with_leases", "total_debt", "unclassified_borrowings"}
-)
-_DEBT_ROWS = (
-    _DEBT_FIELDS
-    | LOAN_PARTS
-    | _SPLIT_DEBT
-    | {
-        "classified_loan",
-        "captioned_loan",
-        "borrowings_with_leases",
-        "commercial_paper",
-    }
-)
-_SHORT_DEBT = {"short term debt", "short term debt obligations"}
-_MATURITIES = {"debt_current", "current_maturities", "current_maturities_with_leases"}
-_BORROWING_LABELS = {
-    "short term debt": "debt_current",
-    "short term borrowings": "short_term_borrowings",
-    "long term borrowings": "debt_noncurrent",
-    "term borrowings": "debt_noncurrent",
-    "other short term borrowings": "other_short_term_borrowings",
-    "long term debt": "debt_noncurrent",
-}
-_DUE_TAGS = {tag for name in _MATURITIES for tag in BALANCE_TAGS[name].split()}
-_DUE = ("current portion", "current maturities")
-_TERM_TOTAL = ("total long term debt", "total including current portion of")
-_DUE_LABELS = {
-    "short term debt and current maturities of long term debt",
-    "debt maturing within one year",
-    "debt due within one year",
-}
-_LEASE_DEBT_LABELS = {
-    "current_finance_leases": _SHORT_DEBT
-    | _DUE_LABELS
-    | {
-        "current maturities of long term debt",
-        "current portion of long term debt",
-        "short term borrowings and current maturities of long term debt",
-    },
-    "noncurrent_finance_leases": {
-        "long term debt",
-        "long term debt net",
-        "long term debt less current maturities",
-    },
-}
 
 
-def _other_liabilities(label):
-    return "other" in label and "liabilities" in label
-
-
-def _loan_part(name, tag, tags, current, label):
-    if current is not None and "RelatedPart" in tag and tags & _SHORT_LOANS:
-        return "additional_current_debt" if current else "additional_noncurrent_debt"
-    if current:
-        if "ShortTermBorrowings" in tags:
-            if not label:
-                return None
-            if tag.startswith("ShortTerm") and tag not in _SHORT_LOANS:
-                return "additional_current_debt"
-        if label.startswith(_DUE):
-            return "current_maturities"
-    elif current is None:
-        if name in {"other_borrowings", "other_secured_financings"}:
-            return name
-        current = re.search(r"ShortTerm|(?<!Non)(?<!NetOf)Current", tag)
-    if current and (tags & _DUE_TAGS or "OtherShortTermBorrowings" in tags):
-        return (
-            "other_short_term_borrowings"
-            if "CommercialPaper" in tags
-            else "short_term_borrowings"
-        )
-    return _loan_field(bool(current), not tag.startswith("ShortTerm"))
-
-
-def _balance_debt(name, label, tags, current):
-    label = label.removesuffix(" note").removesuffix(" net")
-    if label.startswith(_DUE) and (
-        name == "total_debt" or name == "debt_current" and tags & _SHORT_LOANS
-    ):
-        return "current_maturities"
-    if name == "total_debt" and label in _LONG_TERM:
-        return "debt_noncurrent"
-    if name in _NONCURRENT:
-        later = current is False or current is None and tags & _SHORT_LOANS
-        if (
-            label in {"total debt", "total borrowings", "total borrowed funds"}
-            or label == "debt"
-            and not later
-        ):
-            return (
-                "total_borrowings" if name == "long_term_borrowings" else "total_debt"
-            )
-        if later and not re.search(r"including|and current", label):
-            return _NONCURRENT[name]
-    if name == "current_maturities" and label in _SHORT_DEBT:
-        return "debt_current"
-    if (
-        name == "short_term_borrowings"
-        and not tags & _DUE_TAGS
-        and (
-            label in _SHORT_DEBT
-            or label.startswith("current portion of long term debt")
-        )
-        and not any("Current" in t and _CLASSIFIED_LOAN.fullmatch(t) for t in tags)
-    ):
-        return "debt_current"
-    if (
-        name in _MATURITIES
-        and label in _DUE_LABELS
-        and "LongTermDebtAndCapitalLeaseObligations" in tags
-    ):
-        return "combined_current"
-    return name
-
-
-def _note_debt(name, label, value, table):
-    tags = table.keys()
-    if _PRINCIPAL_SCHEDULE in tags and (
-        name in _NONCURRENT
-        and "carrying" not in label
-        or name == "unclassified_borrowings"
-        or name == "total_debt"
-        and "debt" not in label
-    ):
-        return
-    if name == "unclassified_borrowings":
-        if (
-            re.fullmatch(r"total (?:debt|borrowings) net(?: of .*costs)?", label)
-            or label == "total debt"
-            and (tags & _SHORT_LOANS or BALANCE_TAGS["combined_current"] in tags)
-            or label == "total"
-            and "LongTermDebt" in tags
-            and tags & _SHORT_LOANS
-        ):
-            return "total_borrowings"
-        return
-    if name == "debt_current" and label.startswith(_DUE):
-        return "current_maturities"
-    due = table.get("LongTermDebtCurrent")
-    portion = table.get("LongTermDebtAndCapitalLeaseObligationsCurrent", due)
-    long = table.get("LongTermDebtAndCapitalLeaseObligations")
-    if "FinanceLeaseLiability" in tags and "LongTermDebt" in tags and due is not None:
-        if name in _IN_DEBT:
-            return _IN_DEBT[name][0]
-        if name == "long_term_borrowings":
-            return "debt_and_leases"
-
-    if (
-        name == "current_maturities"
-        and label.startswith("total current ")
-        and BORROWING_TOTAL.fullmatch(label.removeprefix("total current "))
-    ):
-        return "debt_current"
-    if name == "short_term_borrowings":
-        if label == "total debt":
-            return "total_debt"
-        if "CommercialPaper" in tags and label.startswith("bank "):
-            return "short_term_bank_loans"
-        return "short_term_total" if label == "total" else name
-    short = table.get("ShortTermBorrowings", table.get("CommercialPaper"))
-    later = table.get("LongTermDebtNoncurrent")
-    if name == "total_debt":
-        if (
-            label == "opening balance"
-            or label.startswith("balance ")
-            and due is None
-            and later is None
-        ):
-            return None
-        if "including interest" in label:
-            return None
-        if long is None and "LongTermDebtAndCapitalLeaseObligationsCurrent" in table:
-            long = later
-        if long is not None and short is None and "DebtCurrent" not in table:
-            return "debt_and_leases" if reconciles(value, long, portion) else None
-        if label in ("", "total", "long term debt", "ending balance") and reconciles(
-            value, later, due
-        ):
-            return "debt_and_leases"
-        if label == "long term debt":
-            return "debt_and_leases" if due is None else "noncurrent_debt_with_leases"
-        if label.startswith(_TERM_TOTAL) and "short term" not in label:
-            return "debt_and_leases"
-        if label == "total" and (
-            "DebtCurrent" not in tags or later is None and long is None
-        ):
-            return None
-        return name
-
-    total = table.get(BALANCE_TAGS["total_debt"])
-    if name == "current_maturities" and reconciles(total, short, value, long):
-        return "current_maturities_with_leases"
-    term = table.get("LongTermDebt")
-    combined = table.get(BALANCE_TAGS["debt_and_leases"])
-    if name == "debt_current" and long is not None:
-        leases = table.get("FinanceLeaseLiability")
-        if any(reconciles(x, value, long) for x in (total, combined)) or (
-            leases is not None and reconciles(term, value + long, -leases)
-        ):
-            return "combined_current"
-    if name == "long_term_borrowings" and (
-        label in {"total debt net", "total carrying value of debt"}
-        or later is None
-        and label in {"total debt", "total debt net of debt issuance costs"}
-    ):
-        return "total_borrowings"
-    if name == "debt_noncurrent" and label == "total debt":
-        if due is None:
-            return "long_term_borrowings"
-        if any(reconciles(value, due, x) for x in (term, combined)):
-            return "total_borrowings"
-        return None
-    if name in _NONCURRENT and reconciles(later, value, due) and later >= value:
-        return "debt_noncurrent"
-    return name
+def _only_current_liabilities(node):
+    row = next(node.iterancestors("{*}tr"), None)
+    if row is None:
+        return False
+    found = False
+    for previous in row.itersiblings(preceding=True):
+        facts = list(previous.iter(_IX + "nonFraction"))
+        if not facts:
+            if label := next(_labels(previous), ""):
+                return found and label == "current liabilities"
+            continue
+        for fact in facts:
+            tag = fact.get("name", "").partition(":")[2]
+            if "Current" not in tag or "noncurrent" in tag.lower():
+                return False
+            found = True
+    return False
 
 
 def _in_note(node):
@@ -1687,8 +1298,12 @@ ACTIVITY_RESULT = re.compile(
 )
 
 
+def sales_heading(label):
+    return bool(SALES_LINE.fullmatch(label)) and not EXPENSE_LINE.search(label)
+
+
 def _only_sales(node, label):
-    if not SALES_LINE.fullmatch(label) or EXPENSE_LINE.search(label):
+    if not sales_heading(label):
         return False
     row = next(node.iterancestors("{*}tr"), None)
     if row is None:
@@ -1705,7 +1320,7 @@ def _only_sales(node, label):
 _MEMBER_FIELD = {
     "noncontrolling_equity": "consolidated_equity",
     "subsequent": "stock_split_ratio",
-    **dict.fromkeys(_LEASES.values(), "finance_leases"),
+    **dict.fromkeys(debt.LEASES.values(), "finance_leases"),
     **dict.fromkeys(
         _PARTS["FiniteLivedIntangibleAssetsByMajorClassAxis"].values(),
         "intangible_amortization",
@@ -1719,7 +1334,9 @@ def _narrative_debt(node, name, text):
             r"interest expense(?:,? primarily | was | totaled ).+ (?:is|was) included in other income\b",
             text,
         )
-    number = re.escape("".join(node.itertext()).strip())
+    number = re.escape("".join(node.itertext()).strip().lower())
+    if number in {"no", "none"}:
+        number = rf"\b{number}\b"
     if name == "commercial_paper":
         return re.search(r"outstanding|totaled|borrowings", text) and not re.search(
             rf"(?<![\d.]){number}\s*(?:million|billion)?\s*commercial paper program",
@@ -1782,7 +1399,7 @@ def _components(ctx, groups, amounts):
                         continue
                     field = (
                         "additional_borrowings"
-                        if groups.keys() & _SPLIT_DEBT
+                        if groups.keys() & debt.SPLIT_DEBT
                         else "total_borrowings"
                     )
             if any(
@@ -1841,7 +1458,7 @@ _CASH_ROWS = {
     "dividends_paid",
     "preferred_dividends_paid",
 }
-_DASH_ROWS = _DEBT_ROWS | _CASH_ROWS
+_DASH_ROWS = debt.ROWS | _CASH_ROWS
 _DASH_TAGS = {k: name for k, (name, _, _) in _TAGS.items() if name in _DASH_ROWS}
 _CASH_DATES = _EARNINGS | _OPERATING_TOTALS | _INVESTING_TOTALS
 _DASH_PREFIXES = (
@@ -1916,20 +1533,8 @@ _NET_ISSUED = re.compile(
     r"\bissued,? net of (?:repurchased|treasury) (?:common )?(?:stock|shares)\b"
 )
 
-_LONG_TERM = ("long term debt", "long term borrowings")
 _LOAN_TAG = re.compile("Debt|Borrow")
 _INTANGIBLE_BALANCES = {"goodwill_and_intangibles", "goodwill", "other_intangibles"}
-_DEBT_TOTALS = {"total_debt", "debt_and_leases", "unclassified_borrowings"}
-_LOAN_ROWS = {
-    "other_borrowings",
-    "other_secured_financings",
-    "classified_loan",
-    "other_short_term_borrowings",
-}
-_LOAN_CAPTIONS = LOAN_PARTS | {"captioned_loan"}
-_COMBINED_ROWS = _LOAN_CAPTIONS | {"combined_current", "unclassified_borrowings"}
-_BORROWINGS = _DEBT_ROWS | _LOAN_ROWS | _COMBINED_ROWS
-_LEASE_LABEL = re.compile("(?:finance|capital) lease")
 
 
 class _Reader:
@@ -2055,7 +1660,7 @@ class _Reader:
             balance
             and not first
             and any(
-                _LOAN_TAG.search(tag) and self.caption(n).startswith(_LONG_TERM)
+                _LOAN_TAG.search(tag) and self.caption(n).startswith(debt.LONG_TERM)
                 for tag, n, *_ in rows
             )
         )
@@ -2073,6 +1678,14 @@ class _Reader:
             override = balance and self.statement_field(_BALANCE_ROWS, tag, node)
             if override:
                 name, rank = override, 0
+            elif (
+                tag == "Liabilities"
+                and primary
+                and "AssetsCurrent" in tags
+                and not tags & _LIABILITY_TOTALS
+                and _only_current_liabilities(node)
+            ):
+                yield ctx, "current_liabilities", (1, value)
             elif name in _INTANGIBLE_BALANCES:
                 if self.caption(node).partition(" ")[0] in {"cost", "gross"}:
                     continue
@@ -2089,19 +1702,19 @@ class _Reader:
                     name = "common_shares"
             elif name == "common_stock_column" and ctx in self.net_periods:
                 name = "common_shares"
-            elif name in _LEASES and any(
-                map(_other_liabilities, self.leases[ctx, name])
+            elif name in debt.LEASES and any(
+                map(debt.other_liabilities, self.leases[ctx, name])
             ):
-                name = _LEASES[name]
+                name = debt.LEASES[name]
             if not name or name in FLOW_FIELDS:
                 continue
-            if name not in _BORROWINGS:
+            if name not in debt.BORROWINGS:
                 yield ctx, name, (rank, value)
                 continue
 
             label = self.caption(node)
-            if name in _DEBT_FIELDS and not override:
-                if fair_value or before_costs and name in _DEBT_TOTALS:
+            if name in debt.FIELDS and not override:
+                if fair_value or before_costs and name in debt.TOTALS:
                     continue
                 if (
                     name in {"total_debt", "unclassified_borrowings"}
@@ -2116,52 +1729,44 @@ class _Reader:
                 ):
                     continue
                 if balance:
-                    name = _balance_debt(name, label, tags, current)
+                    name = debt.classify_balance(name, label, tags, current)
                 else:
-                    name = _note_debt(
+                    name = debt.classify_note(
                         name, label if table is not None else "", value, amounts
                     )
                 if not name:
                     continue
-            if primary and name in _DEBT_BALANCES:
+            if primary and name in debt.BALANCES:
                 rank = -1
             if name == "borrowings_with_leases":
                 if not (balance and liabilities):
                     continue
-                name = _combined_debt(label, current)
-            if name == "captioned_loan" and current and label.startswith("long term "):
-                name = "classified_loan"
-            part = name in _LOAN_ROWS or current is not None and name in LOAN_PARTS
-            if part:
-                if not balance or not liabilities and tag not in _ISSUED_DEBT:
+                name = debt.combined_field(label, current)
+            part = False
+            if name in debt.LOANS:
+                name, part, rank = debt.classify_loan(
+                    name, tag, tags, current, label, balance, liabilities, rank
+                )
+                if (
+                    not name
+                    or part
+                    and tag.startswith("instrument:")
+                    and (not primary or not first)
+                ):
                     continue
-                if tag.startswith("instrument:") and (not primary or not first):
-                    continue
-                name = _loan_part(name, tag, tags, current, label if current else "")
-                if not name:
-                    continue
-                rank = 1
-            elif balance and name in _COMBINED_ROWS and _COMBINED.fullmatch(label):
-                name, rank = "debt_current", -1
-            elif name in _LOAN_CAPTIONS:
-                if balance and (field := _BORROWING_LABELS.get(label)):
-                    name = field
-                    rank = 1 if field == "short_term_borrowings" else -1
-                elif name == "captioned_loan" or not (balance and liabilities):
-                    continue
-            if balance and name in _IN_DEBT:
-                inclusive, lease = _IN_DEBT[name]
+            if balance and name in debt.IN_DEBT:
+                inclusive, lease = debt.IN_DEBT[name]
                 locations = self.leases.get((ctx, lease), {})
                 if (
                     label in locations
-                    or _includes_leases(label)
-                    or _LEASE_LABEL.search(label)
+                    or debt.includes_leases(label)
+                    or debt.LEASE_LABEL.search(label)
                 ):
                     name = inclusive
-                    if locations.get(label) and not _other_liabilities(label):
+                    if locations.get(label) and not debt.other_liabilities(label):
                         self.lease_locations[ctx, lease].add("debt")
-                elif name in _DEBT_BALANCES and not label.startswith("total "):
-                    part = _BORROWING_LABELS.get(
+                elif name in debt.BALANCES and not label.startswith("total "):
+                    part = debt.BORROWING_LABELS.get(
                         label.removesuffix(" net")
                     ) != name or not any(t.startswith("instrument:") for t in tags)
             if (
@@ -2169,11 +1774,11 @@ class _Reader:
                 and balance
                 and not first
                 and not separate
-                and not tags & _SHORT_LOANS
+                and not tags & debt.SHORT_LOANS
             ):
                 name = "short_term_borrowings"
             if name == "short_term_borrowings" and (
-                not tags & _DUE_TAGS or "and current" in label
+                not tags & debt.DUE_TAGS or "and current" in label
             ):
                 name = "short_term_total"
             if separate and liabilities and name in LOAN_PARTS:
@@ -2191,7 +1796,7 @@ class _Reader:
             if (
                 name == "current_maturities"
                 and len(items) > 1
-                and not tags & _SHORT_LOANS
+                and not tags & debt.SHORT_LOANS
             ):
                 name = "debt_current"
             ranks, values = zip(*items.values())
@@ -2617,6 +2222,10 @@ class _Reader:
                 }:
                     tag = "DebtCurrent"
             name, rank, unit = _TAGS.get(tag, (None, 0, None))
+            if name in debt.IFRS_LEASES and (
+                not namespace.startswith(_IFRS) or "operating" in caption(node)
+            ):
+                continue
             actual = units.get(node.get("unitRef"))
             if not actual:
                 if ctx == cover and (
@@ -2630,7 +2239,7 @@ class _Reader:
             elif (
                 unit
                 and not namespace.startswith(_STANDARD)
-                and not (member.startswith("segment:") and name in _SPLIT_DEBT)
+                and not (member.startswith("segment:") and name in debt.SPLIT_DEBT)
             ):
                 name = None
                 if tag not in _EXTENSIONS:
@@ -2687,9 +2296,31 @@ class _Reader:
                 if not category:
                     continue
                 name, rank, unit, member = "capex:" + category, -1, "money", ""
+            elif member == "facility":
+                if (
+                    not ctx.start
+                    and actual == "money"
+                    and tag
+                    in {
+                        "DebtInstrumentCarryingAmount",
+                        "LongTermDebt",
+                        "ShortTermBorrowings",
+                        "OtherBorrowings",
+                    }
+                    and node.nsmap.get(prefix, "").startswith(_GAAP)
+                    and (balance := _number(node, field="drawn_credit")) == 0
+                ):
+                    yield (
+                        ctx._replace(member=""),
+                        None,
+                        "",
+                        (tag, node, "additional_borrowings", None, balance),
+                    )
+                continue
             elif member.startswith("instrument:"):
-                if not _CLASSIFIED_LOAN.fullmatch(tag) and not (
-                    _BORROWING_TAG.search(tag) and LOAN_ROW.fullmatch(caption(node))
+                if not debt.CLASSIFIED_LOAN.fullmatch(tag) and not (
+                    _BORROWING_TAG.search(tag)
+                    and debt.LOAN_ROW.fullmatch(caption(node))
                 ):
                     continue
                 tag, member = member, ""
@@ -2734,9 +2365,9 @@ class _Reader:
                 and _BORROWING_TAG.search(tag)
             ):
                 if tag.lower().endswith("repaymentsofprincipalinnexttwelvemonths"):
-                    tag, unit = _PRINCIPAL_SCHEDULE, "money"
+                    tag, unit = debt.PRINCIPAL_SCHEDULE, "money"
                 elif (
-                    tag in _ISSUED_DEBT
+                    tag in debt.ISSUED_DEBT
                     and node.nsmap.get(prefix, "").startswith(_IFRS)
                     or _DEBT_AT_COST_OR_FAIR_VALUE.fullmatch(tag)
                 ):
@@ -2744,7 +2375,7 @@ class _Reader:
                 elif _SECURED_FUNDING.fullmatch(tag):
                     name = "other_secured_financings"
                 else:
-                    name = _borrowing_field(caption(node), tag)
+                    name = debt.borrowing_field(caption(node), tag)
                 if name:
                     rank, unit = 0, "money"
                     if name == "other_borrowings":
@@ -2856,7 +2487,7 @@ class _Reader:
                 elif member.startswith(_DEBT_MEMBERS + ("entity:",)):
                     if (
                         ctx.start
-                        or name not in _SPLIT_DEBT
+                        or name not in debt.SPLIT_DEBT
                         and name != "cash_and_equivalents"
                         and not (
                             member.startswith("entity:")
@@ -2873,7 +2504,7 @@ class _Reader:
                 if unit == "shares" and table is not None
                 else None
             )
-            value = _number(node, scale)
+            value = _number(node, scale, name)
             if value is None:
                 continue
             if rank == -1 or name in CAPEX_LABELS or tag == "treasury_shares":
@@ -2939,7 +2570,7 @@ class _Reader:
                 elif table is not None:
                     components[ctx, table][name].append((member, value))
                 continue
-            if name in _LEASES:
+            if name in debt.LEASES:
                 labels = self.leases[ctx, name]
                 for label in _labels(next(node.iterancestors("{*}tr"), ())):
                     if not re.search("debt|borrowings|liabilities", label):
@@ -2948,11 +2579,11 @@ class _Reader:
                     labels[label] = value or labels.get(label)
                     if not value:
                         continue
-                    if _other_liabilities(label):
+                    if debt.other_liabilities(label):
                         self.lease_locations[ctx, name].add("other")
                     elif (
                         re.sub(r"^finance leases? | note$", "", label)
-                        in _LEASE_DEBT_LABELS[name]
+                        in debt.LEASE_DEBT_LABELS[name]
                     ):
                         self.lease_locations[ctx, name].add("debt")
             statements[ctx, table].append(row)
