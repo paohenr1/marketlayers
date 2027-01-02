@@ -231,10 +231,7 @@ def _sum_available(*values):
     return total
 
 
-def _lease_balances(facts):
-    total = facts.get("finance_leases")
-    current = _first(facts, "current_finance_leases", "other_current_leases")
-    long = _first(facts, "noncurrent_finance_leases", "other_noncurrent_leases")
+def _lease_balances(total, current, long):
     if total is None:
         if current is None and long is None:
             return None, None, None
@@ -272,7 +269,11 @@ def _debt_balances(facts, reported, limit):
         parts = facts.keys() & LOAN_PARTS
         if parts and (term is None and schedule is None or parts & NOTE_FIELDS):
             loans = sum(facts[k] for k in parts) + get("short_term_borrowings", 0)
-    current_lease, long_lease, leases = _lease_balances(facts)
+    current_lease, long_lease, leases = _lease_balances(
+        get("finance_leases"),
+        _first(facts, "current_finance_leases", "other_current_leases"),
+        _first(facts, "noncurrent_finance_leases", "other_noncurrent_leases"),
+    )
     if (
         long is not None
         and "long_term_debt" not in facts
@@ -334,6 +335,23 @@ def debt(facts):
             return {"total_debt": reported}
         return {}
     current, long, total = _debt_balances(facts, reported, limit)
+    if (
+        current is None
+        and long is None
+        and total is None
+        and not facts.keys()
+        & {
+            "additional_borrowings",
+            "other_secured_financings",
+            "additional_current_debt",
+            "additional_noncurrent_debt",
+        }
+    ):
+        current, long, total = _lease_balances(
+            get("ifrs_leases"),
+            get("ifrs_current_leases"),
+            get("ifrs_noncurrent_leases"),
+        )
     result = {}
     invalid = False
     for field, value, extra, ceiling in (

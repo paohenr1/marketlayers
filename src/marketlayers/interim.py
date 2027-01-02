@@ -8,63 +8,25 @@ from itertools import chain, groupby, pairwise, takewhile
 
 from lxml import etree
 
+from . import debt, reader
 from .metrics import revenue
 from .models import quarter_span, quarter_start, reconciles
-from .reader import (
-    _DA_ROW,
-    ACTIVITY_RESULT,
-    ASSET_PURCHASE,
-    BEFORE_CREDIT_LOSSES,
-    CAPEX_LABELS,
-    CAPITAL_IMPROVEMENTS,
-    CASH_BALANCE,
-    CASH_PARTS,
-    CASH_WITH_RESTRICTIONS,
-    COST_LABELS,
-    CURRENT_ASSETS,
-    CURRENT_LIABILITIES,
-    CURRENT_LOANS,
-    DA_LABELS,
-    DASHES,
-    DEPRECIATION_PARTS,
-    EXCLUDED_SPENDING,
-    EXPENSE_LINE,
-    FINANCE_LABELS,
-    INTEREST_EXPENSE,
-    INTEREST_INCOME,
-    NET_SALES,
-    NONCURRENT_TERM,
-    NONINTEREST_INCOME,
-    OPERATING_EXPENSES,
-    PROJECT_SPENDING,
-    SALES_LINE,
-    WITH_OTHER_INCOME,
-    _Context,
-    _da_quality,
-    _fields,
-    _MissingFilingPeriod,
-    _report,
-    cost_label,
-    debt_row,
-    preferred,
-    read_report,
-    select_operating_cash_flow,
-    share_scale,
-)
 
-_INCOME = _fields(
-    **DA_LABELS,
-    **FINANCE_LABELS,
-    revenue=rf"{NET_SALES}|(?:total )?operating (?:revenues?(?: \(arising from contracts with customers\))?|sales)|gross revenues?|(?:total|operating) revenues? and (?:other )?income|revenues? from (?:product sales|products and services|(?:\w+ )?operations)|(?:total )?sales revenues?|turnover",
-    **COST_LABELS,
+_INCOME = reader._fields(
+    **reader.DA_LABELS,
+    **reader.FINANCE_LABELS,
+    revenue=rf"{reader.NET_SALES}|(?:total )?operating (?:revenues?(?: \(arising from contracts with customers\))?|sales)|gross revenues?|(?:total|operating) revenues? and (?:other )?income|revenues? from (?:product sales|products and services|(?:\w+ )?operations)|(?:total )?sales revenues?|turnover",
+    **reader.COST_LABELS,
     gross_profit=r"(?:total )?gross (?:profit|loss)(?: from continuing operations)?",
     ebit=r"(?:(?:adjusted|normali[sz]ed) )?ebit|(?:profit|income|loss) from operations \(ebit\)",
     ebitda=r"(?:(?:adjusted|normali[sz]ed) )?ebitda",
     operating_income=r"(?:net )?operating (?:profit|income|loss|earnings)(?: from continuing operations| \(ebit\))?|(?:income|profit|loss|earnings|results?) from operat(?:ions|ing activities)"
     r"|(?:income|profit|earnings|loss) before (?:net )?financ(?:e|ial|ing) (?:costs?|items?|income|expenses?)(?: \(expenses?\))?(?: results of equity-accounted investments)? and (?:income )?tax(?:es)?(?: \(ebit\))?",
-    operating_expenses=OPERATING_EXPENSES,
+    operating_expenses=reader.OPERATING_EXPENSES,
     net_interest_income="net interest income|net interest similar income and expenses",
-    **dict((NONINTEREST_INCOME, INTEREST_INCOME, INTEREST_EXPENSE)),
+    **dict(
+        (reader.NONINTEREST_INCOME, reader.INTEREST_INCOME, reader.INTEREST_EXPENSE)
+    ),
     interest_income_expense_net=r"(?:net interest expense|interest expense (?:net|\(net\)))",
     pretax_income=r"(?:(?:net|operating) )?(?:profit|earnings|income|loss)(?: from (?:continuing )?operations)? before (?:income (?:and \w+ )?)?tax(?:es|ation)?(?: from continuing operations| and non.?controlling interests?| expense| recovery(?: \(expense\))?| \(expense\) recovery)?",
     income_tax=r"income tax(?:es| expense)?",
@@ -83,28 +45,13 @@ _INCOME = _fields(
     declared_dividend_per_share=r"dividends? per (?:common|ordinary) share declared",
 )
 
-_LIABILITY_GROUP = re.compile(
-    rf"(?:total )?((?:{NONCURRENT_TERM}|current) liabilities)"
-)
 _NCI = r"(?:attributable to )?non.?controlling (?:interests?|shareholders['’]?)"
-_DEBT = {
-    "short_term_borrowings": r"short.term (?:bank )?(?:borrowings?|loans?|debts?)|bank indebtedness",
-    "other_short_term_borrowings": r"other short.term borrowings",
-    "finance_leases": r"finance leases|finance lease liabilities",
-    "current_finance_leases": r"current obligations related to finance leases|finance lease liabilities current(?: portion)?",
-    "noncurrent_finance_leases": r"long.term obligations related to finance leases|finance lease liabilities non[- ]?current",
-    "current_maturities": r"long.term (?:debt|borrowings) due within (?:one|1) year|current install?ments? of long.term debt",
-    "total_debt": r"total (?:borrowings|debt)",
-    "long_term_borrowings": r"(?:total )?long.term debt \(including current portion\)",
-    "combined_current": CURRENT_LOANS,
-    "debt_noncurrent": r"long.term (?:loans?|borrowings|debt) net of current (?:portion|maturities)",
-}
-_BALANCE = _fields(
+_BALANCE = reader._fields(
     total_assets="total assets",
-    **dict((CURRENT_ASSETS, CURRENT_LIABILITIES, CASH_BALANCE)),
+    **dict((reader.CURRENT_ASSETS, reader.CURRENT_LIABILITIES, reader.CASH_BALANCE)),
     total_liabilities="(?:total |current and non[- ]?current )?liabilities",
     working_capital="working capital",
-    cash_including_restricted=CASH_WITH_RESTRICTIONS,
+    cash_including_restricted=reader.CASH_WITH_RESTRICTIONS,
     cash="cash",
     cash_equivalents="cash equivalents",
     goodwill="goodwill",
@@ -114,15 +61,15 @@ _BALANCE = _fields(
     parent_equity=r"(?:total )?(?:(?:parent )?company |common )?(?:stock|share)holder(?:s['’]?|['’]s) equity(?: \(deficit\))?|(?:total )?equity attributable to (?!non).+|attributable to (?:the )?(?:shareholders|owners) of .+|controlling interests|net equity|total partners['’]? capital",
     consolidated_equity="(?:total (?:net )?)?equity|total net assets",
     noncontrolling_equity=_NCI + r"|minority interests?",
-    **_DEBT,
+    **debt.LABELS,
     due_liabilities=r"current portion of long.term liabilities|long.term liabilities - current portion",
 )
 
 
-_CASH = _fields(
-    **DA_LABELS,
-    **CAPEX_LABELS,
-    cash_including_restricted=rf"{CASH_WITH_RESTRICTIONS} (?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)",
+_CASH = reader._fields(
+    **reader.DA_LABELS,
+    **reader.CAPEX_LABELS,
+    cash_including_restricted=rf"{reader.CASH_WITH_RESTRICTIONS} (?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)",
     period_end_cash=r"(?:[a-z][.)] )?(?:(?:total|net) )?cash(?: and (?:cash )?equivalents)? (?:[-–—] )?(?:(?:at )?(?:the )?end of (?:the )?(?:period|quarter|year)|ending balance)",
     dividends_paid=r"(?:(?:cash )?dividends? paid|payments? (?:of|for) dividends|dividend payments)(?: to (?:share|stock)holders| on common and preferred shares)?",
     common_dividends_paid=r"(?:cash )?dividends? (?:paid to (?:common|ordinary) shareholders|(?:(?:paid )?on|paid to holders of) (?:common|ordinary) shares)",
@@ -135,14 +82,14 @@ _CASH = _fields(
         r"|(?:in|out)flows? from operating activities|(?:net )?cash provided by operations|(?:net )?operating cash flows?(?: attributable to discontinued operations)?|(?:total )?operating activities"
     ),
     free_cash_flow=r"free cash flow(?: \(non-(?:u\.s\. )?gaap(?: measure)?\))?",
-    asset_purchase=ASSET_PURCHASE,
+    asset_purchase=reader.ASSET_PURCHASE,
 )
 
 _MAGNITUDES = {
-    *FINANCE_LABELS,
-    *CAPEX_LABELS,
-    *DA_LABELS,
-    *COST_LABELS,
+    *reader.FINANCE_LABELS,
+    *reader.CAPEX_LABELS,
+    *reader.DA_LABELS,
+    *reader.COST_LABELS,
     "asset_purchase",
     "income_tax",
     "interest_expense",
@@ -152,7 +99,7 @@ _MAGNITUDES = {
     "preferred_dividends_paid",
     "total_liabilities",
     "current_liabilities",
-    *_DEBT,
+    *debt.LABELS,
     "due_liabilities",
 }
 
@@ -463,7 +410,8 @@ def _align(heads, row):
         i
         for i, (_, _, text) in enumerate(heads)
         if re.fullmatch(
-            r"20\d\d(?: (?:revised|restated|reclassified))?(?: \(\d+\))?", text
+            r"20\d\d(?: (?:revised|restated|reclassified))?(?: \((?:\d+|[a-z])\))?",
+            text,
         )
     ]
     if not years:
@@ -523,7 +471,7 @@ def _balance_groups(body, heading):
     for i, cells in enumerate(body):
         if cells[0][2] == "total assets":
             assets = amounts(cells)
-        if len(cells) > 1 and (group := _LIABILITY_GROUP.fullmatch(cells[0][2])):
+        if len(cells) > 1 and (group := debt.LIABILITY_GROUP.fullmatch(cells[0][2])):
             groups.append(group[1])
         if not cells[0][0] or any(re.search("[a-z]", x) for _, _, x in cells):
             continue
@@ -653,7 +601,7 @@ def _positioned_rows(title):
                 if (
                     k >= len(dates)
                     or abs(dates[k][0] - x) >= gap
-                    or not (text in DASHES or _NUMBER.fullmatch(text))
+                    or not (text in reader.DASHES or _NUMBER.fullmatch(text))
                 ):
                     label = ""
                 else:
@@ -738,7 +686,7 @@ def _table(table, title, previous):
         and (
             "equity and liabilities" in heading
             or "liabilities and equity" in heading
-            or _LIABILITY_GROUP.fullmatch(heading.rstrip(":"))
+            or debt.LIABILITY_GROUP.fullmatch(heading.rstrip(":"))
             or title.endswith("current liabilities")
             or not heads
             and row[0][2].startswith("liabilities ")
@@ -849,7 +797,7 @@ def _statement_page(text):
     rows = []
     label = ""
     for numeric, tokens in groupby(
-        body.split(), lambda s: s in DASHES or bool(_NUMBER.fullmatch(s))
+        body.split(), lambda s: s in reader.DASHES or bool(_NUMBER.fullmatch(s))
     ):
         if not numeric:
             label = " ".join(tokens).rstrip("0123456789")
@@ -912,7 +860,7 @@ def _equity_counts(heads, rows, text, scale, start, end):
         if re.match(r"(?:number of )?(?:common|ordinary) shares ", heading) and (
             "#" in heading or "number of" in heading
         ):
-            power = share_scale(heading.replace("# ", ""), "")
+            power = reader.share_scale(heading.replace("# ", ""), "")
             if power is not None:
                 columns.append(("common_shares", a, b, power))
         elif heading in {"units", "amount"} and "except unit" in text:
@@ -949,7 +897,7 @@ _STATEMENT_FIELDS = {
     "balance": _BALANCE,
     "cash": _CASH,
     "reconciliation": _CASH,
-    "charges": _DA_ROW,
+    "charges": reader._DA_ROW,
 }
 
 
@@ -984,7 +932,9 @@ def _statement(
         if (
             not group
             or not row
-            or not (total := re.fullmatch(rf"({NET_SALES}) \(([^()]+)\)", row[0][2]))
+            or not (
+                total := re.fullmatch(rf"({reader.NET_SALES}) \(([^()]+)\)", row[0][2])
+            )
         ):
             return
         row[0] = (*row[0][:2], total[1])
@@ -995,7 +945,11 @@ def _statement(
         row[0] = (*row[0][:2], "revenue")
         summary = True
     lead, text, priority = title, heading, 2
-    if has_total and "total segment" in heading and SALES_LINE.fullmatch(row[0][2]):
+    if (
+        has_total
+        and "total segment" in heading
+        and reader.SALES_LINE.fullmatch(row[0][2])
+    ):
         for row in rows:
             if re.fullmatch(r"total revenues? from external customers", row[0][2]):
                 break
@@ -1211,7 +1165,9 @@ def _statement(
         length := re.search(r"first (?:three|six|nine) months", title)
     ):
         duration = length[0]
-    before, _, after = title.rpartition("ended ")
+    before, separator, after = title.rpartition("ended ")
+    if not separator:
+        after = ""
     if start and (
         kind == "balance"
         and (priority < balance_priority or continuation)
@@ -1268,10 +1224,7 @@ def _statement(
     if kind == "income" and re.fullmatch(r"revenues?,? net of .+", section):
         section = "revenue"
     sales_before_costs = (
-        kind == "income"
-        and priority < 2
-        and SALES_LINE.fullmatch(row[0][2])
-        and not EXPENSE_LINE.search(row[0][2])
+        kind == "income" and priority < 2 and reader.sales_heading(row[0][2])
     )
     body = chain([row], rows)
     groups = []
@@ -1301,7 +1254,7 @@ def _statement(
             section = "current assets"
         if (
             continuation or "liabilities" in heading
-        ) and not _LIABILITY_GROUP.fullmatch(section):
+        ) and not debt.LIABILITY_GROUP.fullmatch(section):
             section = first
     panel = (
         next((x for a, _, x in heads if not a and re.fullmatch(r"20\d\d", x)), "")
@@ -1377,7 +1330,11 @@ def _statement(
             None,
         )
         if not label_cell:
-            if sales_before_costs and not sales and SALES_LINE.fullmatch(previous):
+            if (
+                sales_before_costs
+                and not sales
+                and reader.SALES_LINE.fullmatch(previous)
+            ):
                 section = "revenue"
             if (
                 ends_operations
@@ -1448,7 +1405,7 @@ def _statement(
         ):
             if (
                 section in {"liabilities", "current assets"}
-                or _LIABILITY_GROUP.fullmatch(section)
+                or debt.LIABILITY_GROUP.fullmatch(section)
             ) and not re.fullmatch(
                 r"(?:non[- ]?)?current(?: liabilities)?|.*(?:assets|liabilities|equity)",
                 label,
@@ -1470,7 +1427,7 @@ def _statement(
         if kind == "balance":
             if label in {"total assets", "total equity"}:
                 section = first
-            elif group := _LIABILITY_GROUP.fullmatch(label):
+            elif group := debt.LIABILITY_GROUP.fullmatch(label):
                 heading_first |= label == group[1] and prior in {
                     "total assets",
                     "total equity",
@@ -1503,7 +1460,9 @@ def _statement(
             label,
         ):
             cells = [
-                c for c in cells if c[2].startswith(("(", "-", "−")) or c[2] in DASHES
+                c
+                for c in cells
+                if c[2].startswith(("(", "-", "−")) or c[2] in reader.DASHES
             ]
             label = "purchases of property plant and equipment"
         elif kind == "cash" and prior == "payments" and label == "tangible assets":
@@ -1532,7 +1491,7 @@ def _statement(
         ):
             label = "depreciation and amortization"
         if kind == "income" and "cost" in label:
-            label = cost_label(label)
+            label = reader.cost_label(label)
         if (
             sales
             and not bank
@@ -1542,7 +1501,7 @@ def _statement(
                 and "%" not in section
                 and all("%" not in v for _, _, v in cells)
                 or "gross_profit" in annual
-                and ACTIVITY_RESULT.fullmatch(label)
+                and reader.ACTIVITY_RESULT.fullmatch(label)
             )
         ):
             label = "gross profit"
@@ -1561,7 +1520,7 @@ def _statement(
             elif label == "net interest income":
                 gross_interest = False
             elif (label == "total income" and not gross_interest) or re.fullmatch(
-                BEFORE_CREDIT_LOSSES, label
+                reader.BEFORE_CREDIT_LOSSES, label
             ):
                 label = "revenue"
             elif (
@@ -1574,10 +1533,16 @@ def _statement(
                 )
             ):
                 continue
-        if sales_before_costs and EXPENSE_LINE.search(label):
+        if sales_before_costs and reader.EXPENSE_LINE.search(label):
             sales_before_costs = False
         combined = sales_before_costs and label == "total operating income"
         field = classify("revenue" if combined else label) if classify else None
+        if not field and kind == "income" and " (including " in label:
+            caption, _, detail = label.partition(" (including ")
+            if re.search(r"\b(?:vat|tax(?:es)?)\b", detail) and (
+                amount := classify(caption)
+            ) in {"revenue", "cost_of_revenue"}:
+                field = amount
         if (
             not field
             and sales_before_costs
@@ -1588,7 +1553,7 @@ def _statement(
                 and row[0][2] == label.removesuffix(" revenue") + " sales"
             )
             and (
-                EXPENSE_LINE.search(following[0][2])
+                reader.EXPENSE_LINE.search(following[0][2])
                 or following[0][2] == "other income"
             )
         ):
@@ -1600,7 +1565,13 @@ def _statement(
             )
         part = False
         rank = priority
-        if field:
+        if (
+            investing
+            and field in (None, "asset_purchase")
+            and (project := reader.project_spending(label))
+        ):
+            name = project
+        elif field:
             name = field
             if kind == "reconciliation" and name != "free_cash_flow":
                 continue
@@ -1609,7 +1580,7 @@ def _statement(
                 and label.startswith("non")
                 and (total_column == "total" or "ebitda" in prior)
                 or total_column == "total"
-                and name in CAPEX_LABELS
+                and name in reader.CAPEX_LABELS
                 and "cash" not in label
             ):
                 continue
@@ -1635,18 +1606,16 @@ def _statement(
                     name = "captioned_operating_cash_flow"
                 rank = priority, not net
             elif name == "finance_leases":
-                if not _LIABILITY_GROUP.fullmatch(section):
+                name = debt.finance_lease(section)
+                if not name:
                     continue
-                name = (
-                    "current_finance_leases"
-                    if section.startswith("current")
-                    else "noncurrent_finance_leases"
-                )
             elif name == "operating_expenses" and (
                 sales or not section.startswith("operating ")
             ):
                 continue
-            elif name in FINANCE_LABELS and "operating_interest_expense" in annual:
+            elif (
+                name in reader.FINANCE_LABELS and "operating_interest_expense" in annual
+            ):
                 name = "operating_interest_expense"
             elif name == "parent_equity":
                 if heading.rstrip(":").endswith("net assets") or (
@@ -1664,14 +1633,14 @@ def _statement(
                 sales = True
                 rank = (
                     priority,
-                    bool(combined) or label.endswith(WITH_OTHER_INCOME),
+                    bool(combined) or label.endswith(reader.WITH_OTHER_INCOME),
                     order,
                     not (
                         "excise" in prior
                         or "sales tax" in prior
                         or label.startswith("net ")
                         and prior.startswith("other ")
-                        and SALES_LINE.fullmatch(prior)
+                        and reader.SALES_LINE.fullmatch(prior)
                     ),
                     not label.startswith("total "),
                     priority == 2
@@ -1695,15 +1664,17 @@ def _statement(
                 explicit = "cash capital expenditure" in label
                 rank = priority, not (explicit and investing)
             elif name == "asset_purchase":
-                if EXCLUDED_SPENDING.search(label):
+                name = reader.asset_purchase(label)
+                if not name:
                     continue
-                name = "capex:" + label.replace(" ", "")
             elif name == "direct_cost":
-                if not sales and not (priority < 2 and SALES_LINE.fullmatch(prior)):
+                if not sales and not (
+                    priority < 2 and reader.SALES_LINE.fullmatch(prior)
+                ):
                     continue
                 name = "direct_cost:" + label.removeprefix("total ")
-            elif name in DA_LABELS:
-                rank = _da_quality(label), kind != "cash", priority
+            elif name in reader.DA_LABELS:
+                rank = reader._da_quality(label), kind != "cash", priority
                 if name == "cash_flow_da" and kind != "cash":
                     name = (
                         "da_excluding_intangible_amortization"
@@ -1740,19 +1711,10 @@ def _statement(
                 separate_income = True
         elif kind == "income" and sales and "direct_cost:" + label in annual:
             name = "direct_cost:" + label
-        elif investing and CAPITAL_IMPROVEMENTS.fullmatch(label):
-            name = "capital_improvements"
-        elif (
-            investing
-            and PROJECT_SPENDING.fullmatch(label)
-            or kind == "cash"
-            and "expenditures" in section
-            and (
-                label.endswith(" project")
-                or "capex:" + label.replace(" ", "") in annual
-            )
-        ):
-            name = "capex:" + label.replace(" ", "")
+        elif kind == "cash" and "expenditures" in section:
+            name = reader.capex_key(label)
+            if not label.endswith(" project") and name not in annual:
+                continue
         elif kind in {"income", "shares", "balance"} and (
             count := _share_row(kind, label, section, prior, title)
         ):
@@ -1763,14 +1725,14 @@ def _statement(
                 "",
                 label,
             )
-            name, part = debt_row(label, section)
+            name, part = debt.classify_row(label, section)
             if not name:
                 continue
         else:
             continue
         shares = name in {"common_shares", "basic_shares"}
         if shares:
-            exponent = share_scale(label, text)
+            exponent = reader.share_scale(label, text)
             if exponent is None and re.search(
                 r"except (?:for )?(?:.{0,22} and )?(?:number of |ordinary |common |ads/ordinary )?shares?\b",
                 text,
@@ -1798,13 +1760,13 @@ def _statement(
             name in _FLOWS and priority == 0 and not continuation and len(cells) >= 3
         )
         dash_allowed = (
-            kind == "cash" or kind == "balance" and (not field or name in _DEBT)
+            kind == "cash" or kind == "balance" and (not field or name in debt.LABELS)
         )
         for pos, _, raw in cells:
             millions = shares and raw.endswith("m")
             number = _NUMBER.fullmatch(raw[:-1] if millions else raw)
             if not number and not (
-                raw in DASHES
+                raw in reader.DASHES
                 and dash_allowed
                 and any(
                     re.search(
@@ -1859,7 +1821,7 @@ def _statement(
                 maturities[dates] = (refs, value)
             elif name == "income_tax":
                 taxes.setdefault(dates, value)
-            elif name in DEPRECIATION_PARTS:
+            elif name in reader.DEPRECIATION_PARTS:
                 parts[dates, "depreciation", rank].setdefault(name, value)
             elif part:
                 parts[dates, name, rank].setdefault((section, label), value)
@@ -1878,7 +1840,7 @@ def _statement(
 
 
 _INCOME_FLOWS = {"consolidated_net_income", "parent_net_income", "operating_income"}
-_FLOWS = _INCOME_FLOWS | CASH_PARTS | {"revenue", "operating_cash_flow"}
+_FLOWS = _INCOME_FLOWS | reader.CASH_PARTS | {"revenue", "operating_cash_flow"}
 
 
 def needs_cover(document):
@@ -2005,7 +1967,7 @@ def _table_periods(tables, cik, currency, year, start, end, *, domestic=False):
                 and not reconciles(previous[2], value)
             ):
                 break
-            if preferred(priority, changes.get(key, previous)):
+            if reader.preferred(priority, changes.get(key, previous)):
                 changes[key] = priority, name, value
         else:
             for (dates, field), candidate in changes.items():
@@ -2014,12 +1976,12 @@ def _table_periods(tables, cik, currency, year, start, end, *, domestic=False):
                 page = node, table[:3], totals
     periods, covers = {}, {}
     for dates, candidates in best.items():
-        ctx = _Context(cik, *dates)
+        ctx = reader._Context(cik, *dates)
         facts = {name: value for _, name, value in candidates.values()}
         periods[ctx] = facts
         if not ctx.start:
             continue
-        select_operating_cash_flow(facts)
+        reader.select_operating_cash_flow(facts)
         if (ctx.end not in covers or ctx.start < covers[ctx.end].start) and any(
             name not in _INCOME_FLOWS or candidates[name][0] != _SUPPLEMENT
             for name in facts.keys() & _FLOWS
@@ -2069,7 +2031,7 @@ def read_offering(document, cik, issuer, currency, filed, periodic, domestic):
         c: p for c, p in periods.items() if c.end not in periodic and c.end <= filed
     }
     return {
-        day: _report(covers[day], periods, currency)
+        day: reader._report(covers[day], periods, currency)
         for day in sorted(covers)
         if covers[day] in periods
     }
@@ -2082,10 +2044,10 @@ def read_interim(document, cik, currency, end, cover=None, *, start=None, year=N
 
     if cover is not None or b"inlineXBRL" in document and b":context " in document:
         try:
-            report = read_report(
+            report = reader.read_report(
                 cover or document, document if cover else None, currency=currency
             )
-        except _MissingFilingPeriod:
+        except reader._MissingFilingPeriod:
             return
         filing = report.filing
         actual = date.fromisoformat(filing.end)
@@ -2107,4 +2069,4 @@ def read_interim(document, cik, currency, end, cover=None, *, start=None, year=N
         covers.values(), key=lambda c: (abs((c.end - end).days), c.start), default=None
     )
     if cover and matches(cover.end):
-        return _report(cover, periods, currency, end_dated=start is not None)
+        return reader._report(cover, periods, currency, end_dated=start is not None)

@@ -53,8 +53,11 @@ income can substitute for one another. When neither is available and
 financing costs cannot be isolated, both can use pretax income. This can
 include nonoperating gains or losses. Partial costs or capital spending can
 overstate gross profit or free cash flow. Total debt can include finance
-leases with no maturity split. Partial debt, D&A and estimated share counts
-can affect ratios. Review the methodology before comparing issuers.
+leases with no maturity split. When no borrowing or finance lease qualifies,
+standalone IFRS lease liabilities can serve as a debt estimate. Total debt
+can be zero when the only qualifying balance is a zero draw on one facility.
+Partial debt, D&A and estimated share counts can affect ratios. Review the
+methodology before comparing issuers.
 
 Use `Company("AAPL", years=3)` for up to three fiscal years of history.
 `annual()` loads 10-K, 20-F and 40-F annual reports. If none exist,

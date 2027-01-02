@@ -50,7 +50,10 @@ def _context(key, start, end, segment=""):
 
 
 def test_duration_balance_and_signed_amounts():
-    document = _document()
+    document = _document("""
+      <p>We had <ix:nonFraction name="us-gaap:ShortTermBorrowings" contextRef="opening" unitRef="u" format="ixt:fixed-zero">no</ix:nonFraction>
+      borrowings under the credit facility.</p>
+    """)
     filing, opening = read_with_opening(document)
     assert filing.facts == {
         "revenue": 1234000,
@@ -58,7 +61,9 @@ def test_duration_balance_and_signed_amounts():
         "cost_of_revenue": 0,
     }
     assert opening.end == "2024-12-31"
-    assert opening.facts == {"total_assets": 100}
+    assert opening.facts == {"total_assets": 100, "short_term_borrowings": 0}
+    assert calculate_metrics(opening)["total_debt"] == 0
+    assert "total_debt" not in calculate_metrics(filing)
     period = {"cik": "1234", "start": "2025-04-01", "end": "2025-06-30"}
     assert read_facts(document, **period) == {"revenue": 700000}
     assert read_sales(document, **period) == (Decimal(700000), None)
