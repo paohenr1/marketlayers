@@ -587,6 +587,27 @@ Use comparisons in the filing first. Retrieve another filing only when the
 calculation needs historical inputs, never solely to improve precision.
 Reuse parsed inputs across requests. Local filings require no network access.
 
+### Prospectuses and registrations
+
+When no 10-K, 20-F or 40-F is available, use the most recent 424B4 final
+prospectus first. If it lacks usable annual statements, check the latest
+S-1, F-1 and their amendments in order of filing date, newest first.
+Use one qualifying document. Prefer a periodic report for any overlapping
+date. A reference to financial statements filed elsewhere supplies no figures.
+
+Use the issuer's historical consolidated statements. Exclude pro forma
+figures, separate financial statements of acquired companies and tables
+with unclear ownership. Use explicit fiscal year headings and reported
+interim durations to distinguish annual, cumulative and quarterly amounts.
+Match closing balances to the corresponding dates.
+
+For an S-1 or S-1/A, treat an unqualified dollar sign in the first data row
+of a historical statement as USD when the filing supplies no conflicting
+currency. Apply the same rule to a 424B4 only when its SEC registration
+number matches an S-1 or S-1/A for that issuer. Explicit currency labels
+take priority. A dollar sign alone does not establish USD for an F-1,
+an F-1/A or an unmatched final prospectus.
+
 ### Interim filings
 
 Use a 10-Q when available. For gaps, ticker lookup searches the issuer's
@@ -611,8 +632,17 @@ only the summary supplies. Late reports, irregular calendars and image-only
 statements can leave gaps.
 
 For an untagged table, match the issuer through the SEC filing record.
-Use the fiscal calendar from the annual report and confirm the quarter or
-cumulative period from the column headings. On a regular month-end calendar,
+Use the annual report's fiscal calendar when available and confirm the quarter
+or cumulative period from the column headings. Without an annual report,
+check up to two candidates per calendar quarter of filing. Require a
+reported close no more than 86 days before filing. Accept an untagged
+interim only when the statement establishes the currency, units, an
+unambiguous month-end date and a duration of three, six or nine months.
+Use the reported period even if only a half-year is available. Never assign
+six or nine months of flows to a standalone quarter. Match closing balances
+on the confirmed date. Skip ambiguous headings and fiscal labels alone.
+
+On a regular month-end calendar,
 identify a fiscal year by the year it ends. For example, Q1 FY25 for a March
 year-end closes in June 2024. In fiscal Q1, the quarter and
 year to date cover the same period. If a quarter gives only an end date,
@@ -623,11 +653,18 @@ end date and no conflicting duration. For later quarters, the heading must
 distinguish a quarter from a cumulative period. For example, “three quarters
 ended” means nine months. When a statement separates quarter and “up to”
 columns, the latter gives the cumulative amount through the stated close.
-Match balances by date. If a balance sheet continues in the next table
-without repeating the dates, use the preceding headings for the same
-columns. For month-and-year headings on either type of statement, require
-an unambiguous sequence of dates and a regular month-end confirmed by a
-reporting period in the same exhibit. Skip irregular or conflicting dates.
+Match balances by date. For month-and-year headings, require an unambiguous
+sequence of dates and a regular month-end confirmed by a reporting period
+in the same exhibit. Skip irregular or conflicting dates.
+
+If a balance sheet continues in the next table without repeating the dates,
+use the preceding headings for the same columns. A consolidated income or
+cash flow statement can also carry its periods and units into the next
+table when the first data row repeats a reported total with the same
+label, amounts and column positions. Require at least two matching cells
+after the label and at least one nonzero amount. Skip the carryover if a
+heading intervenes or the period, units or business scope conflict. Stop
+at the first new heading or change in layout.
 
 Prefer consolidated statements to results summaries. Exclude divisional figures,
 parent-only statements, percentages and change columns from consolidated

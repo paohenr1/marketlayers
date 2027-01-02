@@ -19,7 +19,15 @@ from urllib.parse import urlencode
 from lxml import etree
 
 from .history import interim_windows
-from .interim import complete_interim, currency_codes, needs_cover, read_interim
+from .interim import (
+    DISCOVERY_DAYS,
+    complete_interim,
+    currency_codes,
+    needs_cover,
+    read_interim,
+    read_offering,
+)
+from .models import is_annual
 from .reader import read_report
 
 _SEC = "https://www.sec.gov"
@@ -172,34 +180,30 @@ def _candidates(hits, cik, windows, currency, interims):
         ):
             continue
         filed = date.fromisoformat(meta["file_date"])
-        end = next((e for e in windows if 0 <= (filed - e).days <= 86), None)
-        if end:
-            label = (meta.get("file_description") or "").lower()
-            codes = currency_codes(label)
-            if codes and currency not in codes:
-                continue
-            description = name.lower() + " " + label
-            statement = re.search(
-                r"financial[ _-]*(?:stat|rep)|interim[ _-]*rep|consolidated(?:f|rep)|(?:^|[^a-z])fs(?:[^a-z]|$)",
-                description,
+        if windows:
+            end = next(
+                (e for e in windows if 0 <= (filed - e).days <= DISCOVERY_DAYS), None
             )
-            other = re.search(
-                r"present|mda|md&a|management.?s?\s*disc|certif|slides|transcript|investor|meeting|unconsolidated|standalone|supplement",
-                description,
-            )
-            primary, tagged = interims.get(number, (None, False))
-            choices[end].append(
-                (
-                    bool(other),
-                    not statement,
-                    not codes,
-                    not tagged,
-                    i,
-                    primary,
-                    number,
-                    name,
-                )
-            )
+        else:
+            end = (filed.year, (filed.month - 1) // 3)
+        if not end:
+            continue
+        label = (meta.get("file_description") or "").lower()
+        codes = currency_codes(label)
+        if codes and currency not in codes:
+            continue
+        description = name.lower() + " " + label
+        statement = re.search(
+            r"financial[ _-]*(?:stat|rep)|interim[ _-]*rep|consolidated(?:f|rep)|(?:^|[^a-z])fs(?:[^a-z]|$)",
+            description,
+        )
+        other = re.search(
+            r"present|mda|md&a|management.?s?\s*disc|certif|slides|transcript|investor|meeting|unconsolidated|standalone|supplement",
+            description,
+        )
+        primary, tagged = interims.get(number, (None, False))
+        rank = bool(other), not statement, not codes, not tagged, i
+        choices[end].append((rank, filed, primary, number, name))
     return choices
 
 
@@ -217,6 +221,8 @@ class Filings:
         self.currency = currency
         self.rows = []
         self.interims = {}
+        self.offerings = {}
+        self.domestic_registrations = set()
         self.files = None
         self.loaded = {}
 
@@ -245,8 +251,50 @@ class Filings:
         ):
             if form == "6-K":
                 self.interims[number] = name, bool(inline and inline[i] in (1, "1"))
+            elif form in {"424B4", "S-1/A", "F-1/A", "S-1", "F-1"}:
+                registration = (
+                    block["fileNumber"][i] if block.get("fileNumber") else None
+                )
+                if registration and form.startswith("S-1"):
+                    self.domestic_registrations.add(registration)
+                entry = (
+                    date.fromisoformat(block["filingDate"][i]),
+                    number,
+                    name,
+                    registration,
+                )
+                if form not in self.offerings or entry > self.offerings[form]:
+                    self.offerings[form] = entry
             elif (form in _ANNUAL or form == "10-Q") and end:
                 self.rows.append((date.fromisoformat(end), form, number, name))
+
+    @cached_property
+    def _offering(self):
+        candidates = sorted(
+            self.offerings,
+            key=lambda form: (form == "424B4", self.offerings[form]),
+            reverse=True,
+        )
+        periodic = {row[0] for row in self.rows}
+        for form in candidates:
+            filed, number, name, registration = self.offerings[form]
+            domestic = form.startswith("S-1") or (
+                form == "424B4" and registration in self.domestic_registrations
+            )
+            url = _location(self.cik, number, name) + name
+            with _cached(self.root, url) as document:
+                reports = read_offering(
+                    document,
+                    self.cik,
+                    self.issuer,
+                    self.currency,
+                    filed,
+                    periodic,
+                    domestic,
+                )
+            if any(is_annual(r.filing) for r in reports.values()):
+                return reports
+        return {}
 
     def reports(self, years, *, annual_only=False, endpoints=False):
         cik = self.cik
@@ -255,6 +303,7 @@ class Filings:
                 company = json.loads(raw)
                 if str(company["cik"]).zfill(10) != cik:
                     raise ValueError("SEC submissions do not match ticker")
+                self.issuer = company.get("name", "")
                 filings = company["filings"]
                 self._extend(filings["recent"])
                 self.files = list(reversed(filings["files"]))
@@ -276,44 +325,49 @@ class Filings:
             with _cached(self.root, f"{_INDEX}/{filename}", 3600, page=page) as raw:
                 self._extend(json.loads(raw))
             self.files.pop()
+        offering = self._offering if not ends and self.offerings and self.issuer else {}
+        if offering:
+            ends = [d for d, r in offering.items() if is_annual(r.filing)]
         if annual_only:
             selected = ends[-years:]
             if endpoints:
-                if not ends:
-                    return
-                last = ends[-1]
                 selected = [
                     end
                     for end in ends[:-1]
-                    if 364 * (years - 1) <= (last - end).days <= 371 * (years - 1)
+                    if 364 * (years - 1) <= (ends[-1] - end).days <= 371 * (years - 1)
                 ]
                 if len(selected) != 1:
                     return
-            entries = (r for r in self.rows if r[1] in _ANNUAL and r[0] in selected)
-        else:
-            entries = (
-                r for r in self.rows if len(ends) <= years or r[0] > ends[-years - 1]
-            )
-        if annual_only or not self.interims:
-            yield from map(self._report, sorted(entries))
+            if offering:
+                yield from (offering[end] for end in selected)
+            else:
+                for entry in sorted(self.rows):
+                    if entry[1] in _ANNUAL and entry[0] in selected:
+                        yield self._report(entry)
             return
-        reports = [self._report(entry) for entry in sorted(entries)]
+        cutoff = ends[-years - 1] if len(ends) > years else date.min
+        reports = [self._report(row) for row in self.rows if row[0] > cutoff]
+        reports.extend(r for d, r in offering.items() if d > cutoff)
+        reports.sort(key=lambda r: r.filing.end)
         yield from reports
-        yield from self._interims(reports)
+        if self.interims:
+            yield from self._interims(reports, years)
 
-    def _interims(self, reports):
+    def _interims(self, reports, years):
         today = date.today()
         windows = interim_windows(reports, today)
-        if not windows:
+        if not windows and any(is_annual(r.filing) for r in reports):
             return
-        hits = _search(self.root, self.cik, min(windows), today)
+        since = min(windows) if windows else date(today.year - years, today.month, 1)
+        hits = _search(self.root, self.cik, since, today)
+        seen = {r.filing.end for r in reports}
         for end, choices in _candidates(
             hits, self.cik, windows, self.currency, self.interims
         ).items():
-            start, year = windows[end]
+            start, year = windows.get(end, (None, None))
             paired_cover = None
             selected = accession = None
-            for *_, primary, number, name in sorted(choices)[:2]:
+            for _, filed, primary, number, name in sorted(choices)[:2]:
                 if selected and number != accession:
                     break
                 if paired_cover == (number, name):
@@ -328,12 +382,20 @@ class Filings:
                         source = nullcontext(None)
                     with source as cover:
                         try:
-                            row = read_interim(document, year, start, end, cover)
+                            row = read_interim(
+                                document,
+                                self.cik,
+                                self.currency,
+                                end if start else filed,
+                                cover,
+                                start=start,
+                                year=year,
+                            )
                         except (ValueError, etree.XMLSyntaxError):
                             if selected:
                                 break
                             raise
-                if not row:
+                if not row or row.filing.end in seen:
                     continue
                 if selected:
                     selected = complete_interim(selected, row)
@@ -342,6 +404,7 @@ class Filings:
                 if "total_assets" in row.filing.facts:
                     break
             if selected:
+                seen.add(selected.filing.end)
                 yield selected
 
     def _report(self, entry):
